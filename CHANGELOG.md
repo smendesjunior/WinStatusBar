@@ -7,6 +7,18 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.0] - 2026-11-29 · compilação 20261129192702
+
+### Adicionado
+- Menu "…" da barra: opção "Reiniciar WinStatusBar", que fecha a barra pelo caminho normal e abre de novo em seguida.
+
+### Alterado
+- Atalhos da barra com tamanho óptico igual: cada glifo tem um tamanho próprio para que pasta, documento, download, Gerenciador de Tarefas, Configurações e área de transferência pareçam do mesmo tamanho e peso.
+- Ícone da Microsoft Store redesenhado: nítido, com o mesmo traço dos outros atalhos, corpo do tamanho do ícone do Gerenciador de Tarefas e a alça da sacola acima, como no ícone oficial.
+
+### Corrigido
+- Barra parada por cerca de 3 s logo depois de aparecer: os serviços da abertura ligam um de cada vez, com a barra pintando e respondendo entre eles, e o histórico da área de transferência e os emojis carregam em segundo plano. Medido neste PC: de 3,2 s para 0,45 s.
+
 ## [2.2.0] - 2026-11-23 · compilação 20261123115945
 
 ### Adicionado

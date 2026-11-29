@@ -535,12 +535,15 @@ public sealed partial class BarWindow : Window
         fix.Click += (_, _) => App.Current.ShowSettings(repair: true);
         var exit = new MenuFlyoutItem { Text = global::WinStatusBar.Services.Localization.T("Fechar WinStatusBar"), Icon = new FontIcon { Glyph = "" } };
         exit.Click += (_, _) => App.Current.ExitApp();
+        var restart = new MenuFlyoutItem { Text = global::WinStatusBar.Services.Localization.T("Reiniciar WinStatusBar"), Icon = new FontIcon { Glyph = "" } };
+        restart.Click += (_, _) => App.Current.RestartApp();
         MoreMenu.Items.Add(sessions);
         MoreMenu.Items.Add(refresh);
         MoreMenu.Items.Add(settings);
         MoreMenu.Items.Add(diag);
         MoreMenu.Items.Add(fix);
         MoreMenu.Items.Add(new MenuFlyoutSeparator());
+        MoreMenu.Items.Add(restart);
         MoreMenu.Items.Add(exit);
         MoreMenu.Opening -= OnMoreOpening;
         MoreMenu.Opening += OnMoreOpening;

@@ -7,6 +7,18 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.0] - 2026-11-29 · build 20261129192702
+
+### Added
+- Bar "…" menu: a "Restart WinStatusBar" option that closes the bar the normal way and opens it again right away.
+
+### Changed
+- Bar shortcuts now share the same optical size: each glyph gets its own size so folder, document, downloads, Task Manager, Settings and clipboard look equally large and heavy.
+- Redrawn Microsoft Store icon: sharp, with the same stroke as the other shortcuts, a body the size of the Task Manager icon and the bag handle above it, like the official icon.
+
+### Fixed
+- The bar froze for about 3 s right after appearing: startup services now start one at a time, with the bar drawing and responding in between, and the clipboard history and emoji catalog load in the background. Measured on this PC: from 3.2 s down to 0.45 s.
+
 ## [2.2.0] - 2026-11-23 · build 20261123115945
 
 ### Added

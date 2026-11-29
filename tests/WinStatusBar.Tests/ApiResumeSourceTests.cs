@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using Xunit;
 
 namespace WinStatusBar.Tests;
@@ -126,7 +126,7 @@ public class ApiResumeSourceTests
         int create = app.IndexOf("ApiResume = new CodexApiResumeService(Hub, Settings, _dispatcher);", StringComparison.Ordinal);
         int bars = app.IndexOf("RebuildBars();", StringComparison.Ordinal);
         Assert.True(hub >= 0 && hub < create && create < bars, $"{hub} {create} {bars}");
-        Assert.Contains("ApiResume.Start()", Body(app, "private void StartDeferredServices()"));
+        Assert.Contains("ApiResume.Start()", Body(app, "private IEnumerable<(string, Action)> DeferredSteps()"));
     }
 
     [Fact]

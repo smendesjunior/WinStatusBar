@@ -260,22 +260,48 @@ public partial class App : Application
     /// global. Antes ficavam na frente da primeira pintura.
     /// </summary>
 
+    /// <summary>
+    /// Liga os serviços em etapas, cada uma num item próprio da fila da interface com prioridade baixa. Antes rodavam
+    /// todos num item só: em 29/11/2026 isso levou 3,2 s, e nesse tempo a barra já visível não pintava os primeiros
+    /// números nem respondia a cliques. Agora a barra pinta e atende entre uma etapa e outra.
+    /// </summary>
     private void StartDeferredServices()
     {
         if (_exiting) return;
         var clock = Stopwatch.StartNew();
-        DeferredStep("monitoramento", Hub.Start); // primeiro: os números da barra são o que a pessoa vê primeiro
-        if (Settings.Current.ClipboardEnabled)
+        var steps = new Queue<(string Name, Action Step)>(DeferredSteps());
+        var times = new List<string>();
+        void Next()
         {
-            try { Clip.ClipHost.Start(); }
-            catch (Exception ex)
+            if (_exiting) return;
+            if (steps.Count == 0)
             {
-                Log(global::WinStatusBar.Services.Localization.T("Área de transferência: ") + ex);
-                foreach (var b in _bars) b.ApplyAppearance(); // sem ela, o botão da barra some (como antes)
+                StartupTimeline.EndBoost(); // prioridade acima do normal só até aqui
+                Log($"Serviços ligados depois da barra em {clock.ElapsedMilliseconds} ms: {string.Join(", ", times)}.");
+                return;
             }
+            var (name, step) = steps.Dequeue();
+            var t = Stopwatch.StartNew();
+            DeferredStep(name, step);
+            times.Add($"{name} {t.ElapsedMilliseconds} ms");
+            _dispatcher!.TryEnqueue(DispatcherQueuePriority.Low, Next);
         }
-        DeferredStep("continuação pela API", () => ApiResume.Start());
-        DeferredStep("títulos do ChatGPT", () =>
+        Next();
+    }
+
+    private IEnumerable<(string, Action)> DeferredSteps()
+    {
+        yield return ("monitoramento", Hub.Start); // primeiro: os números da barra são o que a pessoa vê primeiro
+        if (Settings.Current.ClipboardEnabled)
+            yield return ("área de transferência", () =>
+                // Histórico e emojis em segundo plano; só a janela, a captura e o gancho na thread da interface.
+                Clip.ClipHost.StartInBackground(ex =>
+                {
+                    Log(global::WinStatusBar.Services.Localization.T("Área de transferência: ") + ex);
+                    foreach (var b in _bars) b.ApplyAppearance(); // sem ela, o botão da barra some (como antes)
+                }));
+        yield return ("continuação pela API", () => ApiResume.Start());
+        yield return ("títulos do ChatGPT", () =>
         {
             ChatGptTitles = new Core.Ai.Codex.ChatGptTitleRenamer(
                 () => Settings.Current.ChatGptAutoTitles,
@@ -283,18 +309,16 @@ public partial class App : Application
                 Log);
             ChatGptTitles.Start();
         });
-        DeferredStep("métricas da OpenAI", StartApiUsageAutoRefresh);
-        DeferredStep("sessões web", () =>
-        {
-            CopilotWebSession.Install(_dispatcher!);
-            QiraHubSession.Install();
-            GoogleUsageSession.Install(_dispatcher!);
-            GeminiWebSession.Install(_dispatcher!);
-            MicrosoftCreditsSession.Install(_dispatcher!);
-            AntigravityQuotaSession.Install(_dispatcher!); // cota do Google Antigravity (tela /usage do agy, a cada 30 min)
-        });
-        DeferredStep("ponte do Codex", CodexBridgeHost.Start); // Claude, Gemini, Copilot e Qira no seletor de modelos do Codex
-        DeferredStep("IAs no Codex", () =>
+        yield return ("métricas da OpenAI", StartApiUsageAutoRefresh);
+        // Sessões web separadas: cada uma pode criar uma janela WebView2 oculta.
+        yield return ("Copilot web", () => CopilotWebSession.Install(_dispatcher!));
+        yield return ("Qira", () => QiraHubSession.Install());
+        yield return ("cotas do Google", () => GoogleUsageSession.Install(_dispatcher!));
+        yield return ("Gemini web", () => GeminiWebSession.Install(_dispatcher!));
+        yield return ("créditos da Microsoft", () => MicrosoftCreditsSession.Install(_dispatcher!));
+        yield return ("Antigravity", () => AntigravityQuotaSession.Install(_dispatcher!)); // cota do Google Antigravity (tela /usage do agy, a cada 30 min)
+        yield return ("ponte do Codex", CodexBridgeHost.Start); // Claude, Gemini, Copilot e Qira no seletor de modelos do Codex
+        yield return ("IAs no Codex", () =>
         {
             CodexIasComponent.EnsureRunning(); // IAs configuradas no seletor do Codex (encaminhador, com a ligação ligada)
             CodexIasComponent.AutoEnableOnce(); // primeira vez com esta versão num PC com o Codex: liga sozinha
@@ -306,12 +330,10 @@ public partial class App : Application
             _codexIasWatch.Tick += (_, _) => CodexIasComponent.EnsureRunning();
             _codexIasWatch.Start();
         });
-        DeferredStep("teste automático de velocidade", () => AutoSpeedTest.Start(Settings, _dispatcher!));
-        DeferredStep("hotspot sempre ligado", () => HotspotKeeper.Start(Settings, _dispatcher!));
-        DeferredStep("Claude Code", StartClaudeIntegrationWatch);
-        DeferredStep("atalho da barra de comando", StartCommandHotkey);
-        StartupTimeline.EndBoost(); // prioridade acima do normal só até aqui
-        Log($"Serviços ligados depois da barra em {clock.ElapsedMilliseconds} ms.");
+        yield return ("teste automático de velocidade", () => AutoSpeedTest.Start(Settings, _dispatcher!));
+        yield return ("hotspot sempre ligado", () => HotspotKeeper.Start(Settings, _dispatcher!));
+        yield return ("Claude Code", StartClaudeIntegrationWatch);
+        yield return ("atalho da barra de comando", StartCommandHotkey);
     }
 
     /// <summary>Um serviço que falha ao ligar é registrado e não impede os seguintes.</summary>
@@ -606,6 +628,24 @@ public partial class App : Application
     {
         // Também roda fora da thread da interface (vigia da saída, ProcessExit): a lista pode mudar no meio.
         try { foreach (var b in _bars.ToList()) { try { b.AppBar?.Unregister(); } catch { } } } catch { }
+    }
+
+    /// <summary>
+    /// Menu "…" › Reiniciar: abre uma nova instância com "--replace-process", que espera esta terminar antes de pegar a
+    /// instância única, e encerra esta pelo caminho normal (AppBar, bandeja, ponte do Codex).
+    /// </summary>
+    public void RestartApp()
+    {
+        if (_exiting) return;
+        string? exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) { Log("Reiniciar: executável não encontrado; nada foi feito."); return; }
+        try
+        {
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, ArgumentList = { "--replace-process", Environment.ProcessId.ToString() } });
+            Log("Reiniciando.");
+        }
+        catch (Exception ex) { Log("Reiniciar: não abriu a nova instância: " + ex.Message); return; }
+        ExitApp();
     }
 
     public void ExitApp()

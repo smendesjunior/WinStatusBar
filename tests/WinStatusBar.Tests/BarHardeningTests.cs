@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using WinStatusBar.Core.Ai.Codex;
 using WinStatusBar.Core.Clip;
 using Xunit;
@@ -50,7 +50,12 @@ public class BarHardeningTests
         string[] deferred = ["ApiResume.Start()", "CopilotWebSession.Install(", "QiraHubSession.Install()", "GoogleUsageSession.Install(",
             "GeminiWebSession.Install(", "MicrosoftCreditsSession.Install(", "CodexBridgeHost.Start", "CodexIasComponent.EnsureRunning()",
             "StartClaudeIntegrationWatch", "StartCommandHotkey", "StartApiUsageAutoRefresh"];
-        string later = Body(app, "private void StartDeferredServices()");
+        string runner = Body(app, "private void StartDeferredServices()");
+        string later = Body(app, "private IEnumerable<(string, Action)> DeferredSteps()");
+        // Uma etapa por item da fila da interface, em prioridade baixa: num item só, a barra ficava 3,2 s sem pintar nem
+        // responder logo depois de aparecer (29/11/2026).
+        Assert.Contains("DeferredSteps()", runner);
+        Assert.Contains("_dispatcher!.TryEnqueue(DispatcherQueuePriority.Low, Next);", runner);
         foreach (string call in deferred)
         {
             Assert.DoesNotContain(call, launched);
@@ -59,12 +64,12 @@ public class BarHardeningTests
         // Liga só depois da primeira pintura (prioridade baixa, depois das barras) e nunca durante a saída.
         int bars = At(launched, "RebuildBars();"), low = At(launched, "DispatcherQueuePriority.Low"), start = At(launched, "StartDeferredServices();");
         Assert.True(bars >= 0 && bars < low && low < start, $"{bars} {low} {start}");
-        Assert.Contains("if (_exiting) return;", later);
+        Assert.Contains("if (_exiting) return;", runner);
         // O que muda o desenho da barra continua antes dela: as opções do monitoramento (IAs visíveis) e as da área de
         // transferência (botão). As leituras do monitoramento, o histórico, os emojis, a janela e o gancho vêm depois.
         Assert.True(At(launched, "Hub.ApplySettings();") < bars && At(launched, "Clip.ClipHost.ApplySettings(Settings.Current, start: false);") < bars);
         Assert.DoesNotContain("Hub.Start", launched);
-        Assert.True(At(later, "Hub.Start") >= 0 && At(later, "Hub.Start") < At(later, "Clip.ClipHost.Start()"), "as leituras ligam primeiro");
+        Assert.True(At(later, "Hub.Start") >= 0 && At(later, "Hub.Start") < At(later, "Clip.ClipHost.StartInBackground("), "as leituras ligam primeiro");
         string hub = Src("Services", "MonitoringHub.cs");
         string hubStart = Body(hub, "public void Start()");
         Assert.Contains("if (_started) return;", hubStart);
@@ -72,9 +77,11 @@ public class BarHardeningTests
         Assert.DoesNotContain("Claude.Bootstrap(", Body(hub, "public MonitoringHub("));
         Assert.Contains("if (_started && s.CodexEnabled && !Codex.Enabled) Codex.Start();", Body(hub, "public void ApplySettings()"));
         // A prioridade acima do normal vale só durante a abertura.
-        Assert.Contains("StartupTimeline.EndBoost();", later);
+        Assert.Contains("StartupTimeline.EndBoost();", runner);
         Assert.DoesNotContain("Clip.ClipHost.Start()", launched);
-        Assert.Contains("Clip.ClipHost.Start()", later);
+        // Histórico e emojis em segundo plano (2,2 s na thread da interface com 3825 itens, 29/11/2026).
+        Assert.Contains("Clip.ClipHost.StartInBackground(", later);
+        Assert.Contains("Task.Run(", Body(Src("Clip", "ClipHost.cs"), "public static void StartInBackground("));
         string clip = Src("Clip", "ClipHost.cs");
         Assert.Contains("public static bool Active => Options.ClipboardEnabled && !StartFailed;", clip);
         Assert.Contains("if (!start) return;", Body(clip, "public static void ApplySettings("));

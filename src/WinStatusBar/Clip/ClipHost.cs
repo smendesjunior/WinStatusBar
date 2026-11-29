@@ -33,12 +33,49 @@ public static class ClipHost
     /// <summary>A última tentativa de ligar falhou (histórico, emojis, janela ou gancho): o botão da barra some.</summary>
     public static bool StartFailed { get; private set; }
 
-    static void StartCore()
+    /// <summary>
+    /// Abertura da barra: o histórico (um arquivo por item, milhares deles) e o catálogo de emojis (~9 MB de anotações)
+    /// carregam numa thread de fundo; só a captura, a janela e o gancho de teclado são montados na thread da interface.
+    /// Na thread da interface, tudo junto levava 2,2 s com 3825 itens, e a barra ficava parada logo depois de aparecer
+    /// (29/11/2026). Chame na thread da interface; <paramref name="onFail"/> roda nela se algo falhar.
+    /// </summary>
+    public static void StartInBackground(Action<Exception> onFail)
+    {
+        if (Started || _loading) return;
+        _loading = true;
+        UI = DispatcherQueue.GetForCurrentThread();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Task.Run(() =>
+        {
+            var loaded = new Store();
+            Log.Init(loaded.Dir);
+            long storeMs = clock.ElapsedMilliseconds;
+            EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), loaded.Dir);
+            return (loaded, storeMs, emojiMs: clock.ElapsedMilliseconds - storeMs);
+        }).ContinueWith(t => UI.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _loading = false;
+            if (Started) return;
+            try
+            {
+                if (t.Exception is { } ex) throw ex.GetBaseException();
+                long ui0 = clock.ElapsedMilliseconds;
+                StartCore(t.Result.loaded);
+                StartFailed = false;
+                Log.Write($"Abertura: histórico {t.Result.storeMs} ms e emojis {t.Result.emojiMs} ms em segundo plano; interface {clock.ElapsedMilliseconds - ui0} ms.");
+            }
+            catch (Exception ex) { StartFailed = true; onFail(ex); }
+        }), TaskScheduler.Default);
+    }
+
+    static bool _loading;
+
+    static void StartCore(Store preloaded = null)
     {
         UI = DispatcherQueue.GetForCurrentThread();
-        store = new Store();
+        store = preloaded ?? new Store();
         Log.Init(store.Dir);
-        EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), store.Dir);
+        if (preloaded is null) EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), store.Dir);
         clip = new ClipboardService(store);
         ClipVM.Store = store;
         window = new ClipWindow(store, clip);
@@ -97,7 +134,7 @@ public static class ClipHost
         Options = s;
         ignored = (s.ClipboardIgnoredApps ?? "").Split([',', ';', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (!start) return;
-        if (s.ClipboardEnabled && !Started) Start();
+        if (s.ClipboardEnabled && !Started && !_loading) Start();
         if (clip is not null) clip.Paused = s.ClipboardPaused || !s.ClipboardEnabled;
         if (!s.ClipboardEnabled) window?.HidePanel();
         Prune();

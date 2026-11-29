@@ -4749,4 +4749,7 @@ Source : {0} · {1:HH:mm}</value>
   <data name="S06922897F97671AB" xml:space="preserve">
     <value>Démarrage de LibreHardwareMonitor…</value>
   </data>
+  <data name="S0C06339EC8B15152" xml:space="preserve">
+    <value>Redémarrer WinStatusBar</value>
+  </data>
 </root>
