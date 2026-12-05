@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.UI.Dispatching;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics.Imaging;
 using Windows.Storage;
@@ -19,19 +20,78 @@ public class ClipboardService
 
     public ClipboardService(Store s) { store = s; }
 
-    public async Task CaptureAsync()
+    // ------------------------------------------------------------------ captura fora da thread da interface
+    // Ler a área de transferência faz chamadas síncronas (COM) ao programa que copiou. Se ele demora a responder
+    // (navegador ou app Electron ocupado), a chamada espera até o tempo limite do COM, uns 20 s. Na thread da
+    // interface isso travava a barra inteira e o Win+V só abria 20 s depois (log de 04 e 05/12/2026).
+    // Agora a leitura roda numa thread STA própria; só a gravação no histórico (rápida) volta para a interface.
+    static DispatcherQueue worker;
+    static readonly object workerGate = new();
+
+    static DispatcherQueue Worker
+    {
+        get
+        {
+            lock (workerGate)
+            {
+                if (worker != null) return worker;
+                using var ready = new ManualResetEventSlim();
+                var t = new Thread(() =>
+                {
+                    var controller = DispatcherQueueController.CreateOnCurrentThread();
+                    var q = controller.DispatcherQueue;
+                    SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(q));
+                    worker = q;
+                    ready.Set();
+                    while (Native.GetMessage(out var m, IntPtr.Zero, 0, 0) > 0)
+                    {
+                        Native.TranslateMessage(ref m);
+                        Native.DispatchMessage(ref m);
+                    }
+                }) { IsBackground = true, Name = "WinStatusBar.ClipCapture" };
+                t.SetApartmentState(ApartmentState.STA);
+                t.Start();
+                ready.Wait();
+                return worker;
+            }
+        }
+    }
+
+    /// <summary>Pede uma captura (chamado no aviso WM_CLIPBOARDUPDATE). Volta na hora; a leitura segue na thread de captura.</summary>
+    public void RequestCapture()
     {
         if (Paused || DateTime.UtcNow < ignoreUntil) return;
+        Worker.TryEnqueue(async () =>
+        {
+            try
+            {
+                var c = await ReadAsync();
+                if (c is null) return;
+                ClipHost.UI.TryEnqueue(async () =>
+                {
+                    try { await ApplyAsync(c.Value.Item, c.Value.Png); }
+                    catch (Exception ex) { Log.Write("Captura (gravação): " + ex); }
+                });
+            }
+            catch (Exception ex) { Log.Write("Captura: " + ex); }
+        });
+    }
+
+    /// <summary>Lê o conteúdo atual (thread de captura). Não toca no histórico.</summary>
+    async Task<(ClipItem Item, byte[] Png)?> ReadAsync()
+    {
+        if (Paused || DateTime.UtcNow < ignoreUntil) return null;
         DataPackageView v = null;
         for (int i = 0; i < 8 && v == null; i++)
         {
             try { v = Clipboard.GetContent(); } catch { await Task.Delay(40); }
         }
-        if (v == null) return;
+        if (v == null) return null;
 
-        var fmts = v.AvailableFormats;
+        // Lista copiada uma vez: cada Contains na lista original é uma chamada ao programa de origem.
+        var fmts = v.AvailableFormats.ToList();
         // Conteudo que o app de origem pediu para nao guardar (ex.: gerenciadores de senha), igual ao Windows
-        if (fmts.Contains("ExcludeClipboardContentFromMonitorProcessing") || fmts.Contains("Clipboard Viewer Ignore")) return;
+        if (fmts.Contains("ExcludeClipboardContentFromMonitorProcessing") || fmts.Contains("Clipboard Viewer Ignore")) return null;
         if (fmts.Contains("CanIncludeInClipboardHistory"))
         {
             try
@@ -39,7 +99,7 @@ public class ClipboardService
                 if (await v.GetDataAsync("CanIncludeInClipboardHistory") is IRandomAccessStream s)
                 {
                     var b = await ReadAll(s);
-                    if (b.Length >= 4 && BitConverter.ToInt32(b, 0) == 0) return;
+                    if (b.Length >= 4 && BitConverter.ToInt32(b, 0) == 0) return null;
                 }
             }
             catch { }
@@ -49,7 +109,7 @@ public class ClipboardService
         string src = Native.ClipboardSourceApp(out bool isSelf, out string process);
         if (isSelf) src = "WinStatusBar";
         // Apps ignorados nas configurações (ex.: gerenciadores de senha): nada deles entra no histórico.
-        if (process != null && ClipHost.IsIgnored(process)) return;
+        if (process != null && ClipHost.IsIgnored(process)) return null;
         var opt = ClipHost.Options;
         var it = new ClipItem { Source = src, Created = DateTime.Now, LastUsed = DateTime.Now };
 
@@ -80,13 +140,13 @@ public class ClipboardService
         // 3. Imagem (PNG com transparencia, ou bitmap)
         if (it.Kind == null)
         {
-            if (!opt.ClipboardCaptureImages) return;
+            if (!opt.ClipboardCaptureImages) return null;
             byte[] png = null;
             if (fmts.Contains("PNG")) try { if (await v.GetDataAsync("PNG") is IRandomAccessStream s) using (s) png = await ReadAll(s); } catch { }
             if (png == null && v.Contains(StandardDataFormats.Bitmap))
                 try { var r = await v.GetBitmapAsync(); using var s = await r.OpenReadAsync(); png = await ToPng(s); } catch { }
-            if (png == null) return;
-            if (opt.ClipboardMaxImageMb > 0 && png.LongLength > opt.ClipboardMaxImageMb * 1048576L) { Log.Write(global::WinStatusBar.Services.Localization.F("Imagem ignorada: {0:0.0} MB (limite {1} MB)", new object[] {png.LongLength / 1048576.0,opt.ClipboardMaxImageMb})); return; }
+            if (png == null) return null;
+            if (opt.ClipboardMaxImageMb > 0 && png.LongLength > opt.ClipboardMaxImageMb * 1048576L) { Log.Write(global::WinStatusBar.Services.Localization.F("Imagem ignorada: {0:0.0} MB (limite {1} MB)", new object[] {png.LongLength / 1048576.0,opt.ClipboardMaxImageMb})); return null; }
             try
             {
                 using var ms = new InMemoryRandomAccessStream();
@@ -94,16 +154,26 @@ public class ClipboardService
                 var dec = await BitmapDecoder.CreateAsync(ms);
                 it.ImgW = (int)dec.PixelWidth; it.ImgH = (int)dec.PixelHeight;
             }
-            catch { return; }
+            catch { return null; }
             it.Kind = "image";
             it.Hash = Hash(png);
+            return (it, png);
+        }
+        if (it.Kind == null) return null;
+        return (it, null);
+    }
+
+    /// <summary>Grava no histórico o que <see cref="ReadAsync"/> leu (thread da interface: o histórico só muda nela).</summary>
+    async Task ApplyAsync(ClipItem it, byte[] png)
+    {
+        if (png != null)
+        {
             var dupI = store.FindHash(it.Hash);
             if (dupI != null) { Bump(dupI); return; }
             it.Id = NewId();
             it.ImageFile = it.Id + ".png";
             await File.WriteAllBytesAsync(Path.Combine(store.ImagesDir, it.ImageFile), png);
         }
-        if (it.Kind == null) return;
 
         var dup = store.FindHash(it.Hash);
         if (dup != null) { if (it.Source != null) dup.Source = it.Source; Bump(dup); return; }

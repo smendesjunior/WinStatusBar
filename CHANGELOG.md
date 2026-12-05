@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.3] - 2026-12-05 · compilação 20261205143654
+
+### Correções
+
+- Área de transferência sempre disponível: o Win+V e o botão abrem o painel na hora. A leitura do que foi copiado passou para uma thread própria; antes, um programa lento para entregar a cópia (navegador ou app Electron ocupado) travava a barra e o painel só abria uns 20 s depois.
+- Abertura do histórico muito mais rápida: um índice único substitui a leitura de milhares de arquivos (30 a 70 s com o disco frio). Um clique no botão durante a abertura não se perde mais: o painel abre assim que fica pronto.
+
 ## [2.3.2] - 2026-12-05 · compilação 20261205040454
 
 ### Removido

@@ -62,7 +62,7 @@ public static class ClipHost
                 long ui0 = clock.ElapsedMilliseconds;
                 StartCore(t.Result.loaded);
                 StartFailed = false;
-                Log.Write($"Abertura: histórico {t.Result.storeMs} ms e emojis {t.Result.emojiMs} ms em segundo plano; interface {clock.ElapsedMilliseconds - ui0} ms.");
+                Log.Write($"Abertura: histórico {t.Result.storeMs} ms ({t.Result.loaded.LoadReport}) e emojis {t.Result.emojiMs} ms em segundo plano; interface {clock.ElapsedMilliseconds - ui0} ms.");
             }
             catch (Exception ex) { StartFailed = true; onFail(ex); }
         }), TaskScheduler.Default);
@@ -83,24 +83,42 @@ public static class ClipHost
         hook.Pressed += tab =>
         {
             long t0 = Environment.TickCount64;
-            UI.TryEnqueue(() =>
+            // Prioridade alta: passa na frente de qualquer outro trabalho já enfileirado na interface da barra.
+            UI.TryEnqueue(DispatcherQueuePriority.High, () =>
             {
                 long wait = Environment.TickCount64 - t0;
                 string r = window.TogglePanel(tab);
-                Log.Write($"Atalho {tab}: a barra atendeu {wait} ms depois → {r}.");
+                if (wait > 150) Log.Write($"Atalho {tab}: a barra atendeu {wait} ms depois → {r}.");
             });
         };
         hook.Start();
         Started = true;
         clip.Paused = Options.ClipboardPaused;
         Prune();
+        // Índice do histórico: grava agora (se a abertura precisou ler arquivos) e confere a cada 15 s se algo mudou.
+        store.WriteIndexIfStale();
+        indexTimer = UI.CreateTimer();
+        indexTimer.Interval = TimeSpan.FromSeconds(15);
+        indexTimer.Tick += (_, _) => store?.WriteIndexIfStale();
+        indexTimer.Start();
         Log.Write($"Iniciado dentro do WinStatusBar. {store.Items.Count} itens.");
+        // Botão clicado enquanto o histórico ainda carregava: abre agora, em vez de ignorar o clique.
+        if (pendingTab is { } pt) { pendingTab = null; window.TogglePanel(pt, pendingAnchor); }
     }
+
+    static DispatcherQueueTimer indexTimer;
+    static string pendingTab;
+    static Windows.Graphics.PointInt32? pendingAnchor;
 
     /// <summary>Abre (ou fecha, se já estiver aberta) a aba pedida; com <paramref name="anchor"/> o painel abre sob o botão da barra.</summary>
     public static void Toggle(string tab = "clip", Windows.Graphics.PointInt32? anchor = null)
     {
-        if (!Started) return;
+        if (!Started)
+        {
+            // Ainda carregando: guarda o pedido e abre assim que ficar pronto (ver StartCore).
+            if (_loading) { pendingTab = tab; pendingAnchor = anchor; }
+            return;
+        }
         window.TogglePanel(tab, anchor);
     }
 

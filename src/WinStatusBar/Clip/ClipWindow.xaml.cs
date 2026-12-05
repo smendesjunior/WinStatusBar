@@ -61,7 +61,7 @@ public sealed partial class ClipWindow : Window, IClipActions
         // Monitor da area de transferencia (WM_CLIPBOARDUPDATE)
         clipDebounce = DispatcherQueue.CreateTimer();
         clipDebounce.Interval = TimeSpan.FromMilliseconds(150); clipDebounce.IsRepeating = false;
-        clipDebounce.Tick += async (_, _) => { try { await clip.CaptureAsync(); } catch (Exception ex) { Log.Write(global::WinStatusBar.Services.Localization.T("Captura: ") + ex); } };
+        clipDebounce.Tick += (_, _) => clip.RequestCapture(); // lê numa thread própria: um app lento não trava o painel
         subclass = SubclassProc;
         Native.SetWindowSubclass(hwnd, subclass, (UIntPtr)1, UIntPtr.Zero);
         if (!Native.AddClipboardFormatListener(hwnd)) Log.Write("AddClipboardFormatListener falhou");

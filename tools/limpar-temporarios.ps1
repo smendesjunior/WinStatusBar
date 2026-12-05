@@ -1,7 +1,7 @@
 # Executar manualmente no PowerShell. Remove somente saídas regeneráveis e temporários identificados.
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent)).TrimEnd('\')
-if ($projectRoot -ne 'C:\Users\smendesjunior\OneDrive\Aplicativos IA\WinStatusBar') { throw 'Workspace inesperado.' }
+if ($projectRoot -ne 'D:\OneDrive\Aplicativos IA\WinStatusBar') { throw 'Workspace inesperado.' }
 # Não apagar os intermediários antes de verificar a entrega final.
 $manifest = Get-Content -LiteralPath (Join-Path $projectRoot 'Instalador\WinStatusBar-update.json') -Raw | ConvertFrom-Json
 $installer = Get-Item -LiteralPath (Join-Path $projectRoot 'Instalador\WinStatusBar-Setup.exe')

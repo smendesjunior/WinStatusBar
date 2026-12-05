@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.3] - 2026-12-05 · build 20261205143654
+
+### Fixed
+
+- Clipboard history is always available: Win+V and the bar button open the panel instantly. Clipboard content is now read on a dedicated thread; previously an app slow to hand over copied data (a busy browser or Electron app) froze the bar and the panel opened about 20 seconds late.
+- Much faster history loading: a single index replaces reading thousands of files (30 to 70 seconds on a cold disk). Clicking the button while history loads is no longer ignored; the panel opens as soon as it is ready.
+
 ## [2.3.2] - 2026-12-05 · build 20261205040454
 
 ### Removed

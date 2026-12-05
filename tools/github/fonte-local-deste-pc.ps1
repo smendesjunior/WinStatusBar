@@ -3,7 +3,8 @@
 # As versões 1.3.x continuam lendo LocalDirectory; a 1.4.0+ exige "Mode": "Local" (sem ele, usa o GitHub).
 $ErrorActionPreference = 'Stop'
 $log = Join-Path $PSScriptRoot 'fonte-local-deste-pc.log'
-$folder = 'C:\Users\smendesjunior\OneDrive\Aplicativos IA\WinStatusBar\Instalador'
+$folder = (Get-Item -LiteralPath $PSScriptRoot).Parent.Parent.FullName
+$folder = Join-Path $folder 'Instalador'
 try {
     if (-not (Test-Path -LiteralPath $folder)) { throw "Pasta não encontrada: $folder" }
     $dir = Join-Path $env:LOCALAPPDATA 'WinStatusBar'

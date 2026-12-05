@@ -48,11 +48,7 @@ public class Store
         Directory.CreateDirectory(ItemsDir);
         Directory.CreateDirectory(ImagesDir);
         Directory.CreateDirectory(FilesDir);
-        foreach (string f in Directory.GetFiles(ItemsDir, "*.json"))
-        {
-            try { using var fs = File.OpenRead(f); Items.Add((ClipItem)ser.ReadObject(fs)); }
-            catch (Exception ex) { Log.Write("Falha ao ler " + f + ": " + ex.Message); }
-        }
+        LoadItems();
         if (migrated)
         {
             string oldFiles = Path.Combine(oldDir, "files");
@@ -68,6 +64,75 @@ public class Store
         Sort();
     }
 
+    // ------------------------------------------------------------------ índice (abertura rápida)
+    // Os itens continuam um JSON por arquivo (fonte da verdade, compatível com a versão 1). Abrir milhares de arquivos
+    // pequenos levava de 30 a 70 s com o disco frio (5.291 itens, 05/12/2026), e o painel não abria nesse tempo.
+    // O índice guarda todos os itens num arquivo só: na abertura, só os arquivos gravados depois dele são lidos de novo.
+    [DataContract]
+    sealed class IndexFile
+    {
+        [DataMember] public DateTime SnapshotUtc;
+        [DataMember] public List<ClipItem> Items;
+    }
+
+    string IndexPath => Path.Combine(Dir, "indice.json");
+    readonly DataContractJsonSerializer indexSer = new(typeof(IndexFile));
+    int indexStale;
+
+    void LoadItems()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Dictionary<string, ClipItem> cached = null;
+        DateTime snapshot = DateTime.MinValue;
+        try
+        {
+            if (File.Exists(IndexPath))
+            {
+                using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+                var idx = (IndexFile)indexSer.ReadObject(fs);
+                cached = new(StringComparer.OrdinalIgnoreCase);
+                foreach (var it in idx.Items ?? []) if (it?.Id != null) cached[it.Id] = it;
+                // Margem para relógios e gravações no mesmo instante: na dúvida, relê o arquivo.
+                snapshot = idx.SnapshotUtc.AddSeconds(-2);
+            }
+        }
+        catch (Exception ex) { cached = null; Log.Early = "Índice do histórico ignorado: " + ex.Message; }
+
+        int reread = 0;
+        foreach (var fi in new DirectoryInfo(ItemsDir).EnumerateFiles("*.json"))
+        {
+            string id = Path.GetFileNameWithoutExtension(fi.Name);
+            if (cached != null && cached.TryGetValue(id, out var hit) && fi.LastWriteTimeUtc < snapshot) { Items.Add(hit); continue; }
+            try { using var fs = fi.OpenRead(); Items.Add((ClipItem)ser.ReadObject(fs)); reread++; }
+            catch (Exception ex) { Log.Write("Falha ao ler " + fi.FullName + ": " + ex.Message); }
+        }
+        LoadReport = $"{Items.Count} itens em {clock.ElapsedMilliseconds} ms ({(cached == null ? "sem índice" : "índice")}, {reread} lidos do disco)";
+        if (cached == null || reread > 0 || cached.Count != Items.Count) Interlocked.Exchange(ref indexStale, 1);
+    }
+
+    /// <summary>Como foi a última leitura do histórico (para o log de abertura).</summary>
+    public string LoadReport { get; private set; }
+
+    /// <summary>
+    /// Grava o índice se algo mudou. Chame na thread que altera <see cref="Items"/> (a da interface): a lista é copiada
+    /// ali e a gravação segue em segundo plano. Itens salvos depois da cópia têm arquivo mais novo e são relidos.
+    /// </summary>
+    public void WriteIndexIfStale()
+    {
+        if (Interlocked.Exchange(ref indexStale, 0) == 0) return;
+        var snap = new IndexFile { SnapshotUtc = DateTime.UtcNow, Items = Items.ToList() };
+        Task.Run(() =>
+        {
+            string tmp = IndexPath + ".tmp";
+            try
+            {
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20)) indexSer.WriteObject(fs, snap);
+                File.Move(tmp, IndexPath, true);
+            }
+            catch (Exception ex) { Interlocked.Exchange(ref indexStale, 1); Log.Write("Índice do histórico: " + ex.Message); }
+        });
+    }
+
     public void Sort() => Items.Sort((a, b) => a.Pinned != b.Pinned ? (a.Pinned ? -1 : 1) : b.LastUsed.CompareTo(a.LastUsed));
 
     public void Save(ClipItem it)
@@ -76,6 +141,7 @@ public class Store
         string tmp = path + ".tmp";
         using (var fs = File.Create(tmp)) ser.WriteObject(fs, it);
         File.Move(tmp, path, true);
+        Interlocked.Exchange(ref indexStale, 1);
         ForgetMedia(it); // o item mudou (ex.: as copias de seguranca acabaram de ser gravadas): mede de novo
     }
 
@@ -108,6 +174,7 @@ public class Store
     {
         ForgetMedia(it);
         Items.Remove(it);
+        Interlocked.Exchange(ref indexStale, 1);
         TryDel(Path.Combine(ItemsDir, it.Id + ".json"));
         if (it.ImageFile != null) TryDel(Path.Combine(ImagesDir, it.ImageFile));
         string bdir = Path.Combine(FilesDir, it.Id);
