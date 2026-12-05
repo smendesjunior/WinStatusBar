@@ -13,7 +13,7 @@ public class ModuleOrderTests
         settings.Normalize();
         Assert.Equal(new[] { "agent", "quotas", "task", "network", "cpu", "ram", "gpu", "battery", "shortcuts" }, settings.ModuleOrder);
         Assert.Contains("gpu", settings.HiddenModules);
-        Assert.Equal(5, settings.SchemaVersion); // v5: títulos automáticos do ChatGPT e do Codex
+        Assert.Equal(6, settings.SchemaVersion); // v6: histórico da área de transferência limitado a 500 itens
     }
 
     [Fact]

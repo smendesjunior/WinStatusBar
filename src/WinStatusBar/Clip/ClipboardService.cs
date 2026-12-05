@@ -77,6 +77,16 @@ public class ClipboardService
         });
     }
 
+    readonly List<(ClipItem Item, byte[] Png)> pending = new();
+
+    /// <summary>Grava as cópias feitas enquanto o histórico carregava (thread da interface, depois de <see cref="Store.Adopt"/>).</summary>
+    public async void FlushPending()
+    {
+        var list = pending.ToList(); pending.Clear();
+        foreach (var (it, png) in list)
+            try { await ApplyAsync(it, png); } catch (Exception ex) { Log.Write("Captura (gravação): " + ex); }
+    }
+
     /// <summary>Lê o conteúdo atual (thread de captura). Não toca no histórico.</summary>
     async Task<(ClipItem Item, byte[] Png)?> ReadAsync()
     {
@@ -166,6 +176,8 @@ public class ClipboardService
     /// <summary>Grava no histórico o que <see cref="ReadAsync"/> leu (thread da interface: o histórico só muda nela).</summary>
     async Task ApplyAsync(ClipItem it, byte[] png)
     {
+        // Histórico ainda carregando: guarda e grava depois (sem isso, a comparação de duplicados veria a lista vazia).
+        if (!store.Loaded) { pending.Add((it, png)); return; }
         if (png != null)
         {
             var dupI = store.FindHash(it.Hash);

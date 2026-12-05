@@ -142,7 +142,7 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
     /// </summary>
     public int Bootstrap(TimeSpan window, string? root = null)
     {
-        root ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "projects");
+        root ??= Path.Combine(WinStatusBar.Core.Integration.ClaudeIntegrationInstaller.ClaudeConfigDir(), "projects");
         if (!Directory.Exists(root)) return 0;
         var now = DateTime.UtcNow;
         int found = 0;

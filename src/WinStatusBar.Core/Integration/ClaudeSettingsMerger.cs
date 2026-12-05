@@ -227,6 +227,18 @@ public static class ClaudeIntegrationInstaller
         return !string.IsNullOrWhiteSpace(env) ? env : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
     }
 
+    /// <summary>
+    /// O arquivo de estado do Claude Code (conta, projetos): com CLAUDE_CONFIG_DIR fica dentro dessa pasta;
+    /// sem ela, em %USERPROFILE%\.claude.json (fora da pasta .claude).
+    /// </summary>
+    public static string ClaudeStateFile()
+    {
+        string? env = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        return !string.IsNullOrWhiteSpace(env)
+            ? Path.Combine(env, ".claude.json")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude.json");
+    }
+
     public static string SettingsFile => Path.Combine(ClaudeConfigDir(), "settings.json");
 
     public static string Install(string collectorPath) => Modify(s => ClaudeSettingsMerger.Install(s, collectorPath));

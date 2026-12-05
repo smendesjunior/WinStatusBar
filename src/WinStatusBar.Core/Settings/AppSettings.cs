@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
@@ -46,7 +46,7 @@ public sealed class AppSettings
     /// <summary>Processos cujas cópias nunca entram no histórico (ex.: gerenciadores de senha), separados por vírgula.</summary>
     public string ClipboardIgnoredApps { get; set; } = "KeePass, KeePassXC, 1Password, Bitwarden";
     /// <summary>Limites do histórico (itens fixados nunca são apagados). 0 = sem limite.</summary>
-    public int ClipboardMaxItems { get; set; }
+    public int ClipboardMaxItems { get; set; } = 500;
     public int ClipboardMaxAgeDays { get; set; }
     public int ClipboardMaxStorageMb { get; set; }
     /// <summary>Brilho que percorre o contorno do módulo do agente enquanto ele trabalha.</summary>
@@ -256,6 +256,9 @@ public sealed class AppSettings
         // Pedido do usuário (15/11/2026): títulos automáticos do ChatGPT e do Codex ligados em todas as instalações. Uma vez;
         // quem desligar depois continua desligado.
         if (SchemaVersion < 5) { ChatGptAutoTitles = true; SchemaVersion = 5; }
+        // Pedido do usuário (05/12/2026): histórico da área de transferência limitado a 500 itens por padrão, também em
+        // instalações existentes que estavam sem limite. Uma vez; quem escolher outro valor depois mantém a escolha.
+        if (SchemaVersion < 6) { if (ClipboardMaxItems == 0) ClipboardMaxItems = 500; SchemaVersion = 6; }
         CodexQuotaIntervalMin = Math.Clamp(CodexQuotaIntervalMin, 0, 120);
         ClaudeQuotaIntervalMin = Math.Clamp(ClaudeQuotaIntervalMin, 0, 120);
         ClipboardMaxImageMb = Math.Clamp(ClipboardMaxImageMb, 0, 1024);

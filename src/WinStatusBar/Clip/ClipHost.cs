@@ -45,14 +45,16 @@ public static class ClipHost
         _loading = true;
         UI = DispatcherQueue.GetForCurrentThread();
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        // 1) Pastas e emojis (rápido) → janela, botão e Win+V prontos com o histórico ainda vazio ("Carregando").
+        // 2) Itens do histórico em segundo plano → entram no painel quando ficam prontos (05/12/2026: antes o painel só
+        //    existia depois de ler todos os itens, e o botão não abria nada por até 1 minuto).
         Task.Run(() =>
         {
-            var loaded = new Store();
-            Log.Init(loaded.Dir);
-            long storeMs = clock.ElapsedMilliseconds;
-            EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), loaded.Dir);
-            return (loaded, storeMs, emojiMs: clock.ElapsedMilliseconds - storeMs);
-        }).ContinueWith(t => UI.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            var s = new Store(load: false);
+            Log.Init(s.Dir);
+            EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), s.Dir);
+            return s;
+        }).ContinueWith(t => UI.TryEnqueue(DispatcherQueuePriority.High, () =>
         {
             _loading = false;
             if (Started) return;
@@ -60,9 +62,23 @@ public static class ClipHost
             {
                 if (t.Exception is { } ex) throw ex.GetBaseException();
                 long ui0 = clock.ElapsedMilliseconds;
-                StartCore(t.Result.loaded);
+                StartCore(t.Result);
                 StartFailed = false;
-                Log.Write($"Abertura: histórico {t.Result.storeMs} ms ({t.Result.loaded.LoadReport}) e emojis {t.Result.emojiMs} ms em segundo plano; interface {clock.ElapsedMilliseconds - ui0} ms.");
+                long ready = clock.ElapsedMilliseconds;
+                Log.Write($"Painel pronto em {ready} ms (interface {ready - ui0} ms); histórico carregando em segundo plano.");
+                var loading = t.Result;
+                Task.Run(() => loading.ReadItems()).ContinueWith(r => UI.TryEnqueue(() =>
+                {
+                    if (r.Exception is { } rex) { Log.Write("Histórico não carregado: " + rex.GetBaseException()); return; }
+                    if (!ReferenceEquals(store, loading)) return;
+                    long a0 = clock.ElapsedMilliseconds;
+                    store.Adopt(r.Result);
+                    int pruned = Prune();
+                    clip.FlushPending();
+                    window.Invalidate();
+                    store.WriteIndexIfStale();
+                    Log.Write($"Histórico carregado: {store.LoadReport}; {pruned} removidos pelos limites; interface {clock.ElapsedMilliseconds - a0} ms.");
+                }), TaskScheduler.Default);
             }
             catch (Exception ex) { StartFailed = true; onFail(ex); }
         }), TaskScheduler.Default);
@@ -101,7 +117,7 @@ public static class ClipHost
         indexTimer.Interval = TimeSpan.FromSeconds(15);
         indexTimer.Tick += (_, _) => store?.WriteIndexIfStale();
         indexTimer.Start();
-        Log.Write($"Iniciado dentro do WinStatusBar. {store.Items.Count} itens.");
+        Log.Write($"Iniciado dentro do WinStatusBar. {(store.Loaded ? store.Items.Count + " itens" : "histórico carregando")}.");
         // Botão clicado enquanto o histórico ainda carregava: abre agora, em vez de ignorar o clique.
         if (pendingTab is { } pt) { pendingTab = null; window.TogglePanel(pt, pendingAnchor); }
     }
@@ -164,7 +180,7 @@ public static class ClipHost
     /// </summary>
     public static int Prune()
     {
-        if (store is null) return 0;
+        if (store is null || !store.Loaded) return 0;
         var s = Options;
         var victims = new HashSet<ClipItem>();
         var unpinned = store.Items.Where(i => !i.Pinned).OrderBy(i => i.LastUsed).ToList(); // mais antigo primeiro

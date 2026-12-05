@@ -32,12 +32,19 @@ public class Store
     public List<ClipItem> Items = new();
     readonly DataContractJsonSerializer ser = new(typeof(ClipItem));
 
-    public Store()
+    readonly string oldDir;
+    readonly bool migrated;
+
+    /// <summary>Histórico já carregado (<see cref="Adopt"/>). Antes disso <see cref="Items"/> fica vazia e o painel mostra "Carregando".</summary>
+    public bool Loaded { get; private set; }
+
+    /// <param name="load">false: só prepara as pastas; os itens vêm depois por <see cref="ReadItems"/> (em segundo plano)
+    /// e <see cref="Adopt"/> (na thread da interface). Assim o painel abre na hora, mesmo com o histórico ainda carregando.</param>
+    public Store(bool load = true)
     {
         string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         Dir = Path.Combine(appData, global::WinStatusBar.Services.Localization.T("Windows Clipmanager"));
-        string oldDir = Path.Combine(appData, "ClipEterno");
-        bool migrated = false;
+        oldDir = Path.Combine(appData, "ClipEterno");
         if (!Directory.Exists(Dir) && Directory.Exists(oldDir))
         {
             try { Directory.Move(oldDir, Dir); migrated = true; } catch (Exception ex) { Log.Early = "Migracao falhou: " + ex.Message; }
@@ -48,11 +55,18 @@ public class Store
         Directory.CreateDirectory(ItemsDir);
         Directory.CreateDirectory(ImagesDir);
         Directory.CreateDirectory(FilesDir);
-        LoadItems();
+        if (load) Adopt(ReadItems());
+    }
+
+    /// <summary>Lê os itens do disco (pode rodar fora da thread da interface). Não altera <see cref="Items"/>.</summary>
+    public List<ClipItem> ReadItems()
+    {
+        var list = new List<ClipItem>();
+        LoadItems(list);
         if (migrated)
         {
             string oldFiles = Path.Combine(oldDir, "files");
-            foreach (var it in Items.Where(i => i.Backups != null))
+            foreach (var it in list.Where(i => i.Backups != null))
             {
                 bool changed = false;
                 for (int i = 0; i < it.Backups.Count; i++)
@@ -61,7 +75,15 @@ public class Store
                 if (changed) try { Save(it); } catch { }
             }
         }
+        return list;
+    }
+
+    /// <summary>Passa a usar os itens lidos por <see cref="ReadItems"/> (thread da interface).</summary>
+    public void Adopt(List<ClipItem> list)
+    {
+        Items.AddRange(list);
         Sort();
+        Loaded = true;
     }
 
     // ------------------------------------------------------------------ índice (abertura rápida)
@@ -79,7 +101,7 @@ public class Store
     readonly DataContractJsonSerializer indexSer = new(typeof(IndexFile));
     int indexStale;
 
-    void LoadItems()
+    void LoadItems(List<ClipItem> into)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         Dictionary<string, ClipItem> cached = null;
@@ -102,12 +124,12 @@ public class Store
         foreach (var fi in new DirectoryInfo(ItemsDir).EnumerateFiles("*.json"))
         {
             string id = Path.GetFileNameWithoutExtension(fi.Name);
-            if (cached != null && cached.TryGetValue(id, out var hit) && fi.LastWriteTimeUtc < snapshot) { Items.Add(hit); continue; }
-            try { using var fs = fi.OpenRead(); Items.Add((ClipItem)ser.ReadObject(fs)); reread++; }
+            if (cached != null && cached.TryGetValue(id, out var hit) && fi.LastWriteTimeUtc < snapshot) { into.Add(hit); continue; }
+            try { using var fs = fi.OpenRead(); into.Add((ClipItem)ser.ReadObject(fs)); reread++; }
             catch (Exception ex) { Log.Write("Falha ao ler " + fi.FullName + ": " + ex.Message); }
         }
-        LoadReport = $"{Items.Count} itens em {clock.ElapsedMilliseconds} ms ({(cached == null ? "sem índice" : "índice")}, {reread} lidos do disco)";
-        if (cached == null || reread > 0 || cached.Count != Items.Count) Interlocked.Exchange(ref indexStale, 1);
+        LoadReport = $"{into.Count} itens em {clock.ElapsedMilliseconds} ms ({(cached == null ? "sem índice" : "índice")}, {reread} lidos do disco)";
+        if (cached == null || reread > 0 || cached.Count != into.Count) Interlocked.Exchange(ref indexStale, 1);
     }
 
     /// <summary>Como foi a última leitura do histórico (para o log de abertura).</summary>
@@ -119,7 +141,7 @@ public class Store
     /// </summary>
     public void WriteIndexIfStale()
     {
-        if (Interlocked.Exchange(ref indexStale, 0) == 0) return;
+        if (!Loaded || Interlocked.Exchange(ref indexStale, 0) == 0) return; // nunca grava um índice vazio antes da carga
         var snap = new IndexFile { SnapshotUtc = DateTime.UtcNow, Items = Items.ToList() };
         Task.Run(() =>
         {
@@ -175,10 +197,16 @@ public class Store
         ForgetMedia(it);
         Items.Remove(it);
         Interlocked.Exchange(ref indexStale, 1);
-        TryDel(Path.Combine(ItemsDir, it.Id + ".json"));
-        if (it.ImageFile != null) TryDel(Path.Combine(ImagesDir, it.ImageFile));
+        // Arquivos apagados em segundo plano: aplicar um limite pode apagar milhares de itens de uma vez, e isso
+        // na thread da interface travava o painel.
+        string json = Path.Combine(ItemsDir, it.Id + ".json"), img = it.ImageFile != null ? Path.Combine(ImagesDir, it.ImageFile) : null;
         string bdir = Path.Combine(FilesDir, it.Id);
-        try { if (Directory.Exists(bdir)) Directory.Delete(bdir, true); } catch { }
+        Task.Run(() =>
+        {
+            TryDel(json);
+            if (img != null) TryDel(img);
+            try { if (Directory.Exists(bdir)) Directory.Delete(bdir, true); } catch { }
+        });
     }
 
     static void TryDel(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }

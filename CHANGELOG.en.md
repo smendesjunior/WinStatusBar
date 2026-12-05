@@ -7,6 +7,17 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.4] - 2026-12-05 · build 20261205144555
+
+### Fixed
+
+- The clipboard panel opens instantly right after WinStatusBar starts: the window, the button and Win+V are ready before the history, which now loads in the background ("Loading history…"). Previously the button did nothing for up to a minute.
+- Applying history limits no longer freezes the panel; files of removed items are deleted in the background.
+
+### Changed
+
+- Clipboard history is limited to 500 items by default, including existing installs that had no limit (oldest items are deleted; pinned items never are). This can be changed in Settings › Clipboard.
+
 ## [2.3.3] - 2026-12-05 · build 20261205143654
 
 ### Fixed

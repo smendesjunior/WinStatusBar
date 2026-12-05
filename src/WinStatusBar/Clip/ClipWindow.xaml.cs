@@ -411,8 +411,8 @@ public sealed partial class ClipWindow : Window, IClipActions
         ClipList.ItemsSource = list;
         bool empty = items.Count == 0;
         ClipEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-        ClipEmptyTitle.Text = store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Seu histórico está vazio") : global::WinStatusBar.Services.Localization.T("Nenhum resultado");
-        ClipEmptyText.Text = store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Copie algo e ele aparecerá aqui — salvo para sempre.") : global::WinStatusBar.Services.Localization.T("Tente outra pesquisa ou categoria.");
+        ClipEmptyTitle.Text = !store.Loaded ? global::WinStatusBar.Services.Localization.T("Carregando histórico…") : store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Seu histórico está vazio") : global::WinStatusBar.Services.Localization.T("Nenhum resultado");
+        ClipEmptyText.Text = !store.Loaded ? global::WinStatusBar.Services.Localization.T("Os itens aparecem aqui em instantes.") : store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Copie algo e ele aparecerá aqui — salvo para sempre.") : global::WinStatusBar.Services.Localization.T("Tente outra pesquisa ou categoria.");
     }
 
     static bool Match(ClipItem it, string q)

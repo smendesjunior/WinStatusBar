@@ -7,6 +7,17 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.4] - 2026-12-05 · compilação 20261205144555
+
+### Correções
+
+- O painel da área de transferência abre na hora logo depois de a barra iniciar: a janela, o botão e o Win+V ficam prontos antes do histórico, que é carregado em segundo plano ("Carregando histórico…"). Antes, o botão não abria nada por até 1 minuto.
+- Aplicar os limites do histórico não trava mais o painel: os arquivos dos itens removidos são apagados em segundo plano.
+
+### Alterado
+
+- Histórico limitado a 500 itens por padrão, também nas instalações que estavam sem limite (os mais antigos são apagados; fixados nunca). Dá para mudar em Configurações › Área de transferência.
+
 ## [2.3.3] - 2026-12-05 · compilação 20261205143654
 
 ### Correções

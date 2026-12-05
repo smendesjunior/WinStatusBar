@@ -17,7 +17,7 @@ internal static class AiAccountReader
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return provider switch
         {
-            "claude" => AiConnectionStatus.Claude(ReadFile(Path.Combine(home, ".claude.json")),
+            "claude" => AiConnectionStatus.Claude(ReadFile(ClaudeIntegrationInstaller.ClaudeStateFile()),
                 ReadFile(Path.Combine(ClaudeIntegrationInstaller.ClaudeConfigDir(), ".credentials.json")), Env("ANTHROPIC_API_KEY")),
             "codex" => AiConnectionStatus.Codex(ReadFile(Path.Combine(CodexAppServerClient.CodexHome(), "auth.json")), Env("OPENAI_API_KEY") || Env("CODEX_API_KEY")),
             "gemini" => AiConnectionStatus.Gemini(ReadFile(Path.Combine(home, ".gemini", "google_accounts.json")),
