@@ -13,6 +13,7 @@ A compilação (data e hora UTC) é o que o atualizador compara. A versão é pa
 
 - O painel da área de transferência abre na hora logo depois de a barra iniciar: a janela, o botão e o Win+V ficam prontos antes do histórico, que é carregado em segundo plano ("Carregando histórico…"). Antes, o botão não abria nada por até 1 minuto.
 - Aplicar os limites do histórico não trava mais o painel: os arquivos dos itens removidos são apagados em segundo plano.
+- Pasta do Claude Code movida com `CLAUDE_CONFIG_DIR` (por exemplo, para outro disco): a barra passa a ler a conta e a retomar as sessões em andamento dessa pasta, e não mais de `%USERPROFILE%\.claude`.
 
 ### Alterado
 

@@ -13,6 +13,7 @@ The build number (UTC date and time) is what the updater compares; the version i
 
 - The clipboard panel opens instantly right after WinStatusBar starts: the window, the button and Win+V are ready before the history, which now loads in the background ("Loading history…"). Previously the button did nothing for up to a minute.
 - Applying history limits no longer freezes the panel; files of removed items are deleted in the background.
+- Claude Code folder moved with `CLAUDE_CONFIG_DIR` (e.g. to another drive): the bar now reads the account and resumes running sessions from that folder instead of `%USERPROFILE%\.claude`.
 
 ### Changed
 
