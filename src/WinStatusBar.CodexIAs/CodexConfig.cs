@@ -197,7 +197,7 @@ internal static partial class CodexConfig
             var models = await OpenAiCatalog.InitialModelsAsync(ct);
             if (models.Count == 0) return "Não foi possível ler a lista de modelos do Codex (abra o Codex uma vez e tente de novo).";
             if (!File.Exists(OwnCatalog))
-                await File.WriteAllTextAsync(OwnCatalog, new JsonObject { ["models"] = models }.ToJsonString(Pretty), new UTF8Encoding(false), ct);
+                await File.WriteAllTextAsync(OwnCatalog, new JsonObject { ["models"] = models.DeepClone() }.ToJsonString(Pretty), new UTF8Encoding(false), ct);
             toml = Set(toml, "model_catalog_json", OwnCatalog);
             state.CatalogoCriado = true;
         }

@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.1] - 2026-12-05 · compilação 20261205034501
+
+### Correções
+
+- Corrigida a falha ao criar o catálogo de modelos durante a ligação com o Codex ("The node already has a parent.").
+
 ## [2.3.0] - 2026-11-29 · compilação 20261129192702
 
 ### Adicionado
