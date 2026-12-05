@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.5] - 2026-12-05 · compilação 20261205195400
+
+### Correções
+
+- O fim da barra não fica mais branco depois de mudar a resolução, a escala ou o monitor: o fundo transparente passa a acompanhar a nova largura da barra.
+
 ## [2.3.4] - 2026-12-05 · compilação 20261205144555
 
 ### Correções

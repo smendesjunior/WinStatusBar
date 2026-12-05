@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.5] - 2026-12-05 · build 20261205195400
+
+### Fixed
+
+- The right end of the bar no longer turns white after a resolution, scale or monitor change: the transparent background now follows the bar's new width.
+
 ## [2.3.4] - 2026-12-05 · build 20261205144555
 
 ### Fixed

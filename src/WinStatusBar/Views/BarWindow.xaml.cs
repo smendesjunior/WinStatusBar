@@ -87,7 +87,17 @@ public sealed partial class BarWindow : Window
         // Todos os menus da barra (inclusive os criados depois) seguem o tema do Windows com camada de contraste.
         Root.Loaded += (_, _) => FollowAppThemeEverywhere(Root);
         PopupMaterial.FollowAppTheme((Flyout)Root.Resources["SessionsFlyout"]);
-        Root.SizeChanged += (_, _) => UpdateLayoutSize();
+        Root.SizeChanged += (_, e) =>
+        {
+            UpdateLayoutSize();
+            // Largura nova: o fundo transparente precisa acompanhar, senão sobra uma faixa branca no fim da barra.
+            if (e.PreviousSize.Width > 0 && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) >= 1)
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { if (!_closing) _tint?.Resize(); });
+        };
+        AppWindow.Changed += (_, e) =>
+        {
+            if (e.DidSizeChange) DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { if (!_closing) _tint?.Resize(); });
+        };
         // Fechamento vindo de fora (Alt+F4, WM_CLOSE de outro programa): recusado antes do Closed, senão os demais
         // tratadores de Closed desmontavam painéis, chat e fundo adaptativo com a barra ainda na tela.
         AppWindow.Closing += (_, e) => { if (!_closing) e.Cancel = true; };
