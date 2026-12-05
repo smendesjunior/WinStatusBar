@@ -86,10 +86,17 @@ public sealed class AppBarService : IDisposable
             CurrentRect = abd.rc;
             var z = _fullscreen && HideBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
             SetWindowPos(_hwnd, z, abd.rc.Left, abd.rc.Top, abd.rc.Width, abd.rc.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            // Faixa branca no fim da barra (05/12/2026): parte da superfície ficava com o fundo branco da classe da janela
+            // (ex.: x 1920 a 2560) até a barra ser escondida e mostrada de novo. Repinta a janela e o conteúdo inteiros.
+            RedrawWindow(_hwnd, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
             Positioned?.Invoke(this, EventArgs.Empty);
         }
         finally { _positioning = false; }
     }
+
+    private const uint WM_ERASEBKGND = 0x0014;
+    private const uint RDW_INVALIDATE = 0x0001, RDW_ALLCHILDREN = 0x0080, RDW_UPDATENOW = 0x0100, RDW_FRAME = 0x0400;
+    [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
 
     private APPBARDATA NewData() => new() { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = _hwnd };
 
@@ -141,6 +148,9 @@ public sealed class AppBarService : IDisposable
                     }
                     return result;
                 }
+            case WM_ERASEBKGND:
+                // O conteúdo (XAML) cobre a janela inteira: nunca apagar com o pincel branco da classe.
+                return (IntPtr)1;
             case WM_NCCALCSIZE when wParam != IntPtr.Zero:
                 // Área cliente = janela inteira: nenhuma moldura não-cliente é desenhada (nem borda, nem sombra).
                 return IntPtr.Zero;

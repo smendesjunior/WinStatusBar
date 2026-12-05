@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.6] - 2026-12-05 · build 20261205234343
+
+### Fixed
+
+- The right end of the bar no longer turns white: the bar window no longer paints the default white background and is fully redrawn whenever it is positioned.
+- The bar no longer flickers: the 2.3.5 attempt, which rebuilt the background on every size change, was removed.
+
 ## [2.3.5] - 2026-12-05 · build 20261205195400
 
 ### Fixed

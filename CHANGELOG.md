@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.6] - 2026-12-05 · compilação 20261205234343
+
+### Correções
+
+- O fim da barra não fica mais branco: a janela da barra não pinta mais o fundo branco padrão e é redesenhada inteira sempre que é posicionada.
+- A barra não pisca mais: a tentativa de correção da 2.3.5 refazia o fundo a cada mudança de tamanho e foi removida.
+
 ## [2.3.5] - 2026-12-05 · compilação 20261205195400
 
 ### Correções

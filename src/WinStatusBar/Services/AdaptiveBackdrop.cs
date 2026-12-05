@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Windows.UI;
@@ -30,22 +30,6 @@ internal sealed class TintBackdrop : Microsoft.UI.Xaml.Media.SystemBackdrop
         if (_target is null || _root is null || _brush is null) return;
         EnableDesktopTransparency(_root);
         _target.SystemBackdrop = _brush;
-    }
-
-    /// <summary>
-    /// A janela mudou de tamanho (resolução, escala ou monitor): o fundo de composição ficava com a largura antiga e o
-    /// resto da barra aparecia branco (ex.: 1920 de 2560 px). Desliga e religa o pincel para o DWM refazer a superfície.
-    /// </summary>
-    public void Resize()
-    {
-        if (_target is null || _root is null || _brush is null) return;
-        try
-        {
-            _target.SystemBackdrop = null;
-            EnableDesktopTransparency(_root);
-            _target.SystemBackdrop = _brush;
-        }
-        catch (Exception ex) { App.Log("Fundo adaptativo após redimensionar: " + ex.Message); }
     }
 
     protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot)
