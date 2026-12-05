@@ -30,8 +30,7 @@
 |---|---|
 | ⚡ **Commands straight from the bar** | Type what you need — "rename these files", "fill this Excel sheet", "install this app" — and the bar's executor does it on your PC with built-in, self-checking actions. |
 | 🪙 **Fewer tokens per task** | Ready-made actions return short, verified results, and the bar remembers the steps that already worked on your PC, so the AI plans less and spends less. Context, Web and Edit start the way you set them. |
-| 🔌 **Every AI inside Codex** | Claude Code, Google Antigravity, Gemini, Copilot, Lenovo Qira, your API keys and local models show up in Codex's model picker through a gateway that runs only on your PC. |
-| 🔄 **Models always in sync** | One click re-reads every configured AI and updates the bar's chat and Codex's picker at once; new local Ollama models appear on their own. |
+| 🔄 **Models always in sync** | One click re-reads every configured AI and updates the models available in the bar and the Office add-in. |
 | 📊 **Quotas and agents at a glance** | 5-hour and weekly limits, API spending and the task each agent is running right now. |
 | 🖥️ **Hardware panels** | CPU, GPU, RAM, network and battery panels with live charts, temperatures and End task. |
 | 🛡️ **Silent, safe updates** | Updates install by themselves from GitHub Releases, verified by SHA-256, with no prompts and no administrator rights. |
@@ -84,10 +83,8 @@ Every step is verified before the next one, results come back as short text inst
 
 ## Codex, supercharged
 
-- **All your AIs in Codex's model picker** — Claude Code (with your account), Google Antigravity (Gemini, Claude and GPT-OSS models from your Google account, read-only), Gemini and Copilot (with their site modes), Lenovo Qira, your API keys and local models, served by a local gateway that only listens on your PC. It keeps working with the bar closed and starts with Windows.
-- **Set up by itself** — the first time the bar finds Codex it links everything, with a backup of `config.toml`. One click undoes it.
-- **One-click model sync** — **Check and update models** re-reads every configured AI and updates the bar and Codex together, flags OpenAI models that look obsolete (they only leave with your confirmation) and brings new Ollama models in.
-- **Fix AI problems** — one button checks and repairs the gateway, Codex's config, Ollama and Qira, and tells you exactly what still needs a login.
+- **One-click model sync** — **Check and update models** refreshes the models available to the bar and the Office add-in.
+- **Fix AI problems** — one button checks and repairs Ollama, Qira and the bar integrations, and tells you exactly what still needs a login.
 - **Follow Codex from the bar** — current task, progress and 5-hour/weekly quotas without opening Codex.
 - **Continue via the API** — Codex conversations stopped by quota continue through your OpenAI API key.
 
@@ -153,7 +150,7 @@ powershell -File tools/build-release.ps1 -SandboxTest
 | `src/WinStatusBar.Collector` | Minimal collector called by Claude Code hooks |
 | `src/WinStatusBar.Sensors` | Temperature sensor reader |
 | `src/WinStatusBar.Automation` | Desktop automation helper |
-| `src/WinStatusBar.CodexIAs` | Local gateway that brings the bar's AIs to Codex |
+| `src/WinStatusBar.CodexIAs` | Local model service used by the Office add-in |
 | `src/WinStatusBar.Setup` | Per-user installer and uninstaller with the 3-step wizard |
 
 ## Changelog

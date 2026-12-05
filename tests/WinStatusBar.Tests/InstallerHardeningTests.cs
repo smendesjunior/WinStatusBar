@@ -48,20 +48,19 @@ public class InstallerHardeningTests
             Assert.True(At(install, step) < emergency, step + " dentro do try");
         // Na abertura de emergência, a ligação com o Codex já está gravada (instalação nova = desligada) e o erro segue (código 2).
         string tail = install[emergency..];
-        int prepare = At(tail, "PrepareCodex();"), start = At(tail, "StartApp();"), rethrow = At(tail, "throw;");
-        Assert.True(prepare < start && start < rethrow);
+        int start = At(tail, "StartApp();"), rethrow = At(tail, "throw;");
+        Assert.True(start < rethrow);
     }
 
     [Fact]
     public void BarOpensAfterTheClaudeCodeStepAndBeforeTheWebView2Check()
     {
         string install = Setup("Install");
-        int codex = At(install, "            PrepareCodex();");
+        Assert.DoesNotContain("PrepareCodex();", install);
         int startup = At(install, "StartupService.Set(true, AppExe)");
         int claude = At(install, "ClaudeIntegrationInstaller.Install(CollectorExe)");
         int launch = At(install, "if (launch)\n            {\n                StartApp();".Replace("\n", install.Contains("\r\n") ? "\r\n" : "\n"));
         int webView = At(install, "EnsureWebView2();");
-        Assert.True(codex < launch, "a ligação com o Codex é gravada antes de a barra abrir");
         Assert.True(startup < claude, "inicialização automática antes do Claude Code");
         Assert.True(claude < launch, "o Claude Code é ligado antes de a barra abrir (a barra também grava as configurações dele)");
         Assert.True(launch < webView, "a barra abre antes da conferência do WebView2, que pode levar minutos");

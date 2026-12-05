@@ -10,7 +10,6 @@ namespace CodexIAs;
 /// <summary>
 /// IAs da barra no Codex (parte do pacote da WinStatusBar, na pasta Automation). Sem janela.
 ///   WinStatusBar.CodexIAs.exe                     encaminhador do Codex (porta 11435; só com a ligação ligada)
-///   WinStatusBar.CodexIAs.exe --ligar             liga no Codex (config.toml com cópia), inicia e verifica os modelos
 ///   WinStatusBar.CodexIAs.exe --desligar          desfaz a ligação (config.toml de antes) e encerra
 ///   WinStatusBar.CodexIAs.exe --verificar [--remover-obsoletos]   relê as IAs e atualiza a barra e o Codex
 ///   WinStatusBar.CodexIAs.exe --entrar copilot    janela de login do Copilot (ou gemini), com o perfil da barra
@@ -50,7 +49,7 @@ internal static class Program
         switch (command)
         {
             case "--sair": return QuitService() ? 0 : 1;
-            case "--ligar": return RunCommand("ligar", EnableAsync);
+            case "--ligar": return 1;
             case "--desligar": return RunCommand("desligar", DisableAsync);
             case "--verificar":
                 bool remove = args.Any(a => a.Equals("--remover-obsoletos", StringComparison.OrdinalIgnoreCase));
@@ -160,28 +159,9 @@ internal static class Program
         catch { return false; }
     }
 
-    /// <summary>Algum programa responde na porta 11435.</summary>
-    private static async Task<bool> PortBusyAsync()
-    {
-        try
-        {
-            using var tcp = new System.Net.Sockets.TcpClient();
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            await tcp.ConnectAsync("127.0.0.1", Paths.GatewayPort, limit.Token);
-            return true;
-        }
-        catch { return false; }
-    }
-
     private static bool QuitService()
     {
         try { using var quit = EventWaitHandle.OpenExisting(QuitEventName); quit.Set(); return true; } catch { return false; }
-    }
-
-    private static void StartService()
-    {
-        if (Environment.ProcessPath is not { } exe) return;
-        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! })?.Dispose();
     }
 
     // ------------------------------------------------------------------ comandos (aba Modelos da barra)
@@ -193,38 +173,6 @@ internal static class Program
         try { CodexIntegration.SaveCommand(new(name, result.Ok, result.Message, DateTime.Now)); } catch { }
         Log.Write($"Comando {name}: {(result.Ok ? "ok" : "falhou")} · {result.Message}");
         return result.Ok ? 0 : 1;
-    }
-
-    private static async Task<(bool, string)> EnableAsync()
-    {
-        if (!await ServiceRunningAsync() && await PortBusyAsync())
-            return (false, $"A porta {Paths.GatewayPort} está em uso por outro programa (talvez o encaminhador antigo do Codex). Feche-o e tente de novo.");
-        // Como estava antes: se o encaminhador não subir, uma ligação nova é desfeita (o Codex não fica numa porta morta).
-        bool hadState = File.Exists(CodexIntegration.StateFile);
-        var before = CodexIntegration.LoadState();
-        bool wasOn = before.Ligado;
-        if (await CodexConfig.EnableAsync(CancellationToken.None) is { } error) return (false, error);
-        if (!await ServiceRunningAsync())
-        {
-            bool up = false;
-            try
-            {
-                StartService();
-                var until = DateTime.UtcNow.AddSeconds(20);
-                while (!(up = await ServiceRunningAsync()) && DateTime.UtcNow <= until) await Task.Delay(500);
-            }
-            catch (Exception ex) { Log.Write("Ligar: o encaminhador não iniciou: " + ex.Message); }
-            if (!up)
-            {
-                bool undone = false;
-                try { undone = await CodexConfig.UndoEnableAsync(wasOn, hadState, before.Copia, CancellationToken.None); }
-                catch (Exception ex) { Log.Write("Ligar: a ligação não foi desfeita: " + ex.Message); }
-                return (false, (undone ? "O encaminhador não iniciou, então a ligação foi desfeita: o Codex voltou à configuração de antes."
-                    : "A ligação foi feita, mas o encaminhador não iniciou.") + " Veja o registro em " + Paths.LogFile);
-            }
-        }
-        var (ok, message) = await CheckAsync(false);
-        return (ok, ok ? "Ligado no Codex. " + message : "Ligado no Codex, mas a verificação dos modelos falhou: " + message);
     }
 
     private static async Task<(bool, string)> DisableAsync()

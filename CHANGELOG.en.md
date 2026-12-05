@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.2] - 2026-12-05 · build 20261205040454
+
+### Removed
+
+- Removed the detected AI panel and integration with the Codex model picker. On startup, WinStatusBar disconnects links created by earlier versions. Model checks remain available for the bar and the Office add-in.
+
 ## [2.3.1] - 2026-12-05 · build 20261205034501
 
 ### Fixed

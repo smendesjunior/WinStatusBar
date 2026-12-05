@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.2] - 2026-12-05 · compilação 20261205040454
+
+### Removido
+
+- Removidos o painel de IAs detectadas e a ligação com o seletor de modelos do Codex. Ao iniciar, a barra desfaz a ligação de versões anteriores. A verificação de modelos continua disponível para a barra e o suplemento do Office.
+
 ## [2.3.1] - 2026-12-05 · compilação 20261205034501
 
 ### Correções

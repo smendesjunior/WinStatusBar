@@ -274,17 +274,11 @@ public class CodexIAsClaudeCommandsBridgeTests : IDisposable
 
 public class CodexIAsClaudeCommandsSourceTests
 {
-    internal const string Help = "Desligado (padrão), o Claude lê a pasta da conversa e pede ao Codex cada comando ou arquivo a gravar; o Codex executa com as permissões da conversa e mostra cada passo. Ligado, o Claude Code edita arquivos e executa comandos (Bash e PowerShell), procura e consulta a web na pasta da conversa por conta própria, sem pedir autorização a cada passo. Etapas longas (20 a 40 min) não derrubam a resposta. Ao parar no Codex, os comandos ainda podem continuar por até 1 minuto. Use só em pastas em que você confia.";
-    private static readonly string[] Texts = ["Claude no seletor do Codex", "Deixar o Claude executar comandos e editar arquivos", Help];
-
     [Fact]
-    public void Cartao_do_Claude_no_seletor_usa_a_opcao_e_tem_traducao_nos_seis_idiomas()
+    public void Configuracoes_nao_oferecem_Claude_no_seletor_do_Codex()
     {
         string page = RepoSource.Read("src", "WinStatusBar", "Views", "SettingsWindow.Models.cs");
-        Assert.Contains("s => s.CodexClaudeCommands, (s, v) => s.CodexClaudeCommands = v", page);
-        foreach (var t in Texts) Assert.Contains($"Localization.T(\"{t}\")", page);
-        foreach (var language in new[] { "pt-BR", "en-US", "es", "fr-FR", "ja-JP", "zh-Hans" })
-            CodexQuotaTranslationsTests.AssertTranslated(Texts, language);
+        Assert.DoesNotContain("CodexClaudeCommands", page);
     }
 }
 

@@ -112,75 +112,11 @@ internal sealed class ModelRegistry
             try { CodexIntegration.WriteAtomic(Paths.ModelsFile, JsonSerializer.Serialize(next.Values.ToList(), Pretty)); }
             catch (Exception ex) { Log.Write("Lista de modelos não gravada: " + ex.Message); }
 
-            var (codex, extra) = await UpdateCodexAsync(next.Values.ToList(), removeObsolete, ct);
-            // Com o Codex usando o Ollama, a linha "IA local" é a do Ollama no seletor do Codex.
-            if (extra.Any(s => s.Id == "ollama")) services.RemoveAll(s => s.Id == "local");
-            services.AddRange(extra);
-            var result = new CodexIntegration.Report(DateTime.Now, Program.Version, services, codex);
+            var result = new CodexIntegration.Report(DateTime.Now, Program.Version, services, new(false, false, [], [], [], [], null));
             try { CodexIntegration.SaveReport(result); } catch (Exception ex) { Log.Write("Relatório não gravado: " + ex.Message); }
             Log.Write("Verificação de modelos concluída");
             return result;
         }
         finally { _checking.Release(); }
-    }
-
-    /// <summary>
-    /// Seletor do Codex (só com a ligação ligada): as opções da barra, os modelos novos da OpenAI e do Ollama e a ordem.
-    /// Devolve também as linhas da lista para a OpenAI (conta e minha API) e o Ollama.
-    /// </summary>
-    private static async Task<(CodexIntegration.CodexReport Codex, List<CodexIntegration.ServiceReport> Extra)> UpdateCodexAsync(
-        IReadOnlyList<AiModel> models, bool removeObsolete, CancellationToken ct)
-    {
-        var extra = new List<CodexIntegration.ServiceReport>();
-        if (!CodexIntegration.LoadState().Ligado)
-            return (new(false, false, [], [], [], [], CodexConfig.CodexFound ? null : "Codex não encontrado neste PC"), extra);
-        if (File.Exists(CodexConfig.ConfigFile) && CodexConfig.UsesCodexLb(await File.ReadAllTextAsync(CodexConfig.ConfigFile, ct)))
-            return (new(false, false, [], [], [], [], "Catálogo gerenciado pelo Codex-LB."), extra);
-
-        var bundled = await OpenAiCatalog.BundledAsync(ct);
-        OpenAiCatalog.HasApiKey = OpenAiKey.Get() is not null;
-        var changes = new OpenAiCatalog.Changes();
-        string? warning = bundled is null ? "a lista atual da conta OpenAI não foi lida; o catálogo personalizado foi preservado" : null;
-
-        // Modelos do Ollama (com o Codex usando o Ollama): novos entram, apagados saem.
-        JsonObject? routing = null;
-        IReadOnlyList<OllamaCatalog.Local>? installed = null;
-        List<string> ollamaAdded = [], ollamaRemoved = [];
-        bool ollamaUnavailable = false;
-        if (OllamaCatalog.InUse)
-        {
-            installed = await OllamaCatalog.InstalledAsync(ct);
-            routing = OllamaCatalog.LoadRouting();
-            ollamaUnavailable = installed is null;
-        }
-        string routingBefore = routing?.ToJsonString() ?? "";
-
-        bool updated = false;
-        int account = 0, api = 0;
-        try
-        {
-            updated = CodexCatalog.Sync(models, bundled, changes, removeObsolete: true, list =>
-            {
-                if (routing is not null && installed is not null) (ollamaAdded, ollamaRemoved) = OllamaCatalog.MergeInto(list, routing, installed);
-                foreach (var n in list.Where(n => n?["visibility"]?.GetValue<string>() != "hide"))
-                {
-                    string slug = CodexCatalog.SlugOf(n);
-                    if (slug.StartsWith(OpenAiCatalog.ApiPrefix, StringComparison.Ordinal)) api++;
-                    else if (CodexCatalog.IsOpenAi(slug)) account++;
-                }
-            });
-            if (routing is not null && routing.ToJsonString() != routingBefore) OllamaCatalog.SaveRouting(routing);
-        }
-        catch (Exception ex) { warning = "seletor do Codex não atualizado: " + ex.Message; }
-
-        extra.Add(new("OpenAI (conta do Codex)", account, bundled is null ? (account > 0 ? "Exibindo o último catálogo disponível. A consulta à conta falhou." : "Catálogo da conta indisponível.") : null, bundled is null,
-            changes.Novos, changes.Sairam.Concat(changes.ObsoletosRemovidos).ToList(), "openai"));
-        extra.Add(new("OpenAI — minha API", api, OpenAiCatalog.HasApiKey ? (api == 0 ? "nenhuma opção da API no seletor" : null) : "sem chave da API OpenAI cadastrada neste PC",
-            false, [], [], "openai-api"));
-        if (routing is not null)
-            extra.Add(new("Ollama (modelos locais)", OllamaCatalog.Count(routing),
-                ollamaUnavailable ? "o Ollama não respondeu (está aberto?); os modelos locais não foram conferidos" : null, ollamaUnavailable,
-                ollamaAdded, ollamaRemoved, "ollama"));
-        return (new(true, updated, changes.Novos, changes.Sairam, changes.PossiveisObsoletos, changes.ObsoletosRemovidos, warning), extra);
     }
 }

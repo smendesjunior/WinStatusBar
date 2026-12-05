@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using WinStatusBar.Core.Ai;
 using WinStatusBar.Services;
@@ -193,7 +193,7 @@ public sealed partial class SettingsWindow
         Button refresh = null!;
         refresh = SmallButton("Atualizar agora", async () => { card.SetNote("Lendo a cota no agy…"); await AntigravityQuotaSession.RefreshAsync(); Refresh(); card.SetNote(""); });
         card.Rows.Children.Add(AccountRow("", "Login no Antigravity (agy)", badge,
-            Help("Login próprio do Antigravity CLI, separado do Gemini da barra (pode ser a mesma conta Google). Os modelos dele aparecem no seletor do Gemini no chat e no seletor do Codex como \"Antigravity — …\"."), install));
+            Help("Login próprio do Antigravity CLI, separado do Gemini da barra (pode ser a mesma conta Google). Os modelos dele aparecem no seletor do Gemini no chat."), install));
         card.Rows.Children.Add(AccountRow("", "Cota semanal", quota,
             Help("Lida a cada 30 min da tela /usage do próprio agy, sem gastar cota. Os modelos de cada grupo dividem o mesmo limite."), refresh));
 

@@ -39,7 +39,7 @@ internal static class CodexIasComponent
     private static int _commands, _ensuring, _startsWithoutAnswer;
     private static DateTime _nextStartUtc;
 
-    /// <summary>Um comando do componente (--ligar, --desligar, --verificar…) está rodando: ele mesmo para e inicia o encaminhador.</summary>
+    /// <summary>Um comando do componente (--desligar, --verificar…) está rodando: ele mesmo para e inicia o encaminhador.</summary>
     public static bool CommandInFlight => Volatile.Read(ref _commands) > 0;
 
     /// <summary>
@@ -71,35 +71,7 @@ internal static class CodexIasComponent
         finally { Volatile.Write(ref _ensuring, 0); }
     }
 
-    /// <summary>
-    /// Primeira vez com esta versão num PC com o Codex (determinação de 08/11/2026): liga as IAs da barra no Codex sozinha,
-    /// com cópia do config.toml, depois que a barra termina de abrir. Só quando a ligação nunca foi feita neste PC (sem
-    /// integracao.json): quem desligar depois continua desligado. Se falhar (ex.: porta ocupada), tenta de novo na próxima
-    /// abertura da barra. Numa instalação nova o instalador já grava a ligação como desligada (decisão de 09/11/2026:
-    /// ligar sozinho só onde a barra já estava instalada), então isto vale só para atualizações.
-    /// </summary>
-    public static void AutoEnableOnce()
-    {
-        try
-        {
-            if (!Available || File.Exists(CodexIntegration.StateFile)) return;
-            bool codex = WinStatusBar.Core.Ai.Codex.CodexAppServerClient.FindCodexExecutable() is not null
-                         || File.Exists(Path.Combine(WinStatusBar.Core.Ai.Codex.CodexAppServerClient.CodexHome(), "config.toml"));
-            if (!codex) return;
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(TimeSpan.FromSeconds(30));
-                if (File.Exists(CodexIntegration.StateFile)) return;
-                App.Log("IAs no Codex: ligação automática (primeira vez com esta versão neste PC)");
-                var result = await RunAsync(["--ligar"], CancellationToken.None);
-                NotifyModelsChanged();
-                App.Log("IAs no Codex: ligação automática: " + (result.Ok ? "ok · " : "falhou · ") + result.Mensagem);
-            });
-        }
-        catch (Exception ex) { App.Log("IAs no Codex: ligação automática: " + ex.Message); }
-    }
-
-    /// <summary>Roda um comando do componente (--ligar, --desligar, --verificar…) e devolve o resultado gravado por ele.</summary>
+    /// <summary>Roda um comando do componente (--desligar, --verificar…) e devolve o resultado gravado por ele.</summary>
     public static async Task<CodexIntegration.CommandResult> RunAsync(string[] args, CancellationToken ct)
     {
         if (!Available) return new(args.FirstOrDefault() ?? "", false, "Componente das IAs no Codex ausente nesta instalação da barra.", DateTime.Now);

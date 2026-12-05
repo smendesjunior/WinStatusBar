@@ -96,7 +96,7 @@ public static class CodexIntegration
     public static string OfficeClientFile => Path.Combine(DataDir, "office.json");
 
     /// <summary>O encaminhador deve rodar: ligação com o Codex ligada ou algum programa do PC (Office) usando as IAs da barra.</summary>
-    public static bool GatewayWanted() => LoadState().Ligado || File.Exists(OfficeClientFile);
+    public static bool GatewayWanted() => File.Exists(OfficeClientFile);
 
     /// <summary>
     /// Chamado pelo instalador (decisão de 09/11/2026): a ligação automática com o Codex só acontece onde a barra já estava

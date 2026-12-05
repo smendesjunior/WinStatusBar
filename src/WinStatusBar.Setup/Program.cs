@@ -127,8 +127,6 @@ internal static class Program
     {
         using var payload = typeof(Program).Assembly.GetManifestResourceStream("payload.zip")
                            ?? throw new InvalidOperationException("Pacote do aplicativo ausente no instalador.");
-        // Instalação nova (nenhuma barra antes neste usuário): a ligação com o Codex não é feita sozinha (decisão de 09/11/2026).
-        bool hadInstallBefore = File.Exists(AppExe);
         step?.Invoke("Copiando os arquivos…");
         // Só reabre a barra numa falha se ela chegou a ser fechada: com o pacote inválido a barra continua aberta, e uma
         // segunda instância faria a que está aberta mostrar a janela de Configurações no meio de uma atualização silenciosa.
@@ -142,27 +140,11 @@ internal static class Program
             throw;
         }
 
-        // A ligação com o Codex fica gravada como desligada (instalação nova) antes de qualquer abertura da barra,
-        // inclusive a de emergência abaixo.
-        bool codexPrepared = false;
-        void PrepareCodex()
-        {
-            if (codexPrepared) return;
-            codexPrepared = true;
-            try
-            {
-                if (WinStatusBar.Core.Ai.Codex.CodexIntegration.PrepareForInstall(WinStatusBar.Core.Ai.Codex.CodexIntegration.StateFile, hadInstallBefore))
-                    Log.AppendLine("IAs no Codex: instalação nova, ligação automática desativada (ligue em Configurações › Codex e modelos).");
-            }
-            catch (Exception ex) { Log.AppendLine("IAs no Codex: estado da ligação não gravado (" + ex.Message + ")"); }
-        }
-
         bool started = false;
         try
         {
             File.Copy(Environment.ProcessPath!, Path.Combine(InstallDir, "Uninstall.exe"), true);
             Log.AppendLine($"Arquivos: {InstallDir}");
-            PrepareCodex();
 
             step?.Invoke("Criando o atalho no menu Iniciar…");
             CreateShortcut(ShortcutPath, AppExe, InstallDir, "Barra de status e monitoramento do Windows 11");
@@ -214,7 +196,6 @@ internal static class Program
             // registro, inicialização automática) não pode deixar a atualização silenciosa sem a barra. O erro segue (código 2).
             if (launch && !started && File.Exists(AppExe))
             {
-                PrepareCodex();
                 try { StartApp(); Log.AppendLine("WinStatusBar iniciado, apesar da falha nas etapas finais da instalação."); } catch { }
             }
             throw;

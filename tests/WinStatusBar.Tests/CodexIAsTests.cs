@@ -693,10 +693,10 @@ public class CodexIAsRobustnessTests
     }
 
     [Fact]
-    public void Encaminhador_roda_so_com_o_Codex_ligado_ou_com_a_marca_do_Office()
+    public void Encaminhador_roda_so_com_a_marca_do_Office()
     {
         string integration = RepoSource.Read("src", "WinStatusBar.Core", "Ai", "Codex", "CodexIntegration.cs");
-        Assert.Contains("public static bool GatewayWanted() => LoadState().Ligado || File.Exists(OfficeClientFile);", integration);
+        Assert.Contains("public static bool GatewayWanted() => File.Exists(OfficeClientFile);", integration);
         Assert.Contains("\"office.json\"", integration);
         string program = RepoSource.Read("src", "WinStatusBar.CodexIAs", "Program.cs");
         Assert.Contains("if (!CodexIntegration.GatewayWanted())", program);
@@ -713,23 +713,13 @@ public class CodexIAsRobustnessTests
         Assert.Contains("Interlocked.Decrement(ref _commands)", body);
     }
 
-    [Theory]
-    [InlineData(false, false, "RestoreAndForget")] // atualização, nunca ligado: desfaz e tenta de novo na próxima abertura
-    [InlineData(false, true, "Restore")]           // instalação nova ou desligado pela pessoa: desfaz e continua desligado
-    [InlineData(true, true, "None")]               // já estava ligado (correção): fica como estava
-    [InlineData(true, false, "None")]
-    public void Encaminhador_que_nao_sobe_desfaz_a_ligacao_nova(bool wasOn, bool hadState, string expected) =>
-        Assert.Equal(expected, CodexConfig.RollbackAfterFailedStart(wasOn, hadState).ToString());
-
     [Fact]
-    public void Ligar_confere_o_estado_de_antes_e_desfaz_se_o_encaminhador_nao_subir()
+    public void Verificacao_dos_modelos_nao_altera_o_seletor_do_Codex()
     {
+        string registry = RepoSource.Read("src", "WinStatusBar.CodexIAs", "ModelRegistry.cs");
+        Assert.DoesNotContain("CodexCatalog.Sync", registry);
         string program = RepoSource.Read("src", "WinStatusBar.CodexIAs", "Program.cs");
-        string body = ApiResumeSourceTests.Body(program, "private static async Task<(bool, string)> EnableAsync()");
-        int before = body.IndexOf("File.Exists(CodexIntegration.StateFile)", StringComparison.Ordinal);
-        int enable = body.IndexOf("CodexConfig.EnableAsync(", StringComparison.Ordinal);
-        int undo = body.IndexOf("CodexConfig.UndoEnableAsync(", StringComparison.Ordinal);
-        Assert.True(before >= 0 && before < enable && enable < undo, $"{before} {enable} {undo}");
+        Assert.DoesNotContain("CodexConfig.EnableAsync", program);
     }
 
     private static System.Diagnostics.ProcessStartInfo Cmd(params string[] args)

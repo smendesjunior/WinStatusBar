@@ -151,7 +151,7 @@ public class ResourceUseTests
         Assert.Contains("_app.Hub.CpuSampled -= RefreshHardwareChoices;", window);
         Assert.Contains("_settingsWindow?.CloseForExit()", RepoSource.Read("src", "WinStatusBar", "App.xaml.cs"));
         // Escondida, a página de modelos não consulta mais o encaminhador a cada 15 s.
-        Assert.Contains("AppWindow.IsVisible && page.Visibility", RepoSource.Read("src", "WinStatusBar", "Views", "SettingsWindow.Models.cs"));
+        Assert.DoesNotContain("DispatcherQueue.CreateTimer()", RepoSource.Read("src", "WinStatusBar", "Views", "SettingsWindow.Models.cs"));
     }
 
     [Fact]

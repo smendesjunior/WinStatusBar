@@ -56,17 +56,10 @@ internal static class AiRepair
             steps.AddRange(await QiraHubSession.RepairAsync(ct));
             steps.AddRange(await WebSitesAsync(force));
             steps.Add(await Task.Run(WebView2Runtime, ct));
-            progress("Conferindo a ligação com o Codex (porta 11435)…");
-            var (codex, verified) = await CodexAsync(force, progress, ct);
-            steps.AddRange(codex);
-            if (!verified)
-            {
-                progress("Verificando os modelos de novo (Gemini e Copilot são lidos dos próprios sites)…");
-                var result = await CodexIasComponent.RunAsync(["--verificar"], ct);
-                CodexIasComponent.NotifyModelsChanged();
-                if (!result.Ok) steps.Add(new("Listas de modelos", Outcome.Failed, "A verificação dos modelos falhou: " + result.Mensagem));
-            }
-            else CodexIasComponent.NotifyModelsChanged();
+            progress("Verificando os modelos de novo (Gemini e Copilot são lidos dos próprios sites)…");
+            var result = await CodexIasComponent.RunAsync(["--verificar"], ct);
+            CodexIasComponent.NotifyModelsChanged();
+            if (!result.Ok) steps.Add(new("Listas de modelos", Outcome.Failed, "A verificação dos modelos falhou: " + result.Mensagem));
             steps.AddRange(FromReport(steps).ToList()); // lista pronta antes de acrescentar (FromReport lê as etapas)
             App.Log($"Correção das IAs: {steps.Count(s => s.Outcome == Outcome.Fixed)} corrigidos, {steps.Count(s => s.Outcome == Outcome.NeedsYou)} pendências, {steps.Count(s => s.Outcome == Outcome.Failed)} falhas");
             return steps;
@@ -208,129 +201,6 @@ internal static class AiRepair
         return new("WebView2 (páginas do Gemini, Copilot e Qira)", Outcome.NeedsYou, "O Microsoft Edge WebView2 Runtime não foi encontrado. Instale a versão mais nova da barra (o instalador o instala sozinho).");
     }
 
-    // ------------------------------------------------------------------ ligação com o Codex
-    private static string? TomlValue(string top, string key)
-    {
-        var m = Regex.Match(top, $@"(?m)^\s*{key}\s*=\s*(?:""((?:[^""\\]|\\.)*)""|'([^']*)')");
-        if (!m.Success) return null;
-        return m.Groups[1].Success ? m.Groups[1].Value.Replace(@"\\", @"\") : m.Groups[2].Value;
-    }
-
-    [System.Runtime.InteropServices.DllImport("iphlpapi.dll")]
-    private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int tableClass, uint reserved);
-
-    /// <summary>
-    /// Programa que escuta na porta (tabela de portas do Windows, por processo; não depende do idioma como o netstat):
-    /// pid e nome; null se ninguém escuta.
-    /// </summary>
-    private static (int Pid, string Name)? PortOwner(int port)
-    {
-        const int AfInet = 2, TcpTableOwnerPidListener = 3, RowSize = 24;
-        int size = 0;
-        GetExtendedTcpTable(IntPtr.Zero, ref size, false, AfInet, TcpTableOwnerPidListener, 0);
-        if (size <= 0) return null;
-        IntPtr buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
-        try
-        {
-            if (GetExtendedTcpTable(buffer, ref size, false, AfInet, TcpTableOwnerPidListener, 0) != 0) return null;
-            int count = System.Runtime.InteropServices.Marshal.ReadInt32(buffer);
-            for (int i = 0; i < count; i++)
-            {
-                IntPtr row = buffer + 4 + i * RowSize;
-                int raw = System.Runtime.InteropServices.Marshal.ReadInt32(row, 8); // porta na ordem da rede, nos 2 bytes de baixo
-                int local = ((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF);
-                if (local != port) continue;
-                int pid = System.Runtime.InteropServices.Marshal.ReadInt32(row, 20);
-                if (pid <= 4) continue;
-                try { using var proc = Process.GetProcessById(pid); return (pid, proc.ProcessName); } catch { return (pid, "?"); }
-            }
-        }
-        finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer); }
-        return null;
-    }
-
-    private static bool RunEntryPresent()
-    {
-        try { using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"); return key?.GetValue("WinStatusBar.CodexIAs") is string; }
-        catch { return false; }
-    }
-
-    /// <summary>Início automático do encaminhador antigo em Python (pasta Inicializar): guardado em "desativado".</summary>
-    private static bool DisableOldGatewayStartup()
-    {
-        bool any = false;
-        try
-        {
-            string startup = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-            string keep = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenAI", "CodexApiGateway", "desativado");
-            foreach (var file in Directory.EnumerateFiles(startup, "*.vbs").Concat(Directory.EnumerateFiles(startup, "*.cmd")))
-            {
-                string text = "";
-                try { text = File.ReadAllText(file); } catch { }
-                if (!text.Contains("CodexApiGateway", StringComparison.OrdinalIgnoreCase)) continue;
-                Directory.CreateDirectory(keep);
-                File.Move(file, Path.Combine(keep, Path.GetFileName(file)), overwrite: true);
-                any = true;
-            }
-        }
-        catch { }
-        return any;
-    }
-
-    /// <summary>Devolve as etapas da ligação com o Codex e se a verificação dos modelos já rodou (o --ligar verifica).</summary>
-    private static async Task<(List<Step> Steps, bool Verified)> CodexAsync(bool force, Action<string> progress, CancellationToken ct)
-    {
-        const string area = "Ligação com o Codex";
-        if (!CodexIasComponent.Available) return ([new(area, Outcome.Skipped, "Componente das IAs no Codex ausente nesta instalação da barra.")], false);
-        var state = CodexIntegration.LoadState();
-        string cfgFile = Path.Combine(CodexAppServerClient.CodexHome(), "config.toml");
-        string top = File.Exists(cfgFile) ? File.ReadAllText(cfgFile).Split("\n[", 2)[0] : "";
-        string? baseUrl = TomlValue(top, "openai_base_url"), catalog = TomlValue(top, "model_catalog_json");
-        bool preserveCatalog = TomlValue(top, "model_provider") == CodexIntegration.CodexLbProvider;
-        bool pointsToGateway = baseUrl is not null && Regex.IsMatch(baseUrl, @"^https?://(127\.0\.0\.1|localhost):11435(/|$)", RegexOptions.IgnoreCase);
-        if (!state.Ligado && !pointsToGateway)
-            return ([new(area, Outcome.Skipped, "As IAs da barra estão desligadas no Codex (ligue em Configurações › Codex e modelos, se quiser).")], false);
-
-        var problems = new List<string>();
-        if (!state.Ligado) problems.Add("o Codex apontava para o encaminhador com a ligação desligada (ex.: configuração restaurada)");
-        bool online = await CodexIasComponent.GatewayOnlineAsync();
-        if (!online || force)
-        {
-            // Respondendo, a porta é do próprio encaminhador; parado, confere quem a ocupa.
-            var owner = online ? null : await Task.Run(() => PortOwner(CodexIntegration.GatewayPort), ct);
-            if (owner is { } o && o.Name is "python" or "pythonw" or "py")
-            {
-                try { using var old = Process.GetProcessById(o.Pid); old.Kill(entireProcessTree: true); } catch { }
-                problems.Add("o encaminhador antigo, em Python, ocupava a porta 11435 e foi encerrado");
-                if (DisableOldGatewayStartup()) problems.Add("o início automático dele foi guardado em \"desativado\"");
-            }
-            else if (owner is { } other && other.Name != CodexIntegration.ProcessName)
-                return ([new(area, Outcome.NeedsYou, $"A porta 11435 está em uso por outro programa ({other.Name}, pid {other.Pid}). Feche esse programa e rode a correção de novo.")], false);
-            if (!online) problems.Add("o encaminhador não respondia");
-            // Encaminhador da barra parado de vez (travado ou para refazer): encerra; o --ligar o inicia de novo.
-            foreach (var p in Process.GetProcessesByName(CodexIntegration.ProcessName))
-                using (p) { try { if (p.Id != Environment.ProcessId) p.Kill(); } catch { } }
-            if (force && online) problems.Add("encaminhador reiniciado");
-            await Task.Delay(800, ct);
-        }
-        if (!pointsToGateway) problems.Add("o config.toml do Codex não apontava mais para o encaminhador (outro programa o alterou, como um novo \"ollama launch\")");
-        if (!preserveCatalog)
-        {
-            if (catalog is null || !File.Exists(catalog)) problems.Add("o catálogo de modelos do Codex não foi encontrado");
-            else if (!File.ReadAllText(catalog).Contains("\"codexias-", StringComparison.Ordinal)) problems.Add("as IAs da barra tinham sumido do seletor do Codex");
-        }
-        string catalogStatus = preserveCatalog ? "catálogo do Codex-LB preservado" : "seletor do Codex conferido";
-        if (!RunEntryPresent()) problems.Add("o início com o Windows tinha sumido");
-        if (problems.Count == 0 && !force) return ([new(area, Outcome.Ok, $"Encaminhador respondendo (porta 11435); config.toml e início com o Windows em ordem. {catalogStatus}.")], false);
-
-        progress(force ? "Refazendo a ligação com o Codex (config.toml com cópia, encaminhador e modelos)…" : "Corrigindo a ligação com o Codex…");
-        var result = await CodexIasComponent.RunAsync(["--ligar"], ct);
-        bool ok = result.Ok && await CodexIasComponent.GatewayOnlineAsync();
-        string what = problems.Count > 0 ? string.Join("; ", problems) : "ligação refeita";
-        return ([ok ? new(area, Outcome.Fixed, char.ToUpper(what[0]) + what[1..] + $". Ligação refeita: config.toml e encaminhador. {catalogStatus}.")
-                    : new(area, Outcome.Failed, char.ToUpper(what[0]) + what[1..] + ". A ligação não foi refeita: " + result.Mensagem, "codex-ligar")], true);
-    }
-
     // ------------------------------------------------------------------ relatório da verificação
     /// <summary>IAs que falharam ou pedem algo na verificação dos modelos (sem repetir o que já está na lista).</summary>
     private static IEnumerable<Step> FromReport(List<Step> done)
@@ -347,7 +217,7 @@ internal static class AiRepair
                 yield return new(s.Nome, Outcome.NeedsYou, char.ToUpper(s.Motivo![0]) + s.Motivo[1..] + ".", "login-" + s.Login);
         }
         int ok = report.Servicos.Count(s => s.Total > 0 && !s.Falhou);
-        yield return new("Listas de modelos", Outcome.Ok, $"Modelos verificados: {ok} IAs com opções nas listas da barra{(report.Codex.Ligado ? " e no seletor do Codex" : "")}.");
+        yield return new("Listas de modelos", Outcome.Ok, $"Modelos verificados: {ok} IAs com opções nas listas da barra.");
     }
 
     /// <summary>Ativa a ponte do Qira (administrador) e confere o Qira de novo.</summary>

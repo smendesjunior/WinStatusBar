@@ -321,7 +321,8 @@ public partial class App : Application
         yield return ("IAs no Codex", () =>
         {
             CodexIasComponent.EnsureRunning(); // IAs configuradas no seletor do Codex (encaminhador, com a ligação ligada)
-            CodexIasComponent.AutoEnableOnce(); // primeira vez com esta versão num PC com o Codex: liga sozinha
+            if (WinStatusBar.Core.Ai.Codex.CodexIntegration.LoadState().Ligado)
+                _ = CodexIasComponent.RunAsync(["--desligar"], CancellationToken.None);
             // O encaminhador pode cair no meio do dia; com a ligação ligada, o Codex inteiro para de responder. A cada
             // minuto: nada acontece com a ligação desligada, o encaminhador respondendo ou um comando do componente rodando.
             _codexIasWatch = _dispatcher!.CreateTimer();
