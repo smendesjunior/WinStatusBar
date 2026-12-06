@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.7] - 2026-12-05 · build 20261206001706
+
+### Fixed
+
+- Codex quota shows up right after Codex is installed: while Codex is missing, the bar looks again every 2 minutes instead of backing off longer each time.
+- Codex "Sign out" and "Sign in" also find the CLI through PATH and the Codex Store app; if nothing is found, the window lists where it looked.
+
 ## [2.3.6] - 2026-12-05 · build 20261205234343
 
 ### Fixed

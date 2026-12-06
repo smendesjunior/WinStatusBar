@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.7] - 2026-12-05 · compilação 20261206001706
+
+### Correções
+
+- A cota do Codex aparece logo depois de instalar o Codex: com o Codex ausente, a barra procura de novo a cada 2 minutos, em vez de esperar cada vez mais.
+- "Sair" e "Entrar" da conta do Codex encontram o CLI também pelo PATH e pelo app Codex da Store; se não acharem, a janela mostra onde procurou.
+
 ## [2.3.6] - 2026-12-05 · compilação 20261205234343
 
 ### Correções

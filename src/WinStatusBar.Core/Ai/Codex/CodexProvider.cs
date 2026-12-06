@@ -254,7 +254,9 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
         // Procura de novo a cada consulta (a busca fica guardada por 2 min e confere se o arquivo existe): o app do Codex
         // se atualiza trocando a pasta da versão, e o caminho guardado aqui na abertura deixava de existir (11/11/2026).
         Executable = CodexAppServerClient.FindCodexExecutable();
-        if (Executable is null) { LastError = global::WinStatusBar.Core.LocalizedText.T("Codex não encontrado"); _failures++; return; }
+        // Codex ausente não é falha do serviço: procura de novo em 2 min (sem a espera crescente), para a cota voltar logo
+        // depois que o Codex for instalado (05/12/2026: a cota ficou "Codex não encontrado" muito depois da instalação).
+        if (Executable is null) { LastError = global::WinStatusBar.Core.LocalizedText.T("Codex não encontrado"); _failures = 1; return; }
         var result = await _client.QueryAsync(Executable, TimeSpan.FromSeconds(45), ct);
         LastQuotaQuery = DateTimeOffset.Now;
         ApplyQueryResult(result, DateTimeOffset.Now);
