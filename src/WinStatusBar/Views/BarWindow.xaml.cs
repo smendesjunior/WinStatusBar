@@ -846,9 +846,9 @@ public sealed partial class BarWindow : Window
                 if (a is { SignedIn: true, Groups.Count: > 0 })
                 {
                     foreach (var grp in a.Groups)
-                        host.Children.Add(Row(grp.Name + " · limite semanal", 100 - grp.RemainingPercent,
+                        host.Children.Add(Row(grp.Name + " · " + Core.Ai.Antigravity.AntigravityQuota.LimitLabel(grp), 100 - grp.RemainingPercent,
                             string.Join(" · ", new[] { grp.Refresh is { } r ? "Renova em " + Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r) : "", grp.Models }.Where(t => t.Length > 0))));
-                    host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {a.Account ?? "conectada"} · lido às {a.Updated.LocalDateTime:HH:mm} na tela /usage do agy. Os modelos de cada grupo dividem o mesmo limite. Atualiza a cada 30 min.", 12));
+                    host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {a.Account ?? "conectada"} · lido pelo agy às {a.Updated.LocalDateTime:HH:mm}. Os modelos de cada grupo dividem o mesmo limite. Atualiza a cada 30 min.", 12));
                 }
                 else if (a is { SignedIn: false }) host.Children.Add(Views.Panels.PanelKit.Caption("O agy está sem login. Entre em Configurações › IAs e contas › Google Antigravity.", 12));
                 else host.Children.Add(Views.Panels.PanelKit.Caption(AntigravityQuotaSession.Busy ? "Lendo a cota no agy…" : "Cota ainda não lida. Clique em Atualizar agora.", 12));

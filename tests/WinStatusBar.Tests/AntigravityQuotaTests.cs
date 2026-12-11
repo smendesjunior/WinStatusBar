@@ -30,6 +30,43 @@ public class AntigravityQuotaTests
         """;
 
     [Fact]
+    public void Saida_estruturada_preserva_e_rotula_as_duas_janelas()
+    {
+        var snapshot = Assert.IsType<AntigravityQuota.Snapshot>(AntigravityQuota.Parse("""
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+                {"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon",
+                 "buckets":[{"window":"weekly","remaining_fraction":0.585858},{"window":"5h","remaining_fraction":0.8}]},
+                {"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0.5}]}
+            ]}}}
+            """));
+        Assert.True(snapshot.SignedIn);
+        Assert.Collection(snapshot.Groups,
+            gemini =>
+            {
+                Assert.Equal("Gemini", gemini.Name);
+                Assert.Equal("Gemini 4 Neon", gemini.Models);
+                Assert.Equal(58.5858, gemini.RemainingPercent, 4);
+            },
+            gemini =>
+            {
+                Assert.Equal("Gemini", gemini.Name);
+                Assert.Equal("Limite de 5 horas", gemini.Limit);
+                Assert.Equal(80, gemini.RemainingPercent);
+            },
+            claude =>
+            {
+                Assert.Equal("Claude e GPT", claude.Name);
+                Assert.Equal(50, claude.RemainingPercent);
+            });
+    }
+
+    [Theory]
+    [InlineData("""{"status":"ERROR","error":"connection timed out"}""")]
+    [InlineData("""{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":1.2}]}]}}}""")]
+    public void Saida_estruturada_sem_cota_valida_nao_gera_snapshot(string output)
+        => Assert.Null(AntigravityQuota.Parse(output));
+
+    [Fact]
     public void Painel_de_cota_vira_grupos()
     {
         var s = AntigravityQuota.Parse(Screen)!;
@@ -41,8 +78,8 @@ public class AntigravityQuotaTests
         Assert.Equal(95.80, s.Groups[1].RemainingPercent);
         Assert.Equal("Weekly Limit", s.Groups[1].Limit);
         Assert.StartsWith("Claude Sonnet 4.6", s.Groups[1].Models);
-        Assert.Equal("Antigravity: Gemini 92 % · Claude e GPT 96 % restantes", AntigravityQuota.MenuText(s, remaining: true));
-        Assert.Equal("Antigravity: Gemini 8 % · Claude e GPT 4 % usados", AntigravityQuota.MenuText(s, remaining: false));
+        Assert.Equal("Antigravity: Gemini 7d 92 % · Claude e GPT 7d 96 % restantes", AntigravityQuota.MenuText(s, remaining: true));
+        Assert.Equal("Antigravity: Gemini 7d 8 % · Claude e GPT 7d 4 % usados", AntigravityQuota.MenuText(s, remaining: false));
     }
 
     [Fact]

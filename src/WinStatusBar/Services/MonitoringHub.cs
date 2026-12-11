@@ -3,6 +3,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using WinStatusBar.Core.Ai;
+using WinStatusBar.Core.Ai.Antigravity;
 using WinStatusBar.Core.Ai.Claude;
 using WinStatusBar.Core.Ai.Codex;
 using WinStatusBar.Core.Ai.Local;
@@ -41,6 +42,7 @@ public sealed class MonitoringHub : IDisposable
     public EventPipeServer Pipe { get; } = new();
     public LocalAiProvider Local { get; } = new();
     public ApiActivityProvider ApiActivity { get; } = new();
+    private AntigravityDesktopActivity AntigravityActivity { get; } = new();
     public TaskActivityService Activity { get; } = new();
     /// <summary>Conversas de chat em andamento (ChatGPT e Claude), lidas da janela dos aplicativos.</summary>
     public ChatActivityProvider ChatGptChat { get; }
@@ -87,6 +89,7 @@ public sealed class MonitoringHub : IDisposable
         Activity.Add(Claude);
         Activity.Add(Local);
         Activity.Add(ApiActivity);
+        Activity.Add(AntigravityActivity);
         ChatGptChat = new ChatActivityProvider(ChatActivityProvider.App.ChatGpt, () => _settings.Current.CodexEnabled && _settings.Current.ChatActivityEnabled,
                                                () => Codex.Sessions.Where(x => x.State.IsActive() && !x.ObservationStale).Select(x => x.Title));
         ClaudeChat = new ChatActivityProvider(ChatActivityProvider.App.Claude, () => _settings.Current.ClaudeEnabled && _settings.Current.ChatActivityEnabled);
@@ -209,6 +212,8 @@ public sealed class MonitoringHub : IDisposable
         var gpuClock = Stopwatch.StartNew();
         var expireClock = Stopwatch.StartNew();
         var localClock = Stopwatch.StartNew();
+        var antigravityClock = Stopwatch.StartNew();
+        bool firstAntigravity = true;
         bool firstGpu = true;
         while (!ct.IsCancellationRequested)
         {
@@ -280,6 +285,13 @@ public sealed class MonitoringHub : IDisposable
                 {
                     localClock.Restart();
                     try { Local.Poll(Gpu.ProcessUsage); } catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Local: ") + ex.Message); }
+                }
+                if (s.ApiActivityEnabled && !s.DisabledApiActivityProviders.Contains("antigravity")
+                    && (firstAntigravity || antigravityClock.Elapsed >= TimeSpan.FromSeconds(3)))
+                {
+                    firstAntigravity = false;
+                    antigravityClock.Restart();
+                    AntigravityActivity.Poll();
                 }
                 if (expireClock.Elapsed > TimeSpan.FromSeconds(5))
                 {
@@ -520,17 +532,19 @@ public sealed class MonitoringHub : IDisposable
         vm.GeminiWeekly = gFresh ? GText(g!.WeeklyPercent) : "—";
         vm.GeminiQuotaVisible = g is { SignedIn: true } ? Visibility.Visible : Visibility.Collapsed;
         var ag = AntigravityQuotaSession.Fresh;
-        string AgText(WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.Group grp) => $"{Math.Round(gRemaining ? grp.RemainingPercent : 100 - grp.RemainingPercent):0} %";
-        vm.AntigravityLabel1 = ag is { Groups.Count: > 0 } ? ag.Groups[0].Name : "Gemini";
+        string AgText(AntigravityQuota.Group grp) => $"{Math.Round(gRemaining ? grp.RemainingPercent : 100 - grp.RemainingPercent):0} %";
+        vm.AntigravityLabel1 = ag is { Groups.Count: > 0 } ? AntigravityQuota.CompactLabel(ag.Groups[0]) : "Gemini";
         vm.AntigravityValue1 = ag is { Groups.Count: > 0 } ? AgText(ag.Groups[0]) : "—";
-        vm.AntigravityLabel2 = ag is { Groups.Count: > 1 } ? ag.Groups[1].Name : "Claude e GPT";
+        vm.AntigravityLabel2 = ag is { Groups.Count: > 1 } ? AntigravityQuota.CompactLabel(ag.Groups[1]) : "Claude e GPT";
         vm.AntigravityValue2 = ag is { Groups.Count: > 1 } ? AgText(ag.Groups[1]) : "—";
-        vm.AntigravityQuotaVisible = AntigravityQuotaSession.Installed && AntigravityQuotaSession.Current?.SignedIn != false ? Visibility.Visible : Visibility.Collapsed;
+        vm.AntigravityQuotaVisible = AntigravityQuotaSession.Installed ? Visibility.Visible : Visibility.Collapsed;
         vm.AntigravityQuotaTooltip = ag is not null
-            ? $"Google Antigravity · limite semanal ({(gRemaining ? "restante" : "usado")})\n"
-              + string.Join("\n", ag.Groups.Select(grp => $"{grp.Name}: {AgText(grp)}" + (grp.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
-              + $"\nLido às {ag.Updated.LocalDateTime:HH:mm} na tela /usage do agy"
-            : "Google Antigravity: cota ainda não lida (tela /usage do agy, a cada 30 min)";
+            ? $"Google Antigravity · cota ({(gRemaining ? "restante" : "usado")})\n"
+              + string.Join("\n", ag.Groups.Select(grp => $"{AntigravityQuota.CompactLabel(grp)}: {AgText(grp)}" + (grp.Refresh is { } r ? $" · renova em {AntigravityQuota.ShortRefresh(r)}" : "")))
+              + $"\nÚltima leitura do agy às {ag.Updated.LocalDateTime:HH:mm}"
+            : AntigravityQuotaSession.Current is { SignedIn: false }
+                ? "Google Antigravity: entre em Configurações › IAs e contas › Google Antigravity."
+                : "Google Antigravity: aguardando leitura da cota.";
         var mc = MicrosoftCreditsSession.Current;
         bool mcFresh = mc is { SignedIn: true, Total: > 0 } && DateTimeOffset.Now - mc.Updated < TimeSpan.FromHours(12);
         vm.CopilotCredits = mcFresh ? $"{(gRemaining ? mc!.Remaining : mc!.Total - mc.Remaining)}/{mc.Total}" : "—";
@@ -551,8 +565,8 @@ public sealed class MonitoringHub : IDisposable
             ? $"Gemini · plano {g!.Plan ?? "—"} — {(gRemaining ? "restante" : "usado")}\nUso atual: {vm.GeminiCurrent} (renova {g.CurrentReset ?? "—"})\nSemanal: {vm.GeminiWeekly} (renova {g.WeeklyReset ?? "—"})\nLido às {g.Updated.LocalDateTime:HH:mm} em gemini.google.com/usage"
             : "Gemini: entre na conta Google em Configurações › IAs e contas › Gemini para ver as cotas";
         if (AntigravityQuotaSession.Fresh is { } agq)
-            vm.GeminiQuotaTooltip += "\n\nGoogle Antigravity" + (agq.Plan is { } agPlan ? $" · {agPlan}" : "") + $" — limite semanal {(gRemaining ? "restante" : "usado")}\n"
-                + string.Join("\n", agq.Groups.Select(x => $"{x.Name}: {Math.Round(gRemaining ? x.RemainingPercent : 100 - x.RemainingPercent):0} %" + (x.Refresh is { } rf ? $" (renova em {Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(rf)})" : "")))
+            vm.GeminiQuotaTooltip += "\n\nGoogle Antigravity" + (agq.Plan is { } agPlan ? $" · {agPlan}" : "") + $" — cota {(gRemaining ? "restante" : "usado")}\n"
+                + string.Join("\n", agq.Groups.Select(x => $"{AntigravityQuota.CompactLabel(x)}: {AgText(x)}" + (x.Refresh is { } rf ? $" (renova em {AntigravityQuota.ShortRefresh(rf)})" : "")))
                 + $"\nLido às {agq.Updated.LocalDateTime:HH:mm} no agy (/usage)";
         App.Current.UpdateTrayTooltip(global::WinStatusBar.Services.Localization.F("WinStatusBar\n{0}: {1}\nCodex 5h {2} · 7d {3}\nClaude 5h {4} · 7d {5}", new object?[] {vm.AgentName,vm.AgentState,vm.Codex5h,vm.Codex7d,vm.Claude5h,vm.Claude7d}));
     }
@@ -625,7 +639,8 @@ public sealed class MonitoringHub : IDisposable
             options.Add(new AgentOption
             {
                 Key = "ai:" + id, Name = name, Icon = logo, Glyph = "\uE99A",
-                Title = top is null ? "Nenhuma conversa recente na barra" : privacy ? "Conversa na barra" : Formatters.Truncate(top.DisplayTitle, 70),
+                Title = top is null ? (id == "antigravity" ? "Nenhuma tarefa ativa observada" : "Nenhuma conversa recente na barra")
+                    : privacy ? $"Conversa · {name}" : Formatters.Truncate(top.DisplayTitle, 70),
                 Caption = top is null ? "Disponível no chat da barra" : top.Caption ?? "",
                 State = (top?.State ?? AgentState.Idle).ToPt(), DotBrush = DotBrush(top?.State ?? AgentState.Idle),
                 Detail = sessions.Count == 0 ? string.Empty : $"{sessions.Count} {(sessions.Count == 1 ? "conversa" : "conversas")} · {Relative(top!.LastActivity)}",
@@ -775,17 +790,18 @@ public sealed class MonitoringHub : IDisposable
         }
         else if (id == "antigravity")
         {
-            // Limite semanal de cada grupo de modelos (Gemini; Claude e GPT), lido da tela /usage do agy.
             if (AntigravityQuotaSession.Fresh is { } ag)
             {
-                var rings = ag.Groups.Take(2).Select(x => MakeRing(x.Name, 100 - x.RemainingPercent, remaining,
-                    x.Refresh is { } rf ? "renova em " + Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(rf) : "semanal")).ToList();
+                var rings = ag.Groups.Take(2).Select(x => MakeRing(AntigravityQuota.CompactLabel(x), 100 - x.RemainingPercent, remaining,
+                    x.Refresh is { } rf ? "renova em " + AntigravityQuota.ShortRefresh(rf) : "")).ToList();
                 r1 = rings.Count > 1 ? rings[0] : null;
                 r2 = rings.Count > 1 ? rings[1] : rings.FirstOrDefault();
-                if (ag.Groups.All(x => x.RemainingPercent <= 0)) exhausted = "Cota semanal esgotada";
+                if (ag.Groups.All(x => x.RemainingPercent <= 0)) exhausted = "Cota esgotada";
                 if (ag.Plan is { } agPlan) meta.Add(agPlan);
             }
-            else ringNote = AntigravityQuotaSession.Busy ? "Cota: lendo…" : "Cota: aguardando leitura";
+            else ringNote = AntigravityQuotaSession.Busy ? "Cota: lendo…"
+                : AntigravityQuotaSession.Current is { SignedIn: false } ? "Cota: entre no Antigravity"
+                : "Cota: aguardando leitura";
         }
         else if (id == "copilot")
         {
@@ -847,8 +863,8 @@ public sealed class MonitoringHub : IDisposable
         }
         // Copilot: configurado quando há login no Copilot da barra.
         if (CopilotWebSession.SignedIn) list.Add(("copilot", "Microsoft Copilot", ExtraLogo("copilot")));
-        // Google Antigravity: agy instalado e com login (a cota diz se há login; sem leitura ainda, aparece).
-        if (AntigravityQuotaSession.Installed && AntigravityQuotaSession.Current?.SignedIn != false) list.Add(("antigravity", "Google Antigravity", ExtraLogo("gemini")));
+        if (AntigravityQuotaSession.Installed || AntigravityActivity.Sessions.Count > 0)
+            list.Add(("antigravity", "Google Antigravity", ExtraLogo("gemini")));
         return _extraAis = list;
     }
 

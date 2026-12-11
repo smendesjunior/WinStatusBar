@@ -1,19 +1,32 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace WinStatusBar.Core.Ai.Antigravity;
 
 /// <summary>
-/// Cota do Google Antigravity (limite semanal restante de cada grupo de modelos), lida da tela "Models &amp; Quota" que o
-/// próprio agy mostra com /usage. O agy abre num console invisível (ConPTY) na pasta de trabalho da barra, com o login
-/// dele; nada é enviado a nenhum modelo, então a leitura não gasta cota. Também traz a conta e o plano do login.
+/// Cota do Google Antigravity, consultada pelo agy na sessão da pessoa, sem enviar pedidos a modelos.
 /// </summary>
 public static class AntigravityQuota
 {
     /// <summary>Um grupo de modelos que divide o mesmo limite (ex.: "Gemini"; "Claude e GPT").</summary>
     public sealed record Group(string Name, string Models, string Limit, double RemainingPercent, string? Refresh);
+
+    public static string LimitLabel(Group group) => group.Limit switch
+    {
+        "Weekly Limit" or "Weekly Limit Remaining" => "Limite semanal",
+        "Five Hour Limit" or "Five Hour Limit Remaining" => "Limite de 5 horas",
+        _ => group.Limit,
+    };
+
+    public static string CompactLabel(Group group) => LimitLabel(group) switch
+    {
+        "Limite semanal" => group.Name + " 7d",
+        "Limite de 5 horas" => group.Name + " 5h",
+        _ => group.Name,
+    };
 
     /// <summary>Leitura: conta, plano, grupos. SignedIn=false quando o agy pediu login; Error quando não deu para ler.</summary>
     public sealed record Snapshot(string? Account, string? Plan, List<Group> Groups, DateTimeOffset Updated, bool SignedIn = true, string? Error = null);
@@ -73,8 +86,54 @@ public static class AntigravityQuota
         return days > 0 ? $"{days} d {hours} h" : hours > 0 ? $"{hours} h {minutes} min" : $"{minutes} min";
     }
 
-    /// <summary>Lê a tela (já limpa ou não): conta e plano do cabeçalho e os grupos do último painel "Models &amp; Quota".</summary>
-    public static Snapshot? Parse(string screen)
+    private sealed record UsageResult(string? Status, UsageCommand? Command, string? Error);
+    private sealed record UsageCommand(string? Name, UsageData? Data);
+    private sealed record UsageData(UsageGroup[]? Groups);
+    private sealed record UsageGroup(string? Name, string? Description, UsageBucket[]? Buckets);
+    private sealed record UsageBucket(string? Window, string? Name,
+        [property: JsonPropertyName("remaining_fraction")] double? RemainingFraction,
+        [property: JsonPropertyName("reset_time")] DateTimeOffset? ResetTime);
+    private static readonly JsonSerializerOptions UsageJson = new(JsonSerializerDefaults.Web);
+
+    private static UsageResult? ReadUsageJson(string output)
+    {
+        try { return JsonSerializer.Deserialize<UsageResult>(output, UsageJson); }
+        catch (JsonException) { return null; }
+    }
+
+    private static Snapshot? ParseUsage(UsageResult? result, DateTimeOffset now)
+    {
+        if (result is not { Status: "SUCCESS", Command: { Name: "usage", Data.Groups: { } groups } }) return null;
+        var quotas = new List<Group>();
+        const string prefix = "Models within this group:";
+        foreach (var group in groups)
+        {
+            if (group?.Name is not { Length: > 0 } name) continue;
+            string models = group.Description ?? "";
+            if (models.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) models = models[prefix.Length..].Trim();
+            foreach (var bucket in group.Buckets ?? [])
+            {
+                if (bucket is not { RemainingFraction: >= 0 and <= 1 } || bucket.RemainingFraction is not { } fraction) continue;
+                string limit = bucket.Window switch { "weekly" => "Limite semanal", "5h" => "Limite de 5 horas", _ => bucket.Name ?? "Limite" };
+                string? refresh = null;
+                if (bucket.ResetTime is { } reset)
+                {
+                    var remaining = reset > now ? reset - now : TimeSpan.Zero;
+                    refresh = FormattableString.Invariant($"{(int)remaining.TotalHours}h {remaining.Minutes}m");
+                }
+                quotas.Add(new(Pretty(name), models, limit, fraction * 100, refresh));
+            }
+        }
+        return quotas.Count == 0 ? null : new(null, null, quotas, now);
+    }
+
+    /// <summary>Lê a saída estruturada do agy ou o painel interativo das versões anteriores.</summary>
+    public static Snapshot? Parse(string output)
+        => output.AsSpan().TrimStart().StartsWith("{", StringComparison.Ordinal)
+            ? ParseUsage(ReadUsageJson(output), DateTimeOffset.Now)
+            : ParseScreen(output);
+
+    private static Snapshot? ParseScreen(string screen)
     {
         string text = screen.Contains('\x1b') ? Clean(screen) : screen.Replace("\r", "\n");
         string? account = null, plan = null;
@@ -122,15 +181,51 @@ public static class AntigravityQuota
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     /// <summary>
-    /// Abre o agy escondido, pede /usage e lê o painel (até ~45 s). Só a pasta de trabalho da barra recebe o "confiar
-    /// nesta pasta" do primeiro uso. Null: o agy não está instalado.
+    /// Usa o comando de cota do agy. Em versões sem o comando, lê o painel interativo.
+    /// Null: o agy não está instalado.
     /// </summary>
     public static async Task<Snapshot?> ReadAsync(CancellationToken ct)
     {
         if (AntigravityCli.FindExecutable() is not { } exe) return null;
         await Gate.WaitAsync(ct);
-        try { return await Task.Run(() => ReadCore(exe, ct), ct); }
+        try
+        {
+            return await ReadUsageAsync(exe, ct) ?? await Task.Run(() => ReadCore(exe, ct), ct);
+        }
         finally { Gate.Release(); }
+    }
+
+    // Só recorre ao terminal antigo quando o CLI informa que não oferece o comando/flag.
+    private static async Task<Snapshot?> ReadUsageAsync(string exe, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
+        var psi = AntigravityCli.StartInfo(exe, ["usage", "--json"], AntigravityCli.WorkFolder());
+        using var process = Process.Start(psi);
+        if (process is null) return Fail("não foi possível iniciar o agy");
+        using var stop = timeout.Token.Register(() =>
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+        });
+        process.StandardInput.Close();
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token));
+
+            string error = await stderr;
+            var result = ReadUsageJson(await stdout);
+            if (process.ExitCode == 0 && ParseUsage(result, DateTimeOffset.Now) is { } snapshot) return snapshot;
+            if (Regex.IsMatch(error, @"unknown subcommand:\s*usage\b|(?:flag provided but not defined|unknown flag):\s*-{1,2}json\b",
+                RegexOptions.IgnoreCase)) return null;
+            if (AsksForLogin(result?.Error ?? "") || AsksForLogin(error)) return SignedOut();
+            return Fail($"o comando agy usage não retornou a cota (código {process.ExitCode})");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Fail("o agy usage não respondeu em 45 s");
+        }
     }
 
     private static Snapshot ReadCore(string exe, CancellationToken ct)
@@ -154,10 +249,10 @@ public static class AntigravityQuota
                 if (!trusted && text.Contains("Do you trust the contents of this project", StringComparison.OrdinalIgnoreCase)
                     && (text.Contains(work.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase) || text.Contains(work, StringComparison.OrdinalIgnoreCase)))
                 { console.Write("\r"); trusted = true; continue; }
-                if (AsksForLogin(text)) return SignedOut();
                 if (text.Contains("for shortcuts", StringComparison.OrdinalIgnoreCase)) break;
-                if (console.HasExited) return Fail("o agy fechou antes de abrir", text);
-                if (clock.Elapsed > TimeSpan.FromSeconds(30)) return Fail("o agy não abriu em 30 s", text);
+                // O terminal pode desenhar a tela de login enquanto ainda renova a sessão.
+                if (console.HasExited || clock.Elapsed > TimeSpan.FromSeconds(30))
+                    return AsksForLogin(text) ? SignedOut() : Fail("o agy não abriu o prompt");
             }
             // 2) /usage e espera o painel completo (todas as linhas "Refreshes in" e a tela parada).
             int panelFrom = console.Output.Length;
@@ -173,7 +268,6 @@ public static class AntigravityQuota
                 ct.ThrowIfCancellationRequested();
                 Thread.Sleep(500);
                 string now = console.Output;
-                if (now.Length > panelFrom && AsksForLogin(Clean(now[panelFrom..]))) return SignedOut();
                 if (now.Length > panelFrom && Clean(now[panelFrom..]).Contains("Refreshes in", StringComparison.OrdinalIgnoreCase))
                 {
                     stable = now == last ? stable + 1 : 0;
@@ -181,8 +275,10 @@ public static class AntigravityQuota
                 }
                 last = now;
             }
-            var snapshot = Parse(console.Output);
-            return snapshot ?? Fail("o painel de cota do agy não apareceu", Clean(console.Output));
+            string output = console.Output;
+            var snapshot = ParseScreen(output);
+            if (snapshot is not null) return snapshot;
+            return AsksForLogin(Clean(output[panelFrom..])) ? SignedOut() : Fail("o painel de cota do agy não apareceu");
         }
         finally
         {
@@ -195,18 +291,14 @@ public static class AntigravityQuota
                 Thread.Sleep(500);
             }
         }
-
-        static Snapshot SignedOut() => new(null, null, [], DateTimeOffset.Now, SignedIn: false, Error: "o Antigravity está sem login");
-
-        static Snapshot Fail(string why, string text)
-        {
-            string tail = string.Join(" | ", text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).TakeLast(6));
-            return new(null, null, [], DateTimeOffset.Now, Error: why + (tail.Length > 0 ? $" (tela: {(tail.Length > 300 ? tail[^300..] : tail)})" : ""));
-        }
     }
+
+    private static Snapshot SignedOut() => new(null, null, [], DateTimeOffset.Now, SignedIn: false, Error: "o Antigravity está sem login");
+
+    private static Snapshot Fail(string why) => new(null, null, [], DateTimeOffset.Now, Error: why);
 
     /// <summary>Texto curto para o menu: "Antigravity: Gemini 92 % · Claude e GPT 96 % restantes".</summary>
     public static string MenuText(Snapshot s, bool remaining)
-        => "Antigravity: " + string.Join(" · ", s.Groups.Select(g => $"{g.Name} {Math.Round(remaining ? g.RemainingPercent : 100 - g.RemainingPercent):0} %"))
+        => "Antigravity: " + string.Join(" · ", s.Groups.Select(g => $"{CompactLabel(g)} {Math.Round(remaining ? g.RemainingPercent : 100 - g.RemainingPercent):0} %"))
            + (remaining ? " restantes" : " usados");
 }

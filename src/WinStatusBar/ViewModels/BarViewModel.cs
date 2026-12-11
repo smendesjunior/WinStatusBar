@@ -284,7 +284,7 @@ public sealed class BarViewModel : ObservableObject
     public Visibility QiraQuotaVisible { get => _qVisible; set => Set(ref _qVisible, value); }
     private string _agL1 = "Gemini", _agV1 = "—", _agL2 = "Claude e GPT", _agV2 = "—", _agTip = "";
     private Visibility _agVisible = Visibility.Collapsed;
-    /// <summary>Google Antigravity: limite semanal de cada grupo de modelos (tela /usage do agy).</summary>
+    /// <summary>Google Antigravity: janelas de cota consultadas pelo agy.</summary>
     public string AntigravityLabel1 { get => _agL1; set => Set(ref _agL1, value); }
     public string AntigravityValue1 { get => _agV1; set => Set(ref _agV1, value); }
     public string AntigravityLabel2 { get => _agL2; set => Set(ref _agL2, value); }

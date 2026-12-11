@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.8] - 2026-12-11 · compilação 20261211131236
+
+### Correções
+
+- A barra consulta a cota pelo comando do Antigravity que aguarda a autenticação. O indicador continua visível durante falhas de leitura e avisa quando é preciso entrar de novo.
+- As cotas do Antigravity mostram qual é a janela de 5 horas e qual é a semanal. Tarefas em execução no aplicativo Antigravity também aparecem no menu de agentes.
+
 ## [2.3.7] - 2026-12-05 · compilação 20261206001706
 
 ### Correções

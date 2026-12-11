@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.8] - 2026-12-11 · build 20261211131236
+
+### Fixed
+
+- Antigravity quota uses the CLI command that waits for authentication. The indicator stays visible when a refresh fails and shows when sign-in is required.
+- Antigravity quota distinguishes the five-hour and weekly limits. Running tasks from the Antigravity desktop app also appear in the agent menu.
+
 ## [2.3.7] - 2026-12-05 · build 20261206001706
 
 ### Fixed

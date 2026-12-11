@@ -194,8 +194,8 @@ public sealed partial class SettingsWindow
         refresh = SmallButton("Atualizar agora", async () => { card.SetNote("Lendo a cota no agy…"); await AntigravityQuotaSession.RefreshAsync(); Refresh(); card.SetNote(""); });
         card.Rows.Children.Add(AccountRow("", "Login no Antigravity (agy)", badge,
             Help("Login próprio do Antigravity CLI, separado do Gemini da barra (pode ser a mesma conta Google). Os modelos dele aparecem no seletor do Gemini no chat."), install));
-        card.Rows.Children.Add(AccountRow("", "Cota semanal", quota,
-            Help("Lida a cada 30 min da tela /usage do próprio agy, sem gastar cota. Os modelos de cada grupo dividem o mesmo limite."), refresh));
+        card.Rows.Children.Add(AccountRow("", "Cota por janela", quota,
+            Help("Consultada pelo agy a cada 30 min, sem gastar cota. Os modelos de cada grupo dividem o mesmo limite."), refresh));
 
         void Refresh()
         {
@@ -211,7 +211,7 @@ public sealed partial class SettingsWindow
             setBadge(signed, !installed ? "Não instalado" : signed ? "Conectado" : "Não conectado");
             quota.Text = AntigravityQuotaSession.Busy ? "Lendo…"
                 : s is { SignedIn: true, Groups.Count: > 0 }
-                    ? string.Join("\n", s.Groups.Select(g => $"{g.Name}: {g.RemainingPercent:0.#} % restantes" + (g.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
+                    ? string.Join("\n", s.Groups.Select(g => $"{WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.CompactLabel(g)}: {g.RemainingPercent:0.#} % restantes" + (g.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
                       + $"\nLido às {s.Updated.LocalDateTime:HH:mm}"
                     : installed ? "Ainda não lida" : "—";
         }
