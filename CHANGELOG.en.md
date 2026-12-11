@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.9] - 2026-12-11 · build 20261211134443
+
+### Fixed
+
+- Antigravity quota shows the five-hour window before the weekly window for each model group.
+
 ## [2.3.8] - 2026-12-11 · build 20261211131236
 
 ### Fixed

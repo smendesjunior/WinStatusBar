@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.9] - 2026-12-11 · compilação 20261211134443
+
+### Correções
+
+- As cotas do Antigravity exibem a janela de 5 horas antes da semanal em cada grupo de modelos.
+
 ## [2.3.8] - 2026-12-11 · compilação 20261211131236
 
 ### Correções

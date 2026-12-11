@@ -30,13 +30,13 @@ public class AntigravityQuotaTests
         """;
 
     [Fact]
-    public void Saida_estruturada_preserva_e_rotula_as_duas_janelas()
+    public void Saida_estruturada_exibe_horas_antes_de_dias_em_cada_grupo()
     {
         var snapshot = Assert.IsType<AntigravityQuota.Snapshot>(AntigravityQuota.Parse("""
             {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
                 {"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon",
                  "buckets":[{"window":"weekly","remaining_fraction":0.585858},{"window":"5h","remaining_fraction":0.8}]},
-                {"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0.5}]}
+                {"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0.5},{"window":"5h","remaining_fraction":1}]}
             ]}}}
             """));
         Assert.True(snapshot.SignedIn);
@@ -45,19 +45,43 @@ public class AntigravityQuotaTests
             {
                 Assert.Equal("Gemini", gemini.Name);
                 Assert.Equal("Gemini 4 Neon", gemini.Models);
-                Assert.Equal(58.5858, gemini.RemainingPercent, 4);
+                Assert.Equal("Limite de 5 horas", gemini.Limit);
+                Assert.Equal(80, gemini.RemainingPercent);
             },
             gemini =>
             {
                 Assert.Equal("Gemini", gemini.Name);
-                Assert.Equal("Limite de 5 horas", gemini.Limit);
-                Assert.Equal(80, gemini.RemainingPercent);
+                Assert.Equal("Limite semanal", gemini.Limit);
+                Assert.Equal(58.5858, gemini.RemainingPercent, 4);
+            },
+            claude =>
+            {
+                Assert.Equal("Claude e GPT", claude.Name);
+                Assert.Equal("Limite de 5 horas", claude.Limit);
+                Assert.Equal(100, claude.RemainingPercent);
             },
             claude =>
             {
                 Assert.Equal("Claude e GPT", claude.Name);
                 Assert.Equal(50, claude.RemainingPercent);
             });
+    }
+
+    [Fact]
+    public void Painel_legado_exibe_horas_antes_de_dias()
+    {
+        var snapshot = AntigravityQuota.Parse("""
+            Models & Quota
+            GEMINI MODELS
+            Weekly Limit Remaining
+            60%
+            Refreshes in 100h
+            Five Hour Limit Remaining
+            20%
+            Refreshes in 2h
+            """)!;
+
+        Assert.Equal(new[] { "Gemini 5h", "Gemini 7d" }, snapshot.Groups.Select(AntigravityQuota.CompactLabel));
     }
 
     [Theory]

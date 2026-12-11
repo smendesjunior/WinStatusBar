@@ -28,6 +28,16 @@ public static class AntigravityQuota
         _ => group.Name,
     };
 
+    private static List<Group> OrderWindows(List<Group> quotas)
+        => quotas.GroupBy(quota => quota.Name)
+            .SelectMany(group => group.OrderBy(quota => LimitLabel(quota) switch
+            {
+                "Limite de 5 horas" => 0,
+                "Limite semanal" => 1,
+                _ => 2,
+            }))
+            .ToList();
+
     /// <summary>Leitura: conta, plano, grupos. SignedIn=false quando o agy pediu login; Error quando não deu para ler.</summary>
     public sealed record Snapshot(string? Account, string? Plan, List<Group> Groups, DateTimeOffset Updated, bool SignedIn = true, string? Error = null);
 
@@ -37,7 +47,13 @@ public static class AntigravityQuota
     /// <summary>Última leitura guardada (sobrevive ao reinício da barra).</summary>
     public static Snapshot? Load()
     {
-        try { return File.Exists(CacheFile) ? JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(CacheFile)) : null; } catch { return null; }
+        try
+        {
+            if (!File.Exists(CacheFile)) return null;
+            var snapshot = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(CacheFile));
+            return snapshot is null ? null : snapshot with { Groups = OrderWindows(snapshot.Groups) };
+        }
+        catch { return null; }
     }
 
     public static void Save(Snapshot snapshot)
@@ -124,7 +140,7 @@ public static class AntigravityQuota
                 quotas.Add(new(Pretty(name), models, limit, fraction * 100, refresh));
             }
         }
-        return quotas.Count == 0 ? null : new(null, null, quotas, now);
+        return quotas.Count == 0 ? null : new(null, null, OrderWindows(quotas), now);
     }
 
     /// <summary>Lê a saída estruturada do agy ou o painel interativo das versões anteriores.</summary>
@@ -168,7 +184,7 @@ public static class AntigravityQuota
             if (Regex.Match(line, @"^Refreshes in\s+(.+)$", RegexOptions.IgnoreCase) is { Success: true } rm) { Flush(rm.Groups[1].Value.Trim()); continue; }
         }
         if (remaining is not null) Flush(null);
-        return groups.Count == 0 ? null : new(account, plan, groups, DateTimeOffset.Now);
+        return groups.Count == 0 ? null : new(account, plan, OrderWindows(groups), DateTimeOffset.Now);
     }
 
     /// <summary>A tela pede login (sem conta conectada no agy).</summary>
