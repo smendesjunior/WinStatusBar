@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.10] - 2026-12-11 · compilação 20261211135308
+
+### Correções
+
+- A pílula arco-íris da barra anima o ícone de qualquer IA enquanto ela trabalha, incluindo Gemini, Antigravity, Copilot e Lenovo Qira.
+
 ## [2.3.9] - 2026-12-11 · compilação 20261211134443
 
 ### Correções

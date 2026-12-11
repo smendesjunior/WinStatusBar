@@ -73,7 +73,6 @@ public sealed partial class BarWindow : Window
         _layoutTimer.Tick += (_, _) => { if (!Core.Presence.Away) UpdateOverflow(); };
         SetupQuotaFlyouts();
         SetupQuotaModeSwitch();
-        SetupExtraIconAnimation();
         SetupActivityFlyout();
         StartupTimeline.Mark("barra: cotas e atividade");
         SetupDetailPanels();
@@ -561,25 +560,6 @@ public sealed partial class BarWindow : Window
             f.ShowAt(TaskArea.Visibility == Visibility.Visible ? TaskModule : MoreButton);
     }
 
-    /// <summary>"Configurar" na coluna da direita do menu de agentes: abre as Configurações (contas das IAs).</summary>
-    /// <summary>
-    /// Logo das IAs adicionais animado enquanto trabalham, sem deformar o desenho (AgentMotion): o Gemini dá um quarto
-    /// de volta suave; Copilot, Qira, DeepSeek, Grok e APIs respiram na opacidade. Respeita a opção de animações do Windows.
-    /// </summary>
-    private void SetupExtraIconAnimation()
-    {
-        void Apply()
-        {
-            string id = VM.ExtraWorking;
-            Services.AgentMotion.SetKind(AgentIconImage, Services.AgentMotion.KindFor(id));
-            Services.AgentMotion.SetActive(AgentIconImage, id.Length > 0);
-        }
-        System.ComponentModel.PropertyChangedEventHandler onExtraWorking = (_, e) => { if (e.PropertyName == nameof(VM.ExtraWorking)) DispatcherQueue.TryEnqueue(Apply); };
-        VM.PropertyChanged += onExtraWorking;
-        Closed += (_, _) => VM.PropertyChanged -= onExtraWorking; // o modelo vive mais que a janela
-        Apply();
-    }
-
     /// <summary>Seletor "Restante | Usado" no cabeçalho do menu de agentes (mesmo ajuste das Configurações).</summary>
     private void SetupQuotaModeSwitch()
     {
@@ -603,6 +583,7 @@ public sealed partial class BarWindow : Window
         }
     }
 
+    /// <summary>"Configurar" na coluna da direita do menu de agentes: abre as Configurações (contas das IAs).</summary>
     private void OnAgentConfigureClick(object sender, RoutedEventArgs e)
     {
         if (Root.Resources["SessionsFlyout"] is Flyout flyout) flyout.Hide();

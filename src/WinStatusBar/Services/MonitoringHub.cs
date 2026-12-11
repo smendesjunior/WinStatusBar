@@ -418,12 +418,13 @@ public sealed class MonitoringHub : IDisposable
         vm.AgentTintOpacity = 0;
         vm.AgentActive = emphasizeAgent;
         vm.TaskRunning = priority?.State is AgentState.Running or AgentState.WaitingResponse;
-        vm.ClaudeWorking = priority is { Kind: AgentKind.Claude, State: AgentState.Running };
-        vm.CodexWorking = priority is { Kind: AgentKind.Codex, State: AgentState.Running or AgentState.WaitingResponse };
+        bool working = IsWorking(priority);
+        vm.ClaudeWorking = working && priority?.Kind == AgentKind.Claude;
+        vm.CodexWorking = working && priority?.Kind == AgentKind.Codex;
         vm.AgentOllama = (priority?.Kind == AgentKind.Local || priority is null && pinnedKind == AgentKind.Local)
             && string.Equals(Local.ServerDisplay, "Ollama", StringComparison.OrdinalIgnoreCase);
-        vm.OllamaWorking = vm.AgentOllama && priority?.State == AgentState.Running;
-        vm.ExtraWorking = priority is { Kind: AgentKind.Api, State: AgentState.Running or AgentState.WaitingResponse } ? priority.ProviderId ?? "custom" : string.Empty;
+        vm.OllamaWorking = working && vm.AgentOllama;
+        vm.AgentIconWorking = working && !vm.ClaudeWorking && !vm.CodexWorking && !vm.OllamaWorking;
         bool privacy = s.PrivacyMode;
 
         if (priority is null)

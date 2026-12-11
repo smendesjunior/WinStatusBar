@@ -140,9 +140,9 @@ public sealed class BarViewModel : ObservableObject
     private Visibility _ollamaLogoVisible = Visibility.Collapsed;
     public bool AgentOllama { get => _agentOllama; set { if (Set(ref _agentOllama, value)) RefreshAgentLogo(); } }
     public bool OllamaWorking { get => _ollamaWorking; set => Set(ref _ollamaWorking, value); }
-    private string _extraWorking = string.Empty;
-    /// <summary>IA adicional trabalhando agora ("gemini", "copilot", "deepseek", "grok"); vazio = nenhuma. Anima o logo.</summary>
-    public string ExtraWorking { get => _extraWorking; set => Set(ref _extraWorking, value); }
+    private bool _agentIconWorking;
+    /// <summary>O ícone da pílula gira enquanto a IA exibida trabalha.</summary>
+    public bool AgentIconWorking { get => _agentIconWorking; set => Set(ref _agentIconWorking, value); }
     public Visibility OllamaLogoVisible { get => _ollamaLogoVisible; set => Set(ref _ollamaLogoVisible, value); }
     private void RefreshAgentLogo()
     {

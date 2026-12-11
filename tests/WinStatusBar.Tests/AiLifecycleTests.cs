@@ -11,6 +11,19 @@ namespace WinStatusBar.Tests;
 public class AiLifecycleTests
 {
     [Fact]
+    public void TheActiveAgentPillAnimatesTheLogoOrFallbackGlyph()
+    {
+        var xaml = System.Xml.Linq.XDocument.Parse(RepoSource.Read("src", "WinStatusBar", "Views", "BarWindow.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        System.Xml.Linq.XNamespace services = "using:WinStatusBar.Services";
+        var pill = Assert.Single(xaml.Descendants(), e => (string?)e.Attribute(x + "Name") == "AgentModule");
+        var animatedIcon = Assert.Single(pill.Descendants(), e => (string?)e.Attribute(services + "AgentMotion.Kind") == "spin");
+        Assert.Equal("{x:Bind VM.AgentIconWorking, Mode=OneWay}", (string?)animatedIcon.Attribute(services + "AgentMotion.Active"));
+        Assert.Contains(animatedIcon.Elements(), e => e.Name.LocalName == "Image");
+        Assert.Contains(animatedIcon.Elements(), e => e.Name.LocalName == "FontIcon");
+    }
+
+    [Fact]
     public void ReleaseWaitComesFromTheSettingAndFallsBackToOneMinute()
     {
         Assert.Equal(60, new AppSettings().AiReleaseSeconds);

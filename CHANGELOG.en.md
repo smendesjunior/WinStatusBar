@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.10] - 2026-12-11 · build 20261211135308
+
+### Fixed
+
+- The rainbow agent pill animates the icon of every working provider, including Gemini, Antigravity, Copilot, and Lenovo Qira.
+
 ## [2.3.9] - 2026-12-11 · build 20261211134443
 
 ### Fixed

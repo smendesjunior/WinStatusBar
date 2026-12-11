@@ -154,10 +154,12 @@
                                 ToolTipService.ToolTip="{x:Bind VM.AgentTooltip, Mode=OneWay}" AutomationProperties.Name="Agente de IA">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Grid Width="17" Height="17" VerticalAlignment="Center">
-                                    <Image x:Name="AgentIconImage" services:ThemeIcon.Source="{x:Bind VM.AgentIcon, Mode=OneWay}" Width="17" Height="17" Visibility="{x:Bind VM.AgentIconVisible, Mode=OneWay}" />
+                                    <Grid services:AgentMotion.Kind="spin" services:AgentMotion.Active="{x:Bind VM.AgentIconWorking, Mode=OneWay}">
+                                        <Image services:ThemeIcon.Source="{x:Bind VM.AgentIcon, Mode=OneWay}" Width="17" Height="17" Visibility="{x:Bind VM.AgentIconVisible, Mode=OneWay}" />
+                                        <FontIcon Glyph="&#xE99A;" Style="{StaticResource BarIcon}" FontSize="17" Visibility="{x:Bind VM.AgentGlyphVisible, Mode=OneWay}" />
+                                    </Grid>
                                     <local:OpenAiLogo Width="17" Height="17" Visibility="{x:Bind VM.OpenAiLogoVisible, Mode=OneWay}"
                                                       IsWorking="{x:Bind VM.CodexWorking, Mode=OneWay}" />
-                                    <FontIcon Glyph="&#xE99A;" Style="{StaticResource BarIcon}" FontSize="17" Visibility="{x:Bind VM.AgentGlyphVisible, Mode=OneWay}" />
                                     <local:ClaudeWorkingDots Visibility="{x:Bind VM.ClaudeDotsVisible, Mode=OneWay}" />
                                     <local:OllamaLogo Width="17" Height="17" Visibility="{x:Bind VM.OllamaLogoVisible, Mode=OneWay}"
                                                       IsWorking="{x:Bind VM.OllamaWorking, Mode=OneWay}" />

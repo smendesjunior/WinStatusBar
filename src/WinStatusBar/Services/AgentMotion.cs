@@ -7,7 +7,7 @@ namespace WinStatusBar.Services;
 
 /// <summary>
 /// Animação discreta do logotipo de uma IA enquanto ela trabalha, sem deformar o desenho: nada de esticar ou encolher.
-/// "turn": um quarto de volta suave e uma pausa (logos com simetria de 90°, como a estrela do Gemini, voltam ao mesmo
+/// "spin": rotação contínua na pílula da barra. "turn": um quarto de volta suave e uma pausa (logos com simetria de 90°, como a estrela do Gemini, voltam ao mesmo
 /// desenho); "breathe": a opacidade desce e sobe devagar. Anda pelo relógio único da barra (FrameClock, ~32 quadros/s)
 /// e só com alguém vendo a tela e as animações do Windows ligadas (AnimationGate).
 /// Codex, Claude e IA local usam as animações próprias (OpenAiLogo, ClaudeWorkingDots, OllamaLogo).
@@ -59,11 +59,15 @@ public static class AgentMotion
         if (!GetActive(fe) || !fe.IsLoaded || fe.ActualWidth <= 0 || !Views.AnimationGate.Allowed) return;
         var visual = ElementCompositionPreview.GetElementVisual(fe);
         Action<double> frame;
-        if (GetKind(fe) == "turn")
+        string kind = GetKind(fe);
+        if (kind is "spin" or "turn")
         {
-            // Um quarto de volta suave em 45% do ciclo de 2,2 s e uma pausa (a volta a 0° é igual a 90° no desenho).
             visual.CenterPoint = new Vector3((float)fe.ActualWidth / 2, (float)fe.ActualHeight / 2, 0);
-            frame = t => { double p = Views.FrameClock.Phase(t, 2.2); visual.RotationAngleInDegrees = p < 0.45 ? 90f * Ease(p / 0.45) : 90f; };
+            if (kind == "spin")
+                frame = t => visual.RotationAngleInDegrees = 360f * (float)Views.FrameClock.Phase(t, 2);
+            else
+                // Um quarto de volta suave em 45% do ciclo de 2,2 s e uma pausa.
+                frame = t => { double p = Views.FrameClock.Phase(t, 2.2); visual.RotationAngleInDegrees = p < 0.45 ? 90f * Ease(p / 0.45) : 90f; };
         }
         else
         {
