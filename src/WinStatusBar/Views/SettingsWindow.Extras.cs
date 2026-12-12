@@ -17,6 +17,8 @@ namespace WinStatusBar.Views;
 public sealed partial class SettingsWindow
 {
     private TextBlock? _clipStats;
+    private TextBlock? _historyFolderPath;
+    private Action? _reloadCommandHotkey, _reloadApiProfiles;
     private readonly List<(Control Control, Func<AppSettings, object> Read)> _extras = new();
     private bool _extrasLoading;
 
@@ -79,6 +81,7 @@ public sealed partial class SettingsWindow
     {
         string Current() => string.IsNullOrWhiteSpace(S.CommandHistoryFolder) ? WinStatusBar.Services.ConversationStore.DefaultFolder : S.CommandHistoryFolder;
         var path = new TextBlock { Text = Current(), TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = WinStatusBar.Services.ThemeBrushes.Get("TextFillColorSecondaryBrush") };
+        _historyFolderPath = path;
         var open = new Button { Content = global::WinStatusBar.Services.Localization.T("Abrir") };
         var change = new Button { Content = global::WinStatusBar.Services.Localization.T("Alterar…") };
         var reset = new Button { Content = global::WinStatusBar.Services.Localization.T("Padrão") };
@@ -112,20 +115,30 @@ public sealed partial class SettingsWindow
         var current = new TextBlock { Text = Label(S.CommandHotkey), VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         var record = new Button { Content = global::WinStatusBar.Services.Localization.T("Gravar") };
         var off = new Button { Content = global::WinStatusBar.Services.Localization.T("Desativar") };
+        int recording = 0;
+        _reloadCommandHotkey = () =>
+        {
+            recording++;
+            _app.CommandHotkey?.CancelRecording();
+            record.IsEnabled = true;
+            current.Text = Label(S.CommandHotkey);
+        };
         record.Click += (_, _) =>
         {
             var hotkey = _app.CommandHotkey;
             if (hotkey is null) return;
+            int request = ++recording;
             current.Text = global::WinStatusBar.Services.Localization.T("Pressione o atalho… (Esc cancela)");
             record.IsEnabled = false;
             hotkey.Record(combo => DispatcherQueue.TryEnqueue(() =>
             {
+                if (request != recording) return;
                 record.IsEnabled = true;
                 if (combo is not null) Commit(s => s.CommandHotkey = combo);
                 current.Text = Label(S.CommandHotkey);
             }));
         };
-        off.Click += (_, _) => { _app.CommandHotkey?.CancelRecording(); record.IsEnabled = true; Commit(s => s.CommandHotkey = string.Empty); current.Text = Label(S.CommandHotkey); };
+        off.Click += (_, _) => { recording++; _app.CommandHotkey?.CancelRecording(); record.IsEnabled = true; Commit(s => s.CommandHotkey = string.Empty); current.Text = Label(S.CommandHotkey); };
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         panel.Children.Add(current); panel.Children.Add(record); panel.Children.Add(off);
         return Row(global::WinStatusBar.Services.Localization.T("Atalho para abrir"), global::WinStatusBar.Services.Localization.T("Abre a barra de comando com o cursor pronto para digitar, de qualquer lugar. Padrão: Alt+Espaço (no lugar do menu da janela do Windows)."), panel);
@@ -205,6 +218,8 @@ public sealed partial class SettingsWindow
         CommandPage.Children.Add(Help("O botão de ondas abre ChatGPT ou Claude. Para iniciar voz pelo atalho, informe abaixo a mesma combinação configurada no aplicativo oficial (Ctrl, Alt, Shift e tecla). Sem atalho, o aplicativo é aberto e você inicia a voz nele. Não é o ditado do Windows."));
         var chatGptVoice = ShortcutBox(S.CommandChatGptVoiceHotkey, v => Commit(s => s.CommandChatGptVoiceHotkey = v));
         var claudeVoice = ShortcutBox(S.CommandClaudeVoiceHotkey, v => Commit(s => s.CommandClaudeVoiceHotkey = v));
+        _extras.Add((chatGptVoice, s => s.CommandChatGptVoiceHotkey));
+        _extras.Add((claudeVoice, s => s.CommandClaudeVoiceHotkey));
         CommandPage.Children.Add(Group(
             Row(Localization.T("Atalho de voz do ChatGPT"), null, chatGptVoice),
             Row(Localization.T("Atalho de voz do Claude"), Localization.T("Se o aplicativo do Claude oferecer um atalho de voz."), claudeVoice)));
@@ -229,13 +244,20 @@ public sealed partial class SettingsWindow
 
         var key = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var keyStatus = Help("");
+        var modelChoices = new ComboBox { PlaceholderText = "Modelos retornados pela API", DisplayMemberPath = "Label", MinWidth = 240, Visibility = Visibility.Collapsed };
+        int profileRevision = 0;
         void RefreshKeyPlaceholder() => key.PlaceholderText = WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(S) is not null ? global::WinStatusBar.Services.Localization.T("Chave salva (digite para trocar)") : "sk-…";
         void RefreshApiState() => keyStatus.Text = "Endpoint: " + (string.IsNullOrWhiteSpace(S.ApiBaseUrl) ? "não configurado" : S.ApiBaseUrl)
             + " · Chave: " + (WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(S) is not null ? "salva (validade não verificada)" : "ausente")
             + " · Modelo: " + (string.IsNullOrWhiteSpace(S.ApiDefaultModel) ? "automático (primeiro do catálogo)" : S.ApiDefaultModel);
         void LoadProfiles()
         {
+            // Uma chave digitada ou uma consulta em andamento pertence apenas ao perfil anterior.
+            profileRevision++;
             loadingProfiles = true;
+            key.Password = string.Empty;
+            modelChoices.ItemsSource = null;
+            modelChoices.Visibility = Visibility.Collapsed;
             profiles.Items.Clear();
             foreach (var api in S.CustomApis)
             {
@@ -248,6 +270,11 @@ public sealed partial class SettingsWindow
             loadingProfiles = false;
             RefreshKeyPlaceholder(); RefreshApiState();
         }
+        _reloadApiProfiles = () =>
+        {
+            WinStatusBar.Services.AdditionalAiAccounts.MigrateCustom(S);
+            LoadProfiles();
+        };
         profiles.SelectionChanged += (_, _) =>
         {
             if (loadingProfiles || profiles.SelectedItem is not ComboBoxItem { Tag: WinStatusBar.Core.Settings.CustomApi api }) return;
@@ -268,10 +295,11 @@ public sealed partial class SettingsWindow
         removeApi.Click += async (_, _) =>
         {
             if (profiles.SelectedItem is not ComboBoxItem { Tag: WinStatusBar.Core.Settings.CustomApi api }) return;
+            int revision = profileRevision;
             var confirm = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "Remover API",
                 Content = $"Remover \"{(string.IsNullOrWhiteSpace(api.Name) ? "API sem nome" : api.Name)}\" e apagar a chave dela do Cofre do Windows?",
                 PrimaryButtonText = "Remover", CloseButtonText = "Cancelar", DefaultButton = ContentDialogButton.Close };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await confirm.ShowAsync() != ContentDialogResult.Primary || revision != profileRevision) return;
             try { WinStatusBar.Services.ApiKeyStore.Set(null, api.Resource); } catch (Exception ex) { App.Log("API própria: " + ex.Message); }
             Commit(s =>
             {
@@ -290,7 +318,6 @@ public sealed partial class SettingsWindow
         var save = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = "Salvar chave" });
         var remove = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = Localization.T("Remover chave") });
         var verify = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = "Verificar e listar modelos" });
-        var modelChoices = new ComboBox { PlaceholderText = "Modelos retornados pela API", DisplayMemberPath = "Label", MinWidth = 240, Visibility = Visibility.Collapsed };
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(key.Password)) return;
@@ -306,17 +333,22 @@ public sealed partial class SettingsWindow
         {
             RefreshApiState();
             if (!Uri.TryCreate(S.ApiBaseUrl, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https")) { keyStatus.Text += "\nInforme um endereço base HTTP/HTTPS válido."; return; }
+            int revision = profileRevision;
+            var api = S;
+            string url = api.ApiBaseUrl, kindAtStart = api.ApiKind, resource = api.ApiCredentialResource;
+            bool StillCurrent() => revision == profileRevision && S.ApiBaseUrl == url && S.ApiKind == kindAtStart && S.ApiCredentialResource == resource;
             verify.IsEnabled = false; modelChoices.ItemsSource = null;
             try
             {
                 var catalog = await WinStatusBar.Core.Ai.AgentPrompt.CatalogAsync(WinStatusBar.Core.Ai.AgentPrompt.Target.Api,
-                    new(S.ApiKind, S.ApiBaseUrl, WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(S)), CancellationToken.None);
+                    new(kindAtStart, url, WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(api)), CancellationToken.None);
+                if (!StillCurrent()) return;
                 modelChoices.ItemsSource = catalog.Models;
                 modelChoices.Visibility = catalog.Models.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
                 modelChoices.SelectedItem = catalog.Models.FirstOrDefault(m => m.Id == S.ApiDefaultModel);
                 keyStatus.Text += "\n" + ((catalog.Error is { } apiError ? WinStatusBar.Core.Ai.AiErrorExplainer.Explain(WinStatusBar.Core.Ai.AgentPrompt.Target.Api, apiError).Message : null) ?? (catalog.Models.Count > 0 ? "Conexão aceita: escolha o modelo padrão na lista. Isso não confirma créditos ou permissão de geração." : "Nenhum modelo retornado pelo serviço."));
             }
-            catch (Exception ex) { keyStatus.Text += "\n" + WinStatusBar.Core.Ai.AiErrorExplainer.Explain(WinStatusBar.Core.Ai.AgentPrompt.Target.Api, ex.Message).Message; }
+            catch (Exception ex) { if (StillCurrent()) keyStatus.Text += "\n" + WinStatusBar.Core.Ai.AiErrorExplainer.Explain(WinStatusBar.Core.Ai.AgentPrompt.Target.Api, ex.Message).Message; }
             finally { verify.IsEnabled = true; }
         };
         modelChoices.SelectionChanged += (_, _) => { if (modelChoices.SelectedItem is WinStatusBar.Core.Ai.AgentPrompt.ModelOption m) { Commit(s => { s.ApiDefaultModel = m.Id; WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s); }); LoadExtraValues(); RefreshApiState(); } };
@@ -442,22 +474,40 @@ public sealed partial class SettingsWindow
         _clipStats.Text = $"{items:N0} itens · {pinned:N0} fixados · {size} em disco" + (ClipHost.Paused ? " · captura pausada" : string.Empty);
     }
 
+    internal void ReloadAfterRestore()
+    {
+        _saveTimer?.Stop(); // um salvamento pendente da tela anterior não pode desfazer a restauração
+        LoadValues();
+        LoadExtraValues(afterRestore: true);
+        Root.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
+        UpdateCaptionTheme();
+    }
+
     /// <summary>Recarrega os controles extras quando a janela é reaberta (os valores podem ter mudado pela bandeja).</summary>
-    private void LoadExtraValues()
+    private void LoadExtraValues(bool afterRestore = false)
     {
         _extrasLoading = true;
-        foreach (var (control, read) in _extras)
+        try
         {
-            object value = read(S);
-            switch (control)
+            if (afterRestore)
             {
-                case ToggleSwitch t: t.IsOn = (bool)value; break;
-                case ComboBox c: SelectValue(c, (int)value); break;
-                case TextBox x: if (x.FocusState == FocusState.Unfocused) x.Text = (string)value; break;
+                _reloadCommandHotkey?.Invoke();
+                _reloadApiProfiles?.Invoke();
             }
+            if (_historyFolderPath is not null) _historyFolderPath.Text = WinStatusBar.Services.ConversationStore.Folder;
+            foreach (var (control, read) in _extras)
+            {
+                object value = read(S);
+                switch (control)
+                {
+                    case ToggleSwitch t: t.IsOn = (bool)value; break;
+                    case ComboBox c: SelectValue(c, (int)value); break;
+                    case TextBox x: if (afterRestore || x.FocusState == FocusState.Unfocused) x.Text = (string)value; break;
+                }
+            }
+            RefreshShortcutOrder();
         }
-        RefreshShortcutOrder();
-        _extrasLoading = false;
+        finally { _extrasLoading = false; }
         UpdateClipStats();
     }
 

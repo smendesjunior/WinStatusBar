@@ -4761,4 +4761,37 @@ Fonte: {0} · {1:HH:mm}</value>
   <data name="S0C06339EC8B15152" xml:space="preserve">
     <value>Reiniciar WinStatusBar</value>
   </data>
+  <data name="S83ECD961AED59F9B" xml:space="preserve">
+    <value>Histórico temporariamente indisponível</value>
+  </data>
+  <data name="S48840BEAD857D3C3" xml:space="preserve">
+    <value>A barra tentará carregar o histórico novamente em instantes.</value>
+  </data>
+  <data name="SBD62293492039B4C" xml:space="preserve">
+    <value>Essa conversa foi apagada. Confira sua mensagem antes de enviar novamente.</value>
+  </data>
+  <data name="SEEC31D63AB21ACB2" xml:space="preserve">
+    <value>Não foi possível apagar. Reabra o histórico e tente novamente.</value>
+  </data>
+  <data name="SC0F71B212FF87A48" xml:space="preserve">
+    <value>Apagar todas…</value>
+  </data>
+  <data name="S94F2E228C21E0670" xml:space="preserve">
+    <value>Contando conversas…</value>
+  </data>
+  <data name="S2E8545DC7C751588" xml:space="preserve">
+    <value>Confirmar exclusão de {0} conversa(s)</value>
+  </data>
+  <data name="S1A820D6251DED7DB" xml:space="preserve">
+    <value>Nenhuma conversa para apagar</value>
+  </data>
+  <data name="S5DF11DAE4728DE3D" xml:space="preserve">
+    <value>{0} de {1} apagadas. Reabra o histórico.</value>
+  </data>
+  <data name="SA5D0FA8B993549F6" xml:space="preserve">
+    <value>{0} conversa(s) apagada(s)</value>
+  </data>
+  <data name="S5362C8D323355509" xml:space="preserve">
+    <value>Falha na limpeza. Reabra o histórico.</value>
+  </data>
 </root>

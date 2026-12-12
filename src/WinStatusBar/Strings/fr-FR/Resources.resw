@@ -4752,4 +4752,37 @@ Source : {0} · {1:HH:mm}</value>
   <data name="S0C06339EC8B15152" xml:space="preserve">
     <value>Redémarrer WinStatusBar</value>
   </data>
+  <data name="S83ECD961AED59F9B" xml:space="preserve">
+    <value>Historique temporairement indisponible</value>
+  </data>
+  <data name="S48840BEAD857D3C3" xml:space="preserve">
+    <value>La barre réessaiera de charger l’historique dans quelques instants.</value>
+  </data>
+  <data name="SBD62293492039B4C" xml:space="preserve">
+    <value>Cette conversation a été supprimée. Vérifiez votre message avant de le renvoyer.</value>
+  </data>
+  <data name="SEEC31D63AB21ACB2" xml:space="preserve">
+    <value>Échec de la suppression. Rouvrez l’historique et réessayez.</value>
+  </data>
+  <data name="SC0F71B212FF87A48" xml:space="preserve">
+    <value>Tout supprimer…</value>
+  </data>
+  <data name="S94F2E228C21E0670" xml:space="preserve">
+    <value>Comptage des conversations…</value>
+  </data>
+  <data name="S2E8545DC7C751588" xml:space="preserve">
+    <value>Confirmer la suppression de {0} conversation(s)</value>
+  </data>
+  <data name="S1A820D6251DED7DB" xml:space="preserve">
+    <value>Aucune conversation à supprimer</value>
+  </data>
+  <data name="S5DF11DAE4728DE3D" xml:space="preserve">
+    <value>{0} sur {1} supprimées. Rouvrez l’historique.</value>
+  </data>
+  <data name="SA5D0FA8B993549F6" xml:space="preserve">
+    <value>{0} conversation(s) supprimée(s)</value>
+  </data>
+  <data name="S5362C8D323355509" xml:space="preserve">
+    <value>Échec du nettoyage. Rouvrez l’historique.</value>
+  </data>
 </root>

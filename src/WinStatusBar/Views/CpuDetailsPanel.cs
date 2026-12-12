@@ -21,7 +21,6 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
     private readonly Dictionary<string, TextBlock> _fields = new();
     private readonly Grid _specs = new();
     private bool _open, _disposed;
-    private int _ticks;
     public FrameworkElement Content { get; }
 
     public CpuDetailsPanel(MonitoringHub hub, WinStatusBar.Core.Settings.SettingsService settings)
@@ -52,7 +51,7 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
     public void Start()
     {
         if (_disposed || _open) return;
-        _open = true; _ticks = 0;
+        _open = true;
         _usageState.Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush");
         _hub.CpuSampled += OnSampled;
         Render();
@@ -90,12 +89,12 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
             _fields[global::WinStatusBar.Services.Localization.T("Threads")].Text = Count(history.ThreadCount);
             _fields[global::WinStatusBar.Services.Localization.T("Identificadores")].Text = Count(history.HandleCount);
             var total = history.TotalSnapshot();
-            if (total.Length > 0)
+            if (cpu?.UsagePercent is double now)
             {
-                double now = total[^1];
                 _usageValue.Text = $"{now:0}%"; _idleValue.Text = $"{100 - now:0}%";
                 _usageState.Text = now >= 85 ? global::WinStatusBar.Services.Localization.T("Alto") : now >= 50 ? global::WinStatusBar.Services.Localization.T("Moderado") : global::WinStatusBar.Services.Localization.T("Normal");
             }
+            else _usageState.Text = _usageValue.Text = _idleValue.Text = "—";
             _chart.Update(new ChartSeries(total, 100));
         }
         catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Painel CPU: ") + ex.Message); }

@@ -4752,4 +4752,37 @@ Source: {0} · {1:HH:mm}</value>
   <data name="S0C06339EC8B15152" xml:space="preserve">
     <value>Restart WinStatusBar</value>
   </data>
+  <data name="S83ECD961AED59F9B" xml:space="preserve">
+    <value>History temporarily unavailable</value>
+  </data>
+  <data name="S48840BEAD857D3C3" xml:space="preserve">
+    <value>The bar will try loading the history again shortly.</value>
+  </data>
+  <data name="SBD62293492039B4C" xml:space="preserve">
+    <value>This conversation was deleted. Check your message before sending it again.</value>
+  </data>
+  <data name="SEEC31D63AB21ACB2" xml:space="preserve">
+    <value>Couldn’t delete. Reopen the history and try again.</value>
+  </data>
+  <data name="SC0F71B212FF87A48" xml:space="preserve">
+    <value>Delete all…</value>
+  </data>
+  <data name="S94F2E228C21E0670" xml:space="preserve">
+    <value>Counting conversations…</value>
+  </data>
+  <data name="S2E8545DC7C751588" xml:space="preserve">
+    <value>Confirm deletion of {0} conversation(s)</value>
+  </data>
+  <data name="S1A820D6251DED7DB" xml:space="preserve">
+    <value>No conversations to delete</value>
+  </data>
+  <data name="S5DF11DAE4728DE3D" xml:space="preserve">
+    <value>Deleted {0} of {1}. Reopen the history.</value>
+  </data>
+  <data name="SA5D0FA8B993549F6" xml:space="preserve">
+    <value>Deleted {0} conversation(s)</value>
+  </data>
+  <data name="S5362C8D323355509" xml:space="preserve">
+    <value>Cleanup failed. Reopen the history.</value>
+  </data>
 </root>

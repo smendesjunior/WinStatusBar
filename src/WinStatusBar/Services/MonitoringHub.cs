@@ -55,14 +55,14 @@ public sealed class MonitoringHub : IDisposable
     private int _hardwareFailures;
     private readonly Stopwatch _hardwareRetry = Stopwatch.StartNew();
     public CpuSample? LastCpu { get; private set; }
-    /// <summary>Histórico por processador lógico (painel da CPU), amostrado junto com a barra.</summary>
-    public CpuCoreHistory CoreHistory { get; } = new();
+    /// <summary>O painel usa o total da barra, sem uma segunda consulta por núcleo.</summary>
+    public CpuCoreHistory CoreHistory { get; } = new(includeCores: false);
     /// <summary>Disparado na thread de UI logo após a barra receber a nova amostra de CPU.</summary>
     public event Action? CpuSampled;
     /// <summary>Históricos de 60 amostras para os painéis de memória, rede e GPU (contínuos, já preenchidos ao abrir).</summary>
     public RingHistory RamUsedHistory { get; } = new();
-    public RingHistory NetUpHistory { get; } = new();
-    public RingHistory NetDownHistory { get; } = new();
+    public RateHistory NetUpHistory { get; } = new();
+    public RateHistory NetDownHistory { get; } = new();
     public RingHistory GpuDedicatedHistory { get; } = new();
     public RingHistory GpuSharedHistory { get; } = new();
     /// <summary>Utilização por tipo de motor (3D, Copy, VideoDecode…) do adaptador exibido na barra.</summary>
@@ -212,6 +212,8 @@ public sealed class MonitoringHub : IDisposable
         var gpuClock = Stopwatch.StartNew();
         var expireClock = Stopwatch.StartNew();
         var localClock = Stopwatch.StartNew();
+        Task localPoll = Task.CompletedTask;
+        Task<HardwareReading?>? hardwareRead = null;
         var antigravityClock = Stopwatch.StartNew();
         bool firstAntigravity = true;
         bool firstGpu = true;
@@ -229,13 +231,30 @@ public sealed class MonitoringHub : IDisposable
             try
             {
                 // Sensores de hardware: lidos antes das amostras do Windows e aplicados por cima delas, item por item.
-                HardwareReading? hw = s.HardwareSensors ? await ReadHardwareAsync(ct) : null;
+                HardwareReading? hw = null;
+                if (s.HardwareSensors)
+                {
+                    // A leitura do sensor pode esperar o serviço por segundos. Não acumule pedidos.
+                    if (hardwareRead is null)
+                    {
+                        hardwareRead = ReadHardwareAsync(ct);
+                        if (!hardwareRead.IsCompleted)
+                            await Task.WhenAny(hardwareRead, Task.Delay(75, ct));
+                    }
+                    if (hardwareRead.IsCompleted)
+                    {
+                        var completed = hardwareRead;
+                        hardwareRead = null;
+                        hw = await completed;
+                    }
+                    else hw = LastHardware;
+                    if (hw is not null && !hw.IsFresh(DateTimeOffset.UtcNow)) hw = null;
+                }
                 LastHardware = hw;
                 CpuSample cpu; RamSample ram; NetworkSample net; GpuSample? gpu = null;
                 lock (_sampleGate)
                 {
                     cpu = Cpu.Sample();
-                    CoreHistory.Sample();
                     ram = Ram.Sample();
                     net = Network.Sample();
                     bool hardwareChanged = Interlocked.Exchange(ref _hardwareChanged, 0) != 0;
@@ -248,6 +267,7 @@ public sealed class MonitoringHub : IDisposable
                     ram = HardwareSensors.Apply(ram, hw);
                     if (gpu is not null) gpu = HardwareSensors.Apply(gpu, hw);
                 }
+                CoreHistory.SampleTotal(cpu.UsagePercent, Environment.TickCount64);
                 LastCpu = cpu; LastRam = ram; LastNetwork = net; if (gpu is not null) LastGpu = gpu;
                 RecordHistories(ram, net, gpu);
                 _ui.TryEnqueue(DispatcherQueuePriority.Low, () =>
@@ -281,10 +301,21 @@ public sealed class MonitoringHub : IDisposable
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException) { App.Log("Temperaturas: " + ex.Message); }
                 }
-                if (s.LocalEnabled && localClock.ElapsedMilliseconds >= 2000)
+                if (s.LocalEnabled && localPoll.IsCompleted && localClock.ElapsedMilliseconds >= 2000)
                 {
                     localClock.Restart();
-                    try { Local.Poll(Gpu.ProcessUsage); } catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Local: ") + ex.Message); }
+                    localPoll = Task.Run(() =>
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        try
+                        {
+                            Local.Poll(pids =>
+                            {
+                                lock (_sampleGate) return ct.IsCancellationRequested ? null : Gpu.ProcessUsage(pids);
+                            });
+                        }
+                        catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Local: ") + ex.Message); }
+                    }, ct);
                 }
                 if (s.ApiActivityEnabled && !s.DisabledApiActivityProviders.Contains("antigravity")
                     && (firstAntigravity || antigravityClock.Elapsed >= TimeSpan.FromSeconds(3)))
@@ -964,8 +995,9 @@ public sealed class MonitoringHub : IDisposable
     private void RecordHistories(RamSample ram, NetworkSample net, GpuSample? gpu)
     {
         RamUsedHistory.Add(ram.TotalBytes - ram.AvailableBytes);
-        NetUpHistory.Add(net.UploadBytesPerSec ?? 0);
-        NetDownHistory.Add(net.DownloadBytesPerSec ?? 0);
+        long nowMs = Environment.TickCount64;
+        NetUpHistory.Add(net.UploadBytesPerSec ?? 0, nowMs);
+        NetDownHistory.Add(net.DownloadBytesPerSec ?? 0, nowMs);
         if (gpu?.Adapter is not { } adapter) return;
         if (adapter.Luid != _historyLuid)
         {
@@ -984,6 +1016,7 @@ public sealed class MonitoringHub : IDisposable
     {
         _briefing?.Dispose();
         _cts?.Cancel();
+        Local.Dispose();
         Pipe.Dispose();
         Codex.Dispose();
         Claude.Dispose();

@@ -1648,6 +1648,12 @@ public sealed partial class BarWindow
         if (_commandLabel is null || _running || _submitting is not null) return;
         string prompt = (overridePrompt ?? _panelInput?.Text ?? string.Empty).Trim();
         if (prompt.Length == 0) return;
+        if (_conv is { } active && ConversationStore.WasDeleted(active.Id))
+        {
+            NewConversation();
+            SetNote(L.T("Essa conversa foi apagada. Confira sua mensagem antes de enviar novamente."));
+            return;
+        }
         // A senha vale do Enter até _running ligar (ou até uma saída antecipada). O finally só devolve a própria senha:
         // a continuação automática dos conectores chama SubmitCommand de dentro deste envio e já tem a dela.
         var ticket = _submitting = new object();
@@ -2060,7 +2066,7 @@ public sealed partial class BarWindow
             var api = target == T.Api ? ApiConfig() : null;
             var options = new AgentPrompt.Options([], false, false, null, [], Ephemeral: true);
             var r = await Task.Run(() => AgentPrompt.RunAsync(target, ask, model, effort, api, options, _ => { }, token));
-            if (r.Error is not null || r.Text.Length == 0) return;
+            if (token.IsCancellationRequested || !_settings.Current.CommandSaveHistory || r.Error is not null || r.Text.Length == 0) return;
             string text = Clean(System.Text.RegularExpressions.Regex.Replace(r.Text, @"(?s)<think>.*?</think>", string.Empty)).Replace('\n', ' ').Trim();
             if (text.Length == 0) return;
             // Só vale se for mais novo que o resumo já guardado (um pedido antigo pode terminar depois de um mais novo).
@@ -2131,9 +2137,16 @@ public sealed partial class BarWindow
             text.Children.Add(PanelKit.Caption($"{DestinationName(s.Target)}{(s.ProjectName is null ? "" : " · 📁 " + s.ProjectName)}{(s.Model is null ? "" : " · " + ModelLabel(AgentPrompt.Parse(s.Target) ?? T.Claude, s.Model))} · {Math.Max(1, s.Messages.Count(m => m.Role == "user"))} " + L.T("pergunta(s)"), 11));
             var del = IconButton("", L.T("Apagar esta conversa"));
             del.VerticalAlignment = VerticalAlignment.Center; del.Opacity = 0.7;
-            del.Click += (_, _) =>
+            del.Click += async (_, _) =>
             {
-                ConversationStore.Delete(s.Id);
+                del.IsEnabled = false;
+                if (!await Task.Run(() => ConversationStore.Delete(s.Id, s.VersionOnDisk)))
+                {
+                    del.IsEnabled = true;
+                    ToolTipService.SetToolTip(del, L.T("Não foi possível apagar. Reabra o histórico e tente novamente."));
+                    return;
+                }
+                if (_summaryConv?.Id == s.Id) _summaryCts?.Cancel();
                 items.Children.Remove(card);
                 if (_conv?.Id == s.Id) NewConversation();
             };
@@ -2148,12 +2161,40 @@ public sealed partial class BarWindow
 
         if (list.Count > 0)
         {
-            var clear = new Button { Content = L.F("Apagar todas ({0})", new object?[] { list.Count }), HorizontalAlignment = HorizontalAlignment.Right };
-            bool armed = false;
-            clear.Click += (_, _) =>
+            var clear = new Button { Content = L.T("Apagar todas…"), HorizontalAlignment = HorizontalAlignment.Right };
+            ConversationStore.RemovalPlan? confirmed = null;
+            clear.Click += async (_, _) =>
             {
-                if (!armed) { armed = true; clear.Content = L.T("Clique de novo para confirmar"); return; }
-                ConversationStore.Clear(); items.Children.Clear(); NewConversation(); clear.IsEnabled = false; clear.Content = L.T("Histórico apagado");
+                clear.IsEnabled = false;
+                try
+                {
+                    if (confirmed is null)
+                    {
+                        clear.Content = L.T("Contando conversas…");
+                        confirmed = await Task.Run(ConversationStore.PrepareClear);
+                        clear.IsEnabled = confirmed.Items.Count > 0;
+                        clear.Content = clear.IsEnabled
+                            ? L.F("Confirmar exclusão de {0} conversa(s)", new object?[] { confirmed.Items.Count })
+                            : L.T("Nenhuma conversa para apagar");
+                        return;
+                    }
+                    var plan = confirmed;
+                    int removed = await Task.Run(() => ConversationStore.Clear(plan));
+                    if (_summaryConv is { } summary && ConversationStore.WasDeleted(summary.Id)) _summaryCts?.Cancel();
+                    if (_conv is { } current && ConversationStore.WasDeleted(current.Id)) NewConversation();
+                    if (removed != plan.Items.Count)
+                    {
+                        clear.Content = L.F("{0} de {1} apagadas. Reabra o histórico.", new object?[] { removed, plan.Items.Count });
+                        return;
+                    }
+                    items.Children.Clear();
+                    clear.Content = L.F("{0} conversa(s) apagada(s)", new object?[] { removed });
+                }
+                catch (Exception ex)
+                {
+                    App.Log("Histórico de conversas: não foi possível concluir a limpeza. " + ex.Message);
+                    clear.Content = L.T("Falha na limpeza. Reabra o histórico.");
+                }
             };
             body.Children.Add(clear);
         }

@@ -14,35 +14,54 @@ public sealed class CpuCoreHistory : IDisposable
     // Processos, threads e handles vêm de GetPerformanceInfo: os contadores "\System\Processes|Threads" e
     // "\Process(_Total)\Handle Count" percorrem todos os processos e threads a cada coleta (~11 ms de CPU por segundo,
     // medido em 10/11/2026 com 520 processos e 8.300 threads), só para o painel mostrar três números.
-    private readonly PdhQuery _pdh = new();
+    private readonly PdhQuery? _pdh;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Queue<double>> _history = new();
     private string[] _order = [];
-    private readonly Queue<double> _total = new(Capacity + 1);
+    private readonly RateHistory _total = new();
 
     /// <summary>Uso total da CPU nos últimos 60 s (mais antigo primeiro).</summary>
-    public double[] TotalSnapshot() { lock (_gate) return _total.ToArray(); }
+    public double[] TotalSnapshot() => _total.Snapshot();
 
     public double? ProcessCount { get; private set; }
     public double? ThreadCount { get; private set; }
     public double? HandleCount { get; private set; }
 
-    public CpuCoreHistory()
+    public CpuCoreHistory() : this(true) { }
+
+    public CpuCoreHistory(bool includeCores)
     {
+        if (!includeCores) return;
+        _pdh = new();
         _pdh.AddCounter(Cores);
         _pdh.Collect();
+    }
+
+    /// <summary>Reaproveita a medição final da barra, inclusive no modo de sensores de hardware.</summary>
+    public void SampleTotal(double? percent, long nowMs)
+    {
+        lock (_gate)
+        {
+            UpdateCounts();
+            if (percent is double value) _total.Add(Math.Clamp(value, 0, 100), nowMs);
+        }
+    }
+
+    private void UpdateCounts()
+    {
+        var info = new NativeMethods.PERFORMANCE_INFORMATION { cb = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.PERFORMANCE_INFORMATION>() };
+        if (NativeMethods.GetPerformanceInfo(ref info, info.cb))
+        {
+            ProcessCount = info.ProcessCount; ThreadCount = info.ThreadCount; HandleCount = info.HandleCount;
+        }
     }
 
     public void Sample()
     {
         lock (_gate)
         {
-            var info = new NativeMethods.PERFORMANCE_INFORMATION { cb = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.PERFORMANCE_INFORMATION>() };
-            if (NativeMethods.GetPerformanceInfo(ref info, info.cb))
-            {
-                ProcessCount = info.ProcessCount; ThreadCount = info.ThreadCount; HandleCount = info.HandleCount;
-            }
-            if (!_pdh.Collect()) return;
+            UpdateCounts();
+            if (_pdh is null || !_pdh.Collect()) return;
             var all = _pdh.GetArray(Cores);
             // Instâncias "grupo,índice"; ignora totais ("_Total" e "0,_Total").
             var cores = all.Where(x => !x.Key.Contains("_total", StringComparison.OrdinalIgnoreCase) && x.Key.Contains(','))
@@ -51,8 +70,7 @@ public sealed class CpuCoreHistory : IDisposable
             var total = all.FirstOrDefault(x => x.Key.Equals("_Total", StringComparison.OrdinalIgnoreCase));
             if (total.Key is not null)
             {
-                _total.Enqueue(Math.Clamp(total.Value, 0, 100));
-                while (_total.Count > Capacity) _total.Dequeue();
+                _total.Add(Math.Clamp(total.Value, 0, 100), Environment.TickCount64);
             }
             if (cores.Length == 0) return;
             foreach (var core in cores)
@@ -77,5 +95,5 @@ public sealed class CpuCoreHistory : IDisposable
         return index < parts.Length && int.TryParse(parts[index], out int n) ? n : int.MaxValue;
     }
 
-    public void Dispose() { lock (_gate) _pdh.Dispose(); }
+    public void Dispose() { lock (_gate) _pdh?.Dispose(); }
 }

@@ -204,6 +204,102 @@ public class SettingsRecoveryTests : IDisposable
     }
 
     [Fact]
+    public void RestartDuringWaitKeepsThePartialCloudFileAndResumesLateRestore()
+    {
+        const string partial = "{";
+        File.WriteAllText(_cloud, partial);
+        var first = new SettingsService();
+        first.Load();
+        first.Save();
+        var second = new SettingsService();
+        second.Load();
+        Assert.True(second.PendingRestore);
+        second.Save();
+        Assert.Equal(partial, File.ReadAllText(_cloud));
+        File.WriteAllText(_cloud, Json(new AppSettings { Scale = 1.4, ClipboardEnabled = false, CommandHotkey = "Ctrl+Space" }));
+        Assert.True(second.TryLateRestore());
+        Assert.False(second.Current.ClipboardEnabled);
+        Assert.Equal("Ctrl+Space", second.Current.CommandHotkey);
+        Assert.Equal(1.4, Parse(Local).Scale);
+        Assert.False(second.PendingRestore);
+        var third = new SettingsService();
+        third.Load();
+        Assert.False(third.PendingRestore);
+        Assert.False(third.RestoredFromCloud);
+    }
+
+    [Fact]
+    public void LateRestoreWithLocalWriteBlockedRetriesWithoutRewritingTheOriginalBackup()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.Save();
+        const string backup = """{"SyncSettings":true,"Scale":1.4,"NetworkInterface":"Ethernet 9","FutureOption":7}""";
+        File.WriteAllText(_cloud, backup);
+        service.ExpireRestoreWait();
+        using (var held = File.Open(Local + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => service.TryLateRestore());
+        Assert.True(service.PendingRestore);
+        Assert.False(service.RestoredFromCloud);
+        Assert.True(service.TryLateRestore());
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+        Assert.Null(Parse(Local).NetworkInterface);
+        Assert.Equal(1.4, service.Current.Scale);
+    }
+
+    [Fact]
+    public void ExpiryStillAllowsTheLastCloudReadBeforePublishingLocalValues()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.Save();
+        service.ExpireRestoreWait();
+        File.WriteAllText(_cloud, Json(new AppSettings { Scale = 1.4 }));
+        service.Save();
+        Assert.Equal(1.4, Parse(_cloud).Scale);
+        Assert.True(service.TryLateRestore());
+        Assert.Equal(1.4, service.Current.Scale);
+    }
+
+    [Fact]
+    public void TurningSyncOffDuringWaitCancelsLateRestoreAcrossRestarts()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.Save();
+        service.Current.SyncSettings = false;
+        service.Save();
+        File.WriteAllText(_cloud, Json(new AppSettings { Scale = 1.4 }));
+        Assert.False(service.TryLateRestore());
+        var restarted = new SettingsService();
+        Assert.False(restarted.Load().SyncSettings);
+        Assert.False(restarted.PendingRestore);
+        Assert.Equal(1.0, restarted.Current.Scale);
+        Assert.Equal(1.4, Parse(_cloud).Scale);
+    }
+
+    [Fact]
+    public void LateRestoreAppliesAllServicesAndReloadsTheSettingsWindow()
+    {
+        var body = ApiResumeSourceTests.Body(RepoSource.Read(["src","WinStatusBar","App.xaml.cs"]), "private void StartLateRestoreWatch()");
+        Assert.Contains("ApplySettings();", body);
+        Assert.Contains("_settingsWindow?.ReloadAfterRestore();", body);
+    }
+
+    [Fact]
+    public void RestartWithBackupAlreadyAvailableRestoresBeforeTheFirstSave()
+    {
+        var first = new SettingsService();
+        first.Load();
+        first.Save();
+        File.WriteAllText(_cloud, Json(new AppSettings { Scale = 1.4 }));
+        var restarted = new SettingsService();
+        Assert.Equal(1.4, restarted.Load().Scale);
+        Assert.True(restarted.RestoredFromCloud);
+        Assert.False(restarted.PendingRestore);
+    }
+
+    [Fact]
     public void CleanInstall_UnreadableCloudFile_IsKeptBeforeTheFirstCloudCopy()
     {
         const string partial = "{ \"Scale\": 1.4, \"Them";
@@ -220,6 +316,34 @@ public class SettingsRecoveryTests : IDisposable
         Assert.False(service.TryLateRestore());
         Assert.Equal(1.0, Parse(_cloud).Scale);
         Assert.Equal(partial, File.ReadAllText(Assert.Single(CloudCopies())));
+    }
+
+    [Fact]
+    public void FirstRestoreWithLockedTempNeverReplacesGoodCloudSettings()
+    {
+        string backup = Json(new AppSettings { Scale = 1.4, SyncSettings = true });
+        File.WriteAllText(_cloud, backup);
+        var service = new SettingsService();
+        using (File.Open(Local + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
+            service.Load();
+        service.Save();
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+        Assert.True(service.TryLateRestore());
+        Assert.Equal(1.4, service.Current.Scale);
+    }
+
+    [Fact]
+    public void FirstSaveAtDeadlineWaitsForLastCloudCheck()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.ExpireRestoreWait();
+        string backup = Json(new AppSettings { Scale = 1.35, SyncSettings = true });
+        File.WriteAllText(_cloud, backup);
+        service.Save();
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+        Assert.True(service.TryLateRestore());
+        Assert.Equal(1.35, service.Current.Scale);
     }
 
     [Fact]

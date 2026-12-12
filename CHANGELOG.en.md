@@ -7,6 +7,16 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.11] - 2026-12-12 · build BUILD
+
+### Fixed
+
+- History cleanup now counts all recognized conversations before confirmation and preserves unrelated files, sync conflicts and conversations that changed after the count.
+- OneDrive settings recovery survives a restart and applies preferences as soon as they arrive.
+- Clipboard history retries a failed load, limits pending captures and enforces the storage limit when file backups finish.
+- The network graph now covers the last minute across sampling intervals. Slow local AI and sensor queries no longer hold up the entire sampling loop. Disabled panels skip background preloading.
+- The CPU panel reuses the bar’s latest total usage reading, avoiding a separate query for every core.
+
 ## [2.3.10] - 2026-12-11 · build 20261211135308
 
 ### Fixed

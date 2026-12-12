@@ -25,7 +25,8 @@ public sealed partial class SettingsWindow : Window
     private readonly App _app;
     private bool _loading = true; // eventos ValueChanged disparam durante o InitializeComponent: ignora até carregar
 
-    private DispatcherQueueTimer? _saveTimer, _statusTimer;
+    private DispatcherQueueTimer? _saveTimer;
+    private readonly DispatcherQueueTimer _statusTimer;
     private string _visiblePage = "system";
     private readonly ObservableCollection<ModuleOption> _modules = new();
     private IReadOnlyList<GpuAdapterInfo> _listedGpus = [];

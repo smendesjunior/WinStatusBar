@@ -162,14 +162,14 @@ public class AutoDestinationRouterTests
     }
 
     [Fact]
-    public void CopilotWithoutRunnerReportsUnavailableInsteadOfAutomatingTheApp()
+    public async Task CopilotWithoutRunnerReportsUnavailableInsteadOfAutomatingTheApp()
     {
         var previous = CopilotAppBridge.Runner;
         CopilotAppBridge.Runner = null;
         try
         {
             Assert.NotNull(CopilotAppBridge.Catalog().Error);
-            var result = CopilotAppBridge.RunAsync("oi", AgentPrompt.Options.None, _ => { }, CancellationToken.None).Result;
+            var result = await CopilotAppBridge.RunAsync("oi", AgentPrompt.Options.None, _ => { }, CancellationToken.None);
             Assert.NotNull(result.Error);
         }
         finally { CopilotAppBridge.Runner = previous; }

@@ -353,23 +353,28 @@ public partial class App : Application
         Log("Instalação limpa: aguardando o backup do OneDrive (até 30 min); nada é gravado no OneDrive até lá.");
         _ = Task.Run(async () =>
         {
-            while (!_exiting && Settings.PendingRestore)
+            while (!_exiting)
             {
                 await Task.Delay(TimeSpan.FromSeconds(30));
+                if (_exiting) return;
                 bool restored = false;
                 try { restored = Settings.TryLateRestore(); } catch (Exception ex) { Log("Restauração do OneDrive: " + ex.Message); }
-                if (!restored) continue;
+                if (!restored)
+                {
+                    if (!Settings.PendingRestore) return;
+                    continue;
+                }
                 _dispatcher?.TryEnqueue(() =>
                 {
+                    if (_exiting) return;
                     Log("Preferências restauradas do OneDrive (backup encontrado depois da abertura).");
                     Localization.Initialize(Settings.Current.Language);
-                    UpdateTheme();
-                    RebuildBars();
+                    ApplySettings();
+                    _settingsWindow?.ReloadAfterRestore();
                     if (Settings.Current.Notifications) _tray?.ShowBalloon("WinStatusBar", global::WinStatusBar.Services.Localization.T("Suas preferências foram restauradas do OneDrive."));
                 });
                 return;
             }
-            try { Settings.TryLateRestore(); } catch { } // fim da espera: grava a primeira cópia
         });
     }
 

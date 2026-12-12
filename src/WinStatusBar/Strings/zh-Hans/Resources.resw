@@ -4752,4 +4752,37 @@ Claude 5h {4} · 7d {5}</value>
   <data name="S0C06339EC8B15152" xml:space="preserve">
     <value>重新启动 WinStatusBar</value>
   </data>
+  <data name="S83ECD961AED59F9B" xml:space="preserve">
+    <value>历史记录暂时不可用</value>
+  </data>
+  <data name="S48840BEAD857D3C3" xml:space="preserve">
+    <value>状态栏稍后将尝试重新加载历史记录。</value>
+  </data>
+  <data name="SBD62293492039B4C" xml:space="preserve">
+    <value>此对话已删除。请在重新发送前检查消息。</value>
+  </data>
+  <data name="SEEC31D63AB21ACB2" xml:space="preserve">
+    <value>无法删除。请重新打开历史记录并重试。</value>
+  </data>
+  <data name="SC0F71B212FF87A48" xml:space="preserve">
+    <value>全部删除…</value>
+  </data>
+  <data name="S94F2E228C21E0670" xml:space="preserve">
+    <value>正在统计对话…</value>
+  </data>
+  <data name="S2E8545DC7C751588" xml:space="preserve">
+    <value>确认删除 {0} 个对话</value>
+  </data>
+  <data name="S1A820D6251DED7DB" xml:space="preserve">
+    <value>没有可删除的对话</value>
+  </data>
+  <data name="S5DF11DAE4728DE3D" xml:space="preserve">
+    <value>已删除 {0} 个，共 {1} 个。请重新打开历史记录。</value>
+  </data>
+  <data name="SA5D0FA8B993549F6" xml:space="preserve">
+    <value>已删除 {0} 个对话</value>
+  </data>
+  <data name="S5362C8D323355509" xml:space="preserve">
+    <value>清理失败。请重新打开历史记录。</value>
+  </data>
 </root>

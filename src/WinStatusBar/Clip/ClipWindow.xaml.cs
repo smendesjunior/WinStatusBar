@@ -411,6 +411,12 @@ public sealed partial class ClipWindow : Window, IClipActions
         ClipList.ItemsSource = list;
         bool empty = items.Count == 0;
         ClipEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (!store.Loaded && ClipHost.RetryingHistory)
+        {
+            ClipEmptyTitle.Text = global::WinStatusBar.Services.Localization.T("Histórico temporariamente indisponível");
+            ClipEmptyText.Text = global::WinStatusBar.Services.Localization.T("A barra tentará carregar o histórico novamente em instantes.");
+            return;
+        }
         ClipEmptyTitle.Text = !store.Loaded ? global::WinStatusBar.Services.Localization.T("Carregando histórico…") : store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Seu histórico está vazio") : global::WinStatusBar.Services.Localization.T("Nenhum resultado");
         ClipEmptyText.Text = !store.Loaded ? global::WinStatusBar.Services.Localization.T("Os itens aparecem aqui em instantes.") : store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Copie algo e ele aparecerá aqui — salvo para sempre.") : global::WinStatusBar.Services.Localization.T("Tente outra pesquisa ou categoria.");
     }

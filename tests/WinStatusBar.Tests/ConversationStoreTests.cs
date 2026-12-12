@@ -6,6 +6,124 @@ namespace WinStatusBar.Tests;
 public class ConversationStoreTests
 {
     [Fact]
+    public void HistoryOperationsLeaveOtherJsonAndConflictsUntouched()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            string In(string name) => Path.Combine(dir, name);
+            Directory.CreateDirectory(In("Codex"));
+            Directory.CreateDirectory(In("Outra pasta"));
+            string Chat(string id) => System.Text.Json.JsonSerializer.Serialize(new SavedConversation { Id = id, Target = "codex", Title = "chat" });
+            var unrelated = new Dictionary<string, string>
+            {
+                ["settings.json"] = """{"Theme":"Light"}""",
+                ["other.json"] = Chat("different"),
+                ["Codex/foreign.json"] = """{"Id":"foreign","Title":"Other","Target":"codex","Messages":[]}""",
+                ["Codex/broken.json"] = "{",
+                ["Outra pasta/valid.json"] = Chat("valid"),
+                ["conflict.json"] = Chat("conflict"),
+                ["Codex/conflict.json"] = Chat("conflict").Replace("chat", "old"),
+                ["Codex/good.json.tmp"] = "foreign temporary file",
+            };
+            foreach (var (name, json) in unrelated) File.WriteAllText(In(name), json);
+            File.WriteAllText(In("good.json"), Chat("good"));
+            Assert.Equal(1, ConversationStore.Categorize());
+            Assert.Equal("good", Assert.Single(ConversationStore.List()).Id);
+            foreach (var id in new[] { "foreign", "settings", "broken", "conflict", "valid" })
+                ConversationStore.Delete(id);
+            foreach (var id in new[] { "foreign", "broken", "conflict", "good" })
+                ConversationStore.Save(new() { Id = id, Title = "new", Target = "codex" });
+            ConversationStore.Clear();
+            Assert.False(File.Exists(In("Codex/good.json")));
+            foreach (var (name, json) in unrelated) Assert.Equal(json, File.ReadAllText(In(name)));
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ConfirmationIsBoundToTheExactFileEvenIfTheSizeAndDateAreUnchanged()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            ConversationStore.Save(new() { Id = "c1", Title = "first", Target = "local" });
+            var shown = Assert.Single(ConversationStore.List());
+            var plan = ConversationStore.PrepareClear();
+            string file = Assert.Single(plan.Items).Path;
+            var stamp = File.GetLastWriteTimeUtc(file);
+            using (var held = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+                Assert.False(ConversationStore.Delete(shown.Id, shown.VersionOnDisk));
+            File.WriteAllText(file, File.ReadAllText(file).Replace("first", "later"));
+            File.SetLastWriteTimeUtc(file, stamp);
+            Assert.False(ConversationStore.Delete(shown.Id, shown.VersionOnDisk));
+            Assert.Equal(0, ConversationStore.Clear(plan));
+            Assert.Equal("later", Assert.Single(ConversationStore.List()).Title);
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void ClearUsesTheConfirmedTotalAndPreservesNewAndChangedChats()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            for (int n = 0; n < 81; n++)
+                ConversationStore.Save(new() { Id = $"c{n}", Title = "chat", Target = "local" });
+            Assert.Equal(80, ConversationStore.List(80).Count);
+            var plan = ConversationStore.PrepareClear();
+            Assert.Equal(81, plan.Items.Count);
+            ConversationStore.Save(new() { Id = "c25", Title = "changed since confirmation", Target = "local" });
+            ConversationStore.Save(new() { Id = "new", Title = "new", Target = "local" });
+            Assert.Equal(80, ConversationStore.Clear(plan));
+            Assert.True(ConversationStore.WasDeleted("c1"));
+            Assert.False(ConversationStore.WasDeleted("c25"));
+            Assert.False(ConversationStore.WasDeleted("new"));
+            ConversationStore.Save(new() { Id = "c1", Title = "late summary", Target = "local" });
+            Assert.Equal(new[] { "c25", "new" }, ConversationStore.List().Select(c => c.Id).Order().ToArray());
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void QueuedSummaryCannotRecreateDeletedChat()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            var conversation = new SavedConversation { Id = "late", Title = "original", Target = "local" };
+            ConversationStore.Save(conversation);
+            ConversationStore.Delete(conversation.Id);
+            conversation.AiSummary = "late summary";
+            conversation.Updated = DateTimeOffset.Now;
+            ConversationStore.Save(conversation);
+            Assert.Empty(ConversationStore.List());
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void OlderQueuedSaveCannotOverwriteNewerConversation()
     {
         string dir = Path.Combine(Path.GetTempPath(), "WinStatusBar.Tests", Guid.NewGuid().ToString());

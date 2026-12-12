@@ -1,17 +1,19 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Security.Cryptography;
 
 namespace WinStatusBar.Services;
 
 /// <summary>Uma conversa da barra de comando, de qualquer IA (Claude Code, Codex, IA local ou API).</summary>
 internal sealed class SavedConversation
 {
-    public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Title { get; set; } = string.Empty;
+    [JsonRequired] public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    [JsonRequired] public string Title { get; set; } = string.Empty;
     /// <summary>Contexto resumido para o histórico (assuntos perguntados e o começo da última resposta).</summary>
     public string Summary { get; set; } = string.Empty;
     /// <summary>Resumo escrito pela IA local, quando houve (senão null).</summary>
     public string? AiSummary { get; set; }
-    public string Target { get; set; } = string.Empty;   // "claude", "codex", "local", "api"
+    [JsonRequired] public string Target { get; set; } = string.Empty;   // "claude", "codex", "local", "api"
     public string? ApiEndpoint { get; set; }
     public string? Model { get; set; }
     public string? Effort { get; set; }
@@ -22,15 +24,16 @@ internal sealed class SavedConversation
     public List<string> ProjectPaths { get; set; } = new();
     /// <summary>Pasta de trabalho da conversa (o Claude só retoma a sessão na mesma pasta).</summary>
     public string? WorkDir { get; set; }
-    public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
-    public DateTimeOffset Updated { get; set; } = DateTimeOffset.Now;
-    public List<SavedMessage> Messages { get; set; } = new();
+    [JsonRequired] public DateTimeOffset Created { get; set; } = DateTimeOffset.Now;
+    [JsonRequired] public DateTimeOffset Updated { get; set; } = DateTimeOffset.Now;
+    [JsonRequired] public List<SavedMessage> Messages { get; set; } = new();
+    internal ConversationStore.Removal? VersionOnDisk { get; set; }
 }
 
 internal sealed class SavedMessage
 {
-    public string Role { get; set; } = "user";
-    public string Content { get; set; } = string.Empty;
+    [JsonRequired] public string Role { get; set; } = "user";
+    [JsonRequired] public string Content { get; set; } = string.Empty;
     /// <summary>
     /// Só nas perguntas: IA, modelo e nível usados nesse envio (a conversa pode trocar de IA no meio, como no Codex).
     /// Conversas antigas não têm; valem os dados da conversa.
@@ -72,67 +75,116 @@ internal static class ConversationStore
 
     public static string Folder => string.IsNullOrWhiteSpace(CustomFolder) ? DefaultFolder : CustomFolder!;
 
-    /// <summary>Subpasta de cada serviço no histórico (pedido de 07/11/2026): uma pasta por IA.</summary>
-    public static string ServiceFolder(string target) => (target ?? "").ToLowerInvariant() switch
+    // A pasta personalizada pode conter outros documentos. O índice e as operações de escrita
+    // só conhecem a raiz legada e as subpastas de serviços usadas pela própria barra.
+    private static readonly Dictionary<string, string> Services = new(StringComparer.OrdinalIgnoreCase)
     {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "gemini" => "Gemini",
-        "copilot" => "Microsoft Copilot",
-        "local" => "IA local",
-        "api" => "API",
-        "claude-chat" or "claudechat" => "Claude",
-        "chatgpt" or "chatgpt-work" => "ChatGPT",
-        "" => "Outros",
-        var other => string.Concat(other.Split(Path.GetInvalidFileNameChars())),
+        ["claude"] = "Claude Code", ["codex"] = "Codex", ["gemini"] = "Gemini",
+        ["copilot"] = "Microsoft Copilot", ["local"] = "IA local", ["api"] = "API",
+        ["claude-chat"] = "Claude", ["claudechat"] = "Claude", ["chatgpt"] = "ChatGPT",
+        ["chatgpt-work"] = "ChatGPT", ["qira"] = "qira", ["antigravity"] = "antigravity", [""] = "Outros"
     };
+    private static readonly string[] Subfolders = Services.Values.Distinct().ToArray();
+    public static string ServiceFolder(string target) => Services.GetValueOrDefault(target ?? "", "Outros");
+
+    private static bool ValidId(string id) => !string.IsNullOrWhiteSpace(id)
+        && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    private static IEnumerable<string> Locations(string root)
+    {
+        if (!Directory.Exists(root) || new DirectoryInfo(root).LinkTarget is not null) yield break;
+        yield return root;
+        foreach (string service in Subfolders)
+        {
+            string dir = Path.Combine(root, service);
+            if (Directory.Exists(dir) && new DirectoryInfo(dir).LinkTarget is null) yield return dir;
+        }
+    }
+
+    private static IEnumerable<FileInfo> Candidates(string root) => Locations(root)
+        .SelectMany(dir => new DirectoryInfo(dir).EnumerateFiles("*.json", SearchOption.TopDirectoryOnly))
+        .Where(file => ValidId(Path.GetFileNameWithoutExtension(file.Name)))
+        .GroupBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
+        .Where(group => group.Count() == 1).Select(group => group.First());
+
+    // Campos obrigatórios impedem que os valores padrão transformem um JSON alheio em conversa.
+    private static SavedConversation? Read(string root, string path, bool rememberVersion = false)
+    {
+        if (new FileInfo(path).LinkTarget is not null) return null;
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var hash = rememberVersion ? SHA256.Create() : null;
+        using var hashed = hash is null ? null : new CryptoStream(input, hash, CryptoStreamMode.Read);
+        var c = JsonSerializer.Deserialize<SavedConversation>((Stream?)hashed ?? input, Json);
+        if (c is null || !ValidId(c.Id) || c.Title is null || c.Target is null || !Services.ContainsKey(c.Target)
+            || c.Messages is null || c.Messages.Any(m => m is null || m.Role is not ("user" or "assistant") || m.Content is null)
+            || !string.Equals(Path.GetFileName(path), c.Id + ".json", StringComparison.OrdinalIgnoreCase)) return null;
+        string full = Path.GetFullPath(path);
+        if (!string.Equals(full, Path.GetFullPath(Path.Combine(root, c.Id + ".json")), StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(full, Path.GetFullPath(PathFor(root, c)), StringComparison.OrdinalIgnoreCase)) return null;
+        if (hash is not null)
+            c.VersionOnDisk = new(c.Id, full, Convert.ToHexString(hash.Hash!));
+        return c;
+    }
 
     private static string PathFor(string root, SavedConversation c) => Path.Combine(root, ServiceFolder(c.Target), c.Id + ".json");
 
-    /// <summary>
-    /// Arquivo existente da conversa (na pasta do serviço ou, se antigo, na raiz).
-    /// <paramref name="expected"/> é onde a conversa deve estar: conferido antes da busca em todas as pastas, que
-    /// percorria o histórico inteiro (no OneDrive) a cada salvamento. A busca continua valendo quando o arquivo não
-    /// está lá (primeiro salvamento, ou conversa que trocou de IA e precisa ser movida).
-    /// </summary>
-    private static string? Find(string root, string id, string? expected = null)
+    private static string? FindUnique(string root, string id)
+    {
+        if (!ValidId(id)) throw new InvalidDataException("Identificador inválido.");
+        string? found = null;
+        foreach (string dir in Locations(root))
+        {
+            string path = Path.Combine(dir, id + ".json");
+            if (!File.Exists(path)) continue;
+            if (found is not null) throw new InvalidDataException("A conversa tem cópias conflitantes.");
+            found = path;
+        }
+        return found;
+    }
+
+    // O resumo e a gravação de uma resposta podem terminar depois da exclusão, inclusive em outro monitor.
+    private static readonly HashSet<string> Deleted = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool WasDeleted(string id)
     {
         try
         {
-            string legacy = Path.Combine(root, id + ".json");
-            if (File.Exists(legacy)) return legacy;
-            if (expected is not null && File.Exists(expected)) return expected;
-            return Directory.Exists(root) ? Directory.EnumerateFiles(root, id + ".json", SearchOption.AllDirectories).FirstOrDefault() : null;
+            lock (WriteGate) return Deleted.Contains(Path.Combine(Path.GetFullPath(Folder), id));
         }
-        catch { return null; }
+        catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException) { return false; }
     }
 
     public static void Save(SavedConversation c)
     {
         lock (WriteGate)
         {
-        try
-        {
-            string root = Folder;
-            string path = PathFor(root, c);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            // Background saves can arrive out of order (reply completion and summary).
-            string? current = Find(root, c.Id, path);
-            if (current is not null)
+            try
             {
+                string root = Path.GetFullPath(Folder);
+                string? current = FindUnique(root, c.Id);
+                if (Deleted.Contains(Path.Combine(root, c.Id))) return;
+                if (!Services.ContainsKey(c.Target) || new DirectoryInfo(root).LinkTarget is not null) return;
+                string path = PathFor(root, c);
+                string dir = Path.GetDirectoryName(path)!;
+                if (new DirectoryInfo(dir).LinkTarget is not null) return;
+                if (current is not null)
+                {
+                    var existing = Read(root, current) ?? throw new InvalidDataException("O arquivo não pertence ao histórico.");
+                    if (existing.Updated > c.Updated) return;
+                }
+                Directory.CreateDirectory(dir);
+                bool replace = string.Equals(current, path, StringComparison.OrdinalIgnoreCase);
+                string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
-                    var existing = JsonSerializer.Deserialize<SavedConversation>(File.ReadAllText(current), Json);
-                    if (existing is not null && existing.Updated > c.Updated) return;
+                    using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+                        JsonSerializer.Serialize(file, c, Json);
+                    File.Move(tmp, path, overwrite: replace);
                 }
-                catch (JsonException) { } // a valid save repairs a damaged JSON file
+                finally { if (File.Exists(tmp)) File.Delete(tmp); }
+                if (current is not null && !replace) File.Delete(current);
             }
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(c, Json));
-            File.Move(tmp, path, overwrite: true);
-            if (current is not null && !string.Equals(current, path, StringComparison.OrdinalIgnoreCase)) File.Delete(current);
-        }
-        catch (Exception ex) { App.Log("Histórico de conversas: não foi possível salvar: " + ex.Message); }
+            catch (Exception ex) { App.Log("Histórico de conversas: não foi possível salvar: " + ex.Message); return; }
         }
         if (c.Target == "codex" && c.Session is { Length: > 0 } session && c.Title.Length > 0) CodexThreadName(session, c.Title);
     }
@@ -164,50 +216,86 @@ internal static class ConversationStore
         int moved = 0;
         lock (WriteGate)
         {
-            if (!Directory.Exists(root)) return 0;
-            foreach (string file in Directory.EnumerateFiles(root, "*.json", SearchOption.TopDirectoryOnly).ToList())
+            try
             {
-                try
+                if (!Directory.Exists(root) || new DirectoryInfo(root).LinkTarget is not null) return 0;
+                foreach (var file in Directory.EnumerateFiles(root, "*.json", SearchOption.TopDirectoryOnly).ToList())
                 {
-                    var c = JsonSerializer.Deserialize<SavedConversation>(File.ReadAllText(file), Json);
-                    if (c is null) continue;
-                    string target = Path.Combine(root, ServiceFolder(c.Target), Path.GetFileName(file));
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    if (File.Exists(target)) { File.Delete(file); } else File.Move(file, target);
-                    moved++;
+                    try
+                    {
+                        var c = Read(root, file);
+                        if (c is null || FindUnique(root, c.Id) is null) continue;
+                        string target = PathFor(root, c);
+                        string dir = Path.GetDirectoryName(target)!;
+                        if (new DirectoryInfo(dir).LinkTarget is not null) continue;
+                        Directory.CreateDirectory(dir);
+                        File.Move(file, target); // nunca substitui uma cópia já existente
+                        moved++;
+                    }
+                    catch (JsonException) { }
+                    catch (Exception ex) { App.Log("Histórico de conversas: arquivo mantido na origem. " + ex.Message); }
                 }
-                catch { }
             }
+            catch (Exception ex) { App.Log("Histórico de conversas: pasta indisponível. " + ex.Message); }
         }
         return moved;
     }
 
-    /// <summary>Conversas mais recentes primeiro (todas as pastas de serviço e as antigas da raiz).</summary>
     public static List<SavedConversation> List(int max = 200)
     {
         var list = new List<SavedConversation>();
-        try
+        string root = Folder;
+        foreach (var file in Candidates(root).OrderByDescending(f => f.LastWriteTimeUtc))
         {
-            if (!Directory.Exists(Folder)) return list;
-            foreach (var f in Directory.EnumerateFiles(Folder, "*.json", SearchOption.AllDirectories).OrderByDescending(File.GetLastWriteTimeUtc).Take(max))
-            {
-                try { if (JsonSerializer.Deserialize<SavedConversation>(File.ReadAllText(f), Json) is { } c) list.Add(c); }
-                catch { }
-            }
+            if (list.Count >= max) break;
+            try { if (Read(root, file.FullName, rememberVersion: true) is { } c) list.Add(c); }
+            catch (JsonException) { }
+            catch (Exception ex) { App.Log("Histórico de conversas: leitura indisponível. " + ex.Message); }
         }
-        catch { }
         return list.OrderByDescending(c => c.Updated).ToList();
     }
 
-    public static void Delete(string id)
+    internal sealed record Removal(string Id, string Path, string Digest);
+    internal sealed record RemovalPlan(string Root, List<Removal> Items);
+
+    // Só ao pedir a limpeza completa: o menu continua lendo no máximo 80 conversas.
+    public static RemovalPlan PrepareClear()
     {
-        lock (WriteGate)
-        try { if (Find(Folder, id) is { } file) File.Delete(file); } catch { }
+        string root = Path.GetFullPath(Folder);
+        var items = new List<Removal>();
+        foreach (var file in Candidates(root))
+        {
+            try
+            {
+                if (Read(root, file.FullName, rememberVersion: true)?.VersionOnDisk is { } version)
+                    items.Add(version);
+            }
+            catch (JsonException) { }
+        }
+        return new(root, items);
     }
 
-    public static void Clear()
+    public static bool Delete(string id, Removal? expected = null)
     {
         lock (WriteGate)
-        try { if (Directory.Exists(Folder)) foreach (var f in Directory.EnumerateFiles(Folder, "*.json", SearchOption.AllDirectories)) File.Delete(f); } catch { }
+        {
+            try
+            {
+                string root = Path.GetFullPath(Folder);
+                if (FindUnique(root, id) is not { } path || Read(root, path, rememberVersion: true) is not { } current) return false;
+                if (expected is not null && expected != current.VersionOnDisk) return false;
+                File.Delete(path);
+                Deleted.Add(Path.Combine(root, id));
+                return true;
+            }
+            catch (Exception ex) { App.Log("Histórico de conversas: não foi possível apagar. " + ex.Message); return false; }
+        }
+    }
+
+    public static int Clear(RemovalPlan? confirmed = null)
+    {
+        var plan = confirmed ?? PrepareClear();
+        if (!string.Equals(Path.GetFullPath(Folder), plan.Root, StringComparison.OrdinalIgnoreCase)) return 0;
+        return plan.Items.Count(item => Delete(item.Id, item));
     }
 }

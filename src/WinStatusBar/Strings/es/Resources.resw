@@ -4752,4 +4752,37 @@ Fuente: {0} · {1:HH:mm}</value>
   <data name="S0C06339EC8B15152" xml:space="preserve">
     <value>Reiniciar WinStatusBar</value>
   </data>
+  <data name="S83ECD961AED59F9B" xml:space="preserve">
+    <value>Historial temporalmente no disponible</value>
+  </data>
+  <data name="S48840BEAD857D3C3" xml:space="preserve">
+    <value>La barra volverá a intentar cargar el historial en unos instantes.</value>
+  </data>
+  <data name="SBD62293492039B4C" xml:space="preserve">
+    <value>Esta conversación se eliminó. Revisa el mensaje antes de volver a enviarlo.</value>
+  </data>
+  <data name="SEEC31D63AB21ACB2" xml:space="preserve">
+    <value>No se pudo eliminar. Vuelve a abrir el historial e inténtalo de nuevo.</value>
+  </data>
+  <data name="SC0F71B212FF87A48" xml:space="preserve">
+    <value>Eliminar todas…</value>
+  </data>
+  <data name="S94F2E228C21E0670" xml:space="preserve">
+    <value>Contando conversaciones…</value>
+  </data>
+  <data name="S2E8545DC7C751588" xml:space="preserve">
+    <value>Confirmar la eliminación de {0} conversación(es)</value>
+  </data>
+  <data name="S1A820D6251DED7DB" xml:space="preserve">
+    <value>No hay conversaciones para eliminar</value>
+  </data>
+  <data name="S5DF11DAE4728DE3D" xml:space="preserve">
+    <value>Se eliminaron {0} de {1}. Vuelve a abrir el historial.</value>
+  </data>
+  <data name="SA5D0FA8B993549F6" xml:space="preserve">
+    <value>Se eliminaron {0} conversaciones</value>
+  </data>
+  <data name="S5362C8D323355509" xml:space="preserve">
+    <value>Error al limpiar. Vuelve a abrir el historial.</value>
+  </data>
 </root>

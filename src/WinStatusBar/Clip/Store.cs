@@ -125,7 +125,14 @@ public class Store
         {
             string id = Path.GetFileNameWithoutExtension(fi.Name);
             if (cached != null && cached.TryGetValue(id, out var hit) && fi.LastWriteTimeUtc < snapshot) { into.Add(hit); continue; }
-            try { using var fs = fi.OpenRead(); into.Add((ClipItem)ser.ReadObject(fs)); reread++; }
+            try
+            {
+                using var fs = fi.OpenRead();
+                if (ser.ReadObject(fs) is not ClipItem it || !string.Equals(it.Id, id, StringComparison.OrdinalIgnoreCase))
+                    throw new SerializationException("Identificador de item inválido.");
+                into.Add(it);
+                reread++;
+            }
             catch (Exception ex) { Log.Write("Falha ao ler " + fi.FullName + ": " + ex.Message); }
         }
         LoadReport = $"{into.Count} itens em {clock.ElapsedMilliseconds} ms ({(cached == null ? "sem índice" : "índice")}, {reread} lidos do disco)";

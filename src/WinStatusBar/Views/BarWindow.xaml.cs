@@ -656,7 +656,7 @@ public sealed partial class BarWindow : Window
             _prewarmTimer.Tick += (timer, _) =>
             {
                 timer.Interval = TimeSpan.FromMinutes(10);
-                if (WinStatusBar.Core.Presence.Away) return;
+                if (WinStatusBar.Core.Presence.Away || !_settings.Current.DetailPanels) return;
                 foreach (var p in _detailPanels)
                     try { p.Prewarm(); } catch (Exception ex) { App.Log("Pré-carga do painel: " + ex.Message); }
             };

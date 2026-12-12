@@ -26,7 +26,8 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     private readonly Dictionary<string, TextBlock> _fields = new();
     private readonly Grid _specs = new();
     private string? _alias;
-    private int _ticks, _topTicks;
+    private int _topTicks;
+    private long _nextDetailsMs;
     private readonly NetworkTopApps _top = new();
     private bool _open, _disposed;
     public FrameworkElement Content { get; }
@@ -154,7 +155,7 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     public void Start()
     {
         if (_disposed || _open) return;
-        _open = true; _ticks = 0; // mantém o adaptador e os detalhes já lidos: aparecem na hora e se atualizam em seguida
+        _open = true;
         _ = RefreshWifiButtonAsync();
         _ = RefreshHotspotButtonAsync();
         StartBluetoothWatcher();
@@ -189,7 +190,7 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     public void Prewarm()
     {
         if (_open || _disposed) return;
-        _warming = true; _ticks = 4; // o Render do aquecimento sempre relê os detalhes do adaptador
+        _warming = true; _nextDetailsMs = 0;
         try { Render(); } finally { _warming = false; }
         _ = _top.RefreshAsync();
     }
@@ -217,7 +218,14 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
             }
             _ethernetButton.Content = cabled ? ethernet!.Alias + " · conectada" : "Ethernet · desconectada";
             string? alias = active?.Alias;
-            if (alias != _alias || ++_ticks % 5 == 0) { _alias = alias; _ = LoadDetailsAsync(alias); _ = RefreshWifiButtonAsync(); _ = RefreshHotspotButtonAsync(); }
+            if (alias != _alias || Environment.TickCount64 >= _nextDetailsMs)
+            {
+                _alias = alias;
+                _nextDetailsMs = Environment.TickCount64 + 5000;
+                _ = LoadDetailsAsync(alias);
+                _ = RefreshWifiButtonAsync();
+                _ = RefreshHotspotButtonAsync();
+            }
         }
         catch (Exception ex) { App.Log("Painel rede: " + ex.Message); }
     }

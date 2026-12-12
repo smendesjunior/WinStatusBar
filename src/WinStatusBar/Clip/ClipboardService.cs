@@ -77,13 +77,12 @@ public class ClipboardService
         });
     }
 
-    readonly List<(ClipItem Item, byte[] Png)> pending = new();
+    readonly PendingCaptures<(ClipItem Item, byte[] Png)> pending = new(100, 64L * 1024 * 1024);
 
     /// <summary>Grava as cópias feitas enquanto o histórico carregava (thread da interface, depois de <see cref="Store.Adopt"/>).</summary>
     public async void FlushPending()
     {
-        var list = pending.ToList(); pending.Clear();
-        foreach (var (it, png) in list)
+        foreach (var (it, png) in pending.Drain())
             try { await ApplyAsync(it, png); } catch (Exception ex) { Log.Write("Captura (gravação): " + ex); }
     }
 
@@ -177,21 +176,43 @@ public class ClipboardService
     async Task ApplyAsync(ClipItem it, byte[] png)
     {
         // Histórico ainda carregando: guarda e grava depois (sem isso, a comparação de duplicados veria a lista vazia).
-        if (!store.Loaded) { pending.Add((it, png)); return; }
-        if (png != null)
+        if (Paused || !ClipHost.Options.ClipboardEnabled) return;
+        if (!store.Loaded)
         {
-            var dupI = store.FindHash(it.Hash);
-            if (dupI != null) { Bump(dupI); return; }
-            it.Id = NewId();
-            it.ImageFile = it.Id + ".png";
-            await File.WriteAllBytesAsync(Path.Combine(store.ImagesDir, it.ImageFile), png);
+            long size = (png?.LongLength ?? 0) + 2L * ((long)(it.Text?.Length ?? 0) +
+                (it.Html?.Length ?? 0) + (it.Rtf?.Length ?? 0) + (it.Files?.Sum(f => (long)(f?.Length ?? 0)) ?? 0));
+            if (pending.Add((it, png), size) > 0) Log.Write("Limite de cópias pendentes atingido durante a leitura do histórico.");
+            return;
         }
-
         var dup = store.FindHash(it.Hash);
         if (dup != null) { if (it.Source != null) dup.Source = it.Source; Bump(dup); return; }
         it.Id ??= NewId();
+        string created = null;
+        try
+        {
+            if (png != null)
+            {
+                it.ImageFile = it.Id + ".png";
+                string path = Path.Combine(store.ImagesDir, it.ImageFile);
+                using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 8192, true))
+                {
+                    created = path;
+                    await output.WriteAsync(png);
+                }
+                // Outra captura pode ter concluído enquanto a imagem era gravada.
+                if (Paused || !ClipHost.Options.ClipboardEnabled) return;
+                dup = store.FindHash(it.Hash);
+                if (dup != null) { Bump(dup); return; }
+            }
+            store.Save(it);
+            created = null;
+        }
+        finally
+        {
+            if (created != null)
+                try { File.Delete(created); } catch (IOException ex) { Log.Write("Limpeza da imagem: " + ex.Message); }
+        }
         store.Items.Add(it);
-        store.Save(it);
         store.Sort();
         if (it.Kind == "files") BackupFiles(it);
         ClipHost.Prune(); // aplica os limites (quantidade, idade, espaço) a cada novo item
@@ -279,8 +300,13 @@ public class ClipboardService
                 ClipHost.UI.TryEnqueue(() =>
                 {
                     if (!store.Items.Contains(it)) { try { Directory.Delete(dir, true); } catch { } return; }
-                    it.Backups = backups;
-                    store.Save(it);
+                    try
+                    {
+                        it.Backups = backups;
+                        store.Save(it);
+                        ClipHost.Prune();
+                    }
+                    catch (Exception ex) { Log.Write("Registro de backup: " + ex.Message); }
                 });
             }
             catch (Exception ex) { Log.Write("Backup: " + ex.Message); }

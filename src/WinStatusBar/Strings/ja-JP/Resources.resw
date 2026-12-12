@@ -4752,4 +4752,37 @@ Claude 5h {4} · 7d {5}</value>
   <data name="S0C06339EC8B15152" xml:space="preserve">
     <value>WinStatusBar を再起動</value>
   </data>
+  <data name="S83ECD961AED59F9B" xml:space="preserve">
+    <value>履歴を一時的に利用できません</value>
+  </data>
+  <data name="S48840BEAD857D3C3" xml:space="preserve">
+    <value>まもなく履歴の読み込みを再試行します。</value>
+  </data>
+  <data name="SBD62293492039B4C" xml:space="preserve">
+    <value>この会話は削除されました。再送信する前にメッセージを確認してください。</value>
+  </data>
+  <data name="SEEC31D63AB21ACB2" xml:space="preserve">
+    <value>削除できませんでした。履歴を開き直して再試行してください。</value>
+  </data>
+  <data name="SC0F71B212FF87A48" xml:space="preserve">
+    <value>すべて削除…</value>
+  </data>
+  <data name="S94F2E228C21E0670" xml:space="preserve">
+    <value>会話を集計中…</value>
+  </data>
+  <data name="S2E8545DC7C751588" xml:space="preserve">
+    <value>会話 {0} 件の削除を確定</value>
+  </data>
+  <data name="S1A820D6251DED7DB" xml:space="preserve">
+    <value>削除できる会話はありません</value>
+  </data>
+  <data name="S5DF11DAE4728DE3D" xml:space="preserve">
+    <value>{1} 件中 {0} 件を削除しました。履歴を開き直してください。</value>
+  </data>
+  <data name="SA5D0FA8B993549F6" xml:space="preserve">
+    <value>会話を {0} 件削除しました</value>
+  </data>
+  <data name="S5362C8D323355509" xml:space="preserve">
+    <value>削除に失敗しました。履歴を開き直してください。</value>
+  </data>
 </root>

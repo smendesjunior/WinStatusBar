@@ -1,5 +1,34 @@
 namespace WinStatusBar.Clip;
 
+/// <summary>Fila temporária durante a leitura do histórico. Mantém os itens mais recentes que cabem.</summary>
+internal sealed class PendingCaptures<T>(int maxCount, long maxBytes)
+{
+    private readonly Queue<(T Item, long Bytes)> _queue = new();
+    private long _bytes;
+
+    public int Add(T item, long bytes)
+    {
+        if (bytes < 0 || bytes > maxBytes || maxCount < 1) return 1;
+        int removed = 0;
+        while (_queue.Count >= maxCount || _bytes > maxBytes - bytes)
+        {
+            _bytes -= _queue.Dequeue().Bytes;
+            removed++;
+        }
+        _queue.Enqueue((item, bytes));
+        _bytes += bytes;
+        return removed;
+    }
+
+    public T[] Drain()
+    {
+        var items = _queue.Select(x => x.Item).ToArray();
+        _queue.Clear();
+        _bytes = 0;
+        return items;
+    }
+}
+
 /// <summary>
 /// Limite de "espaço em disco" do histórico da área de transferência. Como diz a tela de configurações, o limite é
 /// das imagens e das cópias de arquivos: o texto dos itens e os itens fixados não entram na conta. Antes, o total

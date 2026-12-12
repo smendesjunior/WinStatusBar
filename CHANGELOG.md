@@ -7,6 +7,16 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.11] - 2026-12-12 · compilação BUILD
+
+### Correções
+
+- O histórico reconhece apenas arquivos de conversa válidos. A confirmação mostra o total real e preserva conversas alteradas depois da contagem, conflitos de sincronização e arquivos de outros aplicativos.
+- A restauração do OneDrive continua após reiniciar a barra e reaplica as preferências assim que elas chegam.
+- A área de transferência tenta carregar o histórico de novo se a pasta estiver indisponível. A fila de espera tem limites de memória e quantidade, e o limite de disco passa a valer assim que uma cópia termina.
+- O gráfico de rede mostra o último minuto mesmo com intervalos de coleta diferentes. Consultas lentas à IA local e aos sensores deixam de bloquear um ciclo inteiro. Painéis desativados deixam de fazer leituras antecipadas.
+- O painel de CPU reutiliza a leitura total da barra e evita uma consulta adicional por núcleo.
+
 ## [2.3.10] - 2026-12-11 · compilação 20261211135308
 
 ### Correções

@@ -149,7 +149,7 @@ public class ApiResumeSourceTests
     {
         string exit = Body(App(), "public void ExitApp()");
         int first = exit.IndexOf("ExitStep(", StringComparison.Ordinal);
-        Assert.True(exit[first..].StartsWith("ExitStep(\"timers\"", StringComparison.Ordinal));
+        Assert.StartsWith("ExitStep(\"timers\"", exit[first..], StringComparison.Ordinal);
         int next = exit.IndexOf("ExitStep(", first + 1, StringComparison.Ordinal);
         Assert.Contains("ApiResume?.Shutdown();", exit[first..(next < 0 ? exit.Length : next)]);
     }

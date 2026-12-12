@@ -66,25 +66,40 @@ public static class ClipHost
                 StartFailed = false;
                 long ready = clock.ElapsedMilliseconds;
                 Log.Write($"Painel pronto em {ready} ms (interface {ready - ui0} ms); histórico carregando em segundo plano.");
-                var loading = t.Result;
-                Task.Run(() => loading.ReadItems()).ContinueWith(r => UI.TryEnqueue(() =>
-                {
-                    if (r.Exception is { } rex) { Log.Write("Histórico não carregado: " + rex.GetBaseException()); return; }
-                    if (!ReferenceEquals(store, loading)) return;
-                    long a0 = clock.ElapsedMilliseconds;
-                    store.Adopt(r.Result);
-                    int pruned = Prune();
-                    clip.FlushPending();
-                    window.Invalidate();
-                    store.WriteIndexIfStale();
-                    Log.Write($"Histórico carregado: {store.LoadReport}; {pruned} removidos pelos limites; interface {clock.ElapsedMilliseconds - a0} ms.");
-                }), TaskScheduler.Default);
+                ReadHistory(t.Result);
             }
             catch (Exception ex) { StartFailed = true; onFail(ex); }
         }), TaskScheduler.Default);
     }
 
     static bool _loading;
+    internal static bool RetryingHistory { get; private set; }
+
+    static void ReadHistory(Store loading)
+    {
+        RetryingHistory = false;
+        Task.Run(loading.ReadItems).ContinueWith(r => UI.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(store, loading)) return;
+            try
+            {
+                var items = r.GetAwaiter().GetResult();
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                store.Adopt(items);
+                int pruned = Prune();
+                clip.FlushPending();
+                window.Invalidate();
+                store.WriteIndexIfStale();
+                Log.Write($"Histórico carregado: {store.LoadReport}; {pruned} removidos pelos limites; interface {clock.ElapsedMilliseconds} ms.");
+            }
+            catch (Exception ex)
+            {
+                RetryingHistory = !store.Loaded;
+                Log.Write("Histórico: " + ex.Message);
+                if (RetryingHistory) window.Invalidate();
+            }
+        }), TaskScheduler.Default);
+    }
 
     static void StartCore(Store preloaded = null)
     {
@@ -109,13 +124,17 @@ public static class ClipHost
         };
         hook.Start();
         Started = true;
-        clip.Paused = Options.ClipboardPaused;
+        clip.Paused = Options.ClipboardPaused || !Options.ClipboardEnabled;
         Prune();
         // Índice do histórico: grava agora (se a abertura precisou ler arquivos) e confere a cada 15 s se algo mudou.
         store.WriteIndexIfStale();
         indexTimer = UI.CreateTimer();
         indexTimer.Interval = TimeSpan.FromSeconds(15);
-        indexTimer.Tick += (_, _) => store?.WriteIndexIfStale();
+        indexTimer.Tick += (_, _) =>
+        {
+            if (RetryingHistory && Options.ClipboardEnabled) ReadHistory(store);
+            else store?.WriteIndexIfStale();
+        };
         indexTimer.Start();
         Log.Write($"Iniciado dentro do WinStatusBar. {(store.Loaded ? store.Items.Count + " itens" : "histórico carregando")}.");
         // Botão clicado enquanto o histórico ainda carregava: abre agora, em vez de ignorar o clique.
