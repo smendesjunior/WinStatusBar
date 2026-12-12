@@ -7,7 +7,7 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
-## [2.3.11] - 2026-12-12 · compilação BUILD
+## [2.3.11] - 2026-12-12 · compilação 20261212040509
 
 ### Correções
 
