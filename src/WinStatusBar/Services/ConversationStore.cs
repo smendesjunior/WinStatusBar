@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Security.Cryptography;
@@ -143,50 +144,81 @@ internal static class ConversationStore
     }
 
     // O resumo e a gravação de uma resposta podem terminar depois da exclusão, inclusive em outro monitor.
-    private static readonly HashSet<string> Deleted = new(StringComparer.OrdinalIgnoreCase);
+    // Consultado na interface ao enviar. Não esperar a trava que lê os arquivos do OneDrive.
+    private static readonly ConcurrentDictionary<string, byte> Deleted = new(StringComparer.OrdinalIgnoreCase);
 
     public static bool WasDeleted(string id)
     {
         try
         {
-            lock (WriteGate) return Deleted.Contains(Path.Combine(Path.GetFullPath(Folder), id));
+            return !Deleted.IsEmpty && Deleted.ContainsKey(Path.Combine(Path.GetFullPath(Folder), id));
         }
         catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException) { return false; }
     }
 
-    public static void Save(SavedConversation c)
+    private static void WriteFile(string path, SavedConversation c, bool replace)
+    {
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+                JsonSerializer.Serialize(file, c, Json);
+            File.Move(tmp, path, overwrite: replace);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    /// <summary>Retorna a pasta em que a conversa foi salva, ou null se a gravação não ocorreu.</summary>
+    public static string? Save(SavedConversation c)
+    {
+        string root;
+        lock (WriteGate)
+        {
+            try
+            {
+                root = Path.GetFullPath(Folder);
+                if (Deleted.ContainsKey(Path.Combine(root, c.Id))) return null;
+                string? current = FindUnique(root, c.Id);
+                if (!Services.ContainsKey(c.Target) || new DirectoryInfo(root).LinkTarget is not null) return null;
+                string path = PathFor(root, c);
+                string dir = Path.GetDirectoryName(path)!;
+                if (new DirectoryInfo(dir).LinkTarget is not null) return null;
+                if (current is not null)
+                {
+                    var existing = Read(root, current) ?? throw new InvalidDataException("O arquivo não pertence ao histórico.");
+                    if (existing.Updated > c.Updated || existing.Messages.Count > c.Messages.Count) return null;
+                }
+                Directory.CreateDirectory(dir);
+                bool replace = string.Equals(current, path, StringComparison.OrdinalIgnoreCase);
+                WriteFile(path, c, replace);
+                if (current is not null && !replace) File.Delete(current);
+            }
+            catch (Exception ex) { App.Log("Histórico de conversas: não foi possível salvar: " + ex.Message); return null; }
+        }
+        if (c.Target == "codex" && c.Session is { Length: > 0 } session && c.Title.Length > 0) CodexThreadName(session, c.Title);
+        return root;
+    }
+
+    // A conversa pode ter sido reaberta em outra janela enquanto a IA gerava o resumo.
+    // Atualiza apenas o resumo da mesma transcrição, sem trocar a sessão nem a data da última mensagem.
+    public static bool SaveSummary(string root, string id, DateTimeOffset created,
+        IReadOnlyList<(string Role, string Content)> messages, string summary)
     {
         lock (WriteGate)
         {
             try
             {
-                string root = Path.GetFullPath(Folder);
-                string? current = FindUnique(root, c.Id);
-                if (Deleted.Contains(Path.Combine(root, c.Id))) return;
-                if (!Services.ContainsKey(c.Target) || new DirectoryInfo(root).LinkTarget is not null) return;
-                string path = PathFor(root, c);
-                string dir = Path.GetDirectoryName(path)!;
-                if (new DirectoryInfo(dir).LinkTarget is not null) return;
-                if (current is not null)
-                {
-                    var existing = Read(root, current) ?? throw new InvalidDataException("O arquivo não pertence ao histórico.");
-                    if (existing.Updated > c.Updated) return;
-                }
-                Directory.CreateDirectory(dir);
-                bool replace = string.Equals(current, path, StringComparison.OrdinalIgnoreCase);
-                string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                try
-                {
-                    using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
-                        JsonSerializer.Serialize(file, c, Json);
-                    File.Move(tmp, path, overwrite: replace);
-                }
-                finally { if (File.Exists(tmp)) File.Delete(tmp); }
-                if (current is not null && !replace) File.Delete(current);
+                if (!string.Equals(root, Path.GetFullPath(Folder), StringComparison.OrdinalIgnoreCase)
+                    || Deleted.ContainsKey(Path.Combine(root, id))
+                    || FindUnique(root, id) is not { } path || Read(root, path) is not { } current
+                    || current.Created != created || current.Messages.Count != messages.Count
+                    || !current.Messages.Select(m => (m.Role, m.Content)).SequenceEqual(messages)) return false;
+                current.Summary = current.AiSummary = summary;
+                WriteFile(path, current, replace: true);
+                return true;
             }
-            catch (Exception ex) { App.Log("Histórico de conversas: não foi possível salvar: " + ex.Message); return; }
+            catch (Exception ex) { App.Log("Histórico de conversas: não foi possível salvar o resumo: " + ex.Message); return false; }
         }
-        if (c.Target == "codex" && c.Session is { Length: > 0 } session && c.Title.Length > 0) CodexThreadName(session, c.Title);
     }
 
     private static readonly HashSet<string> NamedThreads = new();
@@ -285,7 +317,7 @@ internal static class ConversationStore
                 if (FindUnique(root, id) is not { } path || Read(root, path, rememberVersion: true) is not { } current) return false;
                 if (expected is not null && expected != current.VersionOnDisk) return false;
                 File.Delete(path);
-                Deleted.Add(Path.Combine(root, id));
+                Deleted.TryAdd(Path.Combine(root, id), 0);
                 return true;
             }
             catch (Exception ex) { App.Log("Histórico de conversas: não foi possível apagar. " + ex.Message); return false; }

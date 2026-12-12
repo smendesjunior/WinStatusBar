@@ -12,6 +12,7 @@ The build number (UTC date and time) is what the updater compares; the version i
 ### Fixed
 
 - History cleanup now counts all recognized conversations before confirmation and preserves unrelated files, sync conflicts and conversations that changed after the count.
+- A delayed AI summary can no longer replace newer messages. Clearing clipboard history also keeps items copied or pinned while the confirmation dialog was open.
 - OneDrive settings recovery survives a restart and applies preferences as soon as they arrive.
 - Clipboard history retries a failed load, limits pending captures and enforces the storage limit when file backups finish.
 - The network graph now covers the last minute across sampling intervals. Slow local AI and sensor queries no longer hold up the entire sampling loop. Disabled panels skip background preloading.

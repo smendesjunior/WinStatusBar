@@ -300,9 +300,9 @@ public sealed partial class SettingsWindow
                 Content = $"Remover \"{(string.IsNullOrWhiteSpace(api.Name) ? "API sem nome" : api.Name)}\" e apagar a chave dela do Cofre do Windows?",
                 PrimaryButtonText = "Remover", CloseButtonText = "Cancelar", DefaultButton = ContentDialogButton.Close };
             if (await confirm.ShowAsync() != ContentDialogResult.Primary || revision != profileRevision) return;
-            try { WinStatusBar.Services.ApiKeyStore.Set(null, api.Resource); } catch (Exception ex) { App.Log("API própria: " + ex.Message); }
             Commit(s =>
             {
+                try { WinStatusBar.Services.ApiKeyStore.Set(null, api.Resource); } catch (Exception ex) { App.Log("API própria: " + ex.Message); }
                 s.CustomApis.RemoveAll(a => a.Resource == api.Resource);
                 if (s.CustomApis.FirstOrDefault() is { } next) WinStatusBar.Services.AdditionalAiAccounts.ActivateCustom(s, next);
                 else { s.ApiName = s.ApiBaseUrl = s.ApiDefaultModel = string.Empty; s.ApiKind = "openai"; s.ApiCredentialResource = "WinStatusBar.CommandApi"; s.ApiCredentialEndpoint = string.Empty; }
@@ -321,13 +321,19 @@ public sealed partial class SettingsWindow
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(key.Password)) return;
-            try { WinStatusBar.Services.ApiKeyStore.Set(key.Password, S.ApiCredentialResource); S.ApiCredentialEndpoint = S.ApiBaseUrl; key.Password = string.Empty; Commit(s => WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s)); RefreshKeyPlaceholder(); RefreshApiState(); }
-            catch (Exception ex) { keyStatus.Text = global::WinStatusBar.Services.Localization.T("Não foi possível salvar a chave."); App.Log("API própria: " + ex.Message); }
+            Commit(s =>
+            {
+                WinStatusBar.Services.ApiKeyStore.Set(key.Password, s.ApiCredentialResource);
+                s.ApiCredentialEndpoint = s.ApiBaseUrl;
+                key.Password = string.Empty;
+                WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s);
+            });
+            RefreshKeyPlaceholder(); RefreshApiState();
         };
         remove.Click += (_, _) =>
         {
-            try { WinStatusBar.Services.ApiKeyStore.Set(null, S.ApiCredentialResource); Commit(_ => { }); RefreshKeyPlaceholder(); RefreshApiState(); }
-            catch (Exception ex) { App.Log("API própria: " + ex.Message); }
+            Commit(s => WinStatusBar.Services.ApiKeyStore.Set(null, s.ApiCredentialResource));
+            RefreshKeyPlaceholder(); RefreshApiState();
         };
         verify.Click += async (_, _) =>
         {
@@ -479,6 +485,7 @@ public sealed partial class SettingsWindow
         _saveTimer?.Stop(); // um salvamento pendente da tela anterior não pode desfazer a restauração
         LoadValues();
         LoadExtraValues(afterRestore: true);
+        _displayedRevision = _app.Settings.RestoreRevision;
         Root.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
         UpdateCaptionTheme();
     }
@@ -493,6 +500,7 @@ public sealed partial class SettingsWindow
             {
                 _reloadCommandHotkey?.Invoke();
                 _reloadApiProfiles?.Invoke();
+                foreach (var refresh in _restoreControls) refresh();
             }
             if (_historyFolderPath is not null) _historyFolderPath.Text = WinStatusBar.Services.ConversationStore.Folder;
             foreach (var (control, read) in _extras)
@@ -515,10 +523,9 @@ public sealed partial class SettingsWindow
     private void Commit(Action<AppSettings> change)
     {
         if (_extrasLoading || _loading) return;
-        change(S);
         try
         {
-            _app.Settings.Save();
+            if (!_app.Settings.TryChangeWindow(_displayedRevision, change)) return;
             _app.ApplySettings();
             SaveStatusIcon.Glyph = "";
             SaveStatusText.Text = global::WinStatusBar.Services.Localization.F("Alterações salvas · {0:HH:mm}", new object?[] {DateTime.Now});

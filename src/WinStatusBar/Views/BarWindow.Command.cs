@@ -100,6 +100,7 @@ public sealed partial class BarWindow
         /// <summary>Resumo escrito pela IA local (Ollama), quando disponível.</summary>
         public string? AiSummary;
         public int AiSummaryFor;
+        public Task<string?>? HistoryWrite;
         public readonly List<(string Role, string Content)> Messages = new();
         /// <summary>IA, modelo e nível de cada envio, pelo índice da pergunta em <see cref="Messages"/> (a conversa pode trocar de IA).</summary>
         public readonly Dictionary<int, TurnAgent> Turns = new();
@@ -120,8 +121,8 @@ public sealed partial class BarWindow
             Messages = Messages.Select((m, i) => Turns.TryGetValue(i, out var turn)
                 ? new SavedMessage { Role = m.Role, Content = m.Content, Agent = AgentPrompt.Key(turn.Target), Model = turn.Model, Effort = turn.Effort }
                 : new SavedMessage { Role = m.Role, Content = m.Content }).ToList(),
-            Summary = AiSummary ?? BuildSummary(),
-            AiSummary = AiSummary, AutoReason = AutoReason,
+            Summary = AiSummaryFor == Messages.Count && AiSummary is not null ? AiSummary : BuildSummary(),
+            AiSummary = AiSummaryFor == Messages.Count ? AiSummary : null, AutoReason = AutoReason,
         };
 
         /// <summary>
@@ -2026,7 +2027,7 @@ public sealed partial class BarWindow
     {
         if (!_settings.Current.CommandSaveHistory || conv.Messages.Count == 0) return;
         var saved = conv.ToSaved();
-        _ = Task.Run(() => ConversationStore.Save(saved));
+        conv.HistoryWrite = Task.Run(() => ConversationStore.Save(saved));
         SummarizeConversation(conv);
     }
 
@@ -2050,13 +2051,14 @@ public sealed partial class BarWindow
             string? model = target switch { T.Claude => "claude-haiku-5-5", _ => conv.Model };
             string? effort = target switch { T.Claude or T.Codex => "low", _ => null };
             if (model is null && target is T.Local or T.Api) return;
+            var messages = conv.Messages.ToArray();
             var sb = new System.Text.StringBuilder();
-            foreach (var (role, content) in conv.Messages)
+            foreach (var (role, content) in messages)
                 sb.Append(role == "user" ? "Usuário: " : "Assistente: ").Append(content.Length > 700 ? content[..700] + "…" : content).Append("\n\n");
             string transcript = sb.Length > 5000 ? sb.ToString()[^5000..] : sb.ToString();
             string ask = "Resuma a conversa abaixo em português do Brasil, em até 2 frases curtas (no máximo 40 palavras): o assunto e a conclusão. " +
                          "Responda somente com o resumo, sem título, sem markdown.\n\n" + transcript;
-            int count = conv.Messages.Count;
+            int count = messages.Length;
             // Um resumo mais antigo desta mesma conversa ainda a caminho não serve mais: para a chamada dele.
             // O de outra conversa segue até o fim (ela não será salva de novo para pedir outro).
             if (_summaryConv == conv) _summaryCts?.Cancel();
@@ -2071,10 +2073,14 @@ public sealed partial class BarWindow
             if (text.Length == 0) return;
             // Só vale se for mais novo que o resumo já guardado (um pedido antigo pode terminar depois de um mais novo).
             if (count <= conv.AiSummaryFor) return;
-            conv.AiSummary = text.Length > 300 ? text[..300].TrimEnd() + "…" : text;
+            // Aguarda a gravação do turno (incluindo a importação pelo Claude). O resumo nunca cria uma conversa.
+            if (count != conv.Messages.Count || conv.HistoryWrite is not { } write || await write is not { } root) return;
+            if (token.IsCancellationRequested || !_settings.Current.CommandSaveHistory || count != conv.Messages.Count) return;
+            string summary = text.Length > 300 ? text[..300].TrimEnd() + "…" : text;
+            if (!await Task.Run(() => ConversationStore.SaveSummary(root, conv.Id, conv.Created, messages, summary))) return;
+            if (token.IsCancellationRequested || count != conv.Messages.Count) return;
+            conv.AiSummary = summary;
             conv.AiSummaryFor = count;
-            var saved = conv.ToSaved();
-            _ = Task.Run(() => ConversationStore.Save(saved));
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { App.Log("Resumo do histórico: " + ex.Message); }

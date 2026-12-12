@@ -299,7 +299,20 @@ public class ClipboardService
                 }
                 ClipHost.UI.TryEnqueue(() =>
                 {
-                    if (!store.Items.Contains(it)) { try { Directory.Delete(dir, true); } catch { } return; }
+                    if (!store.Items.Contains(it))
+                    {
+                        // O registro bloqueado continua válido no disco, mesmo após sair do painel.
+                        _ = Task.Run(() =>
+                        {
+                            try
+                            {
+                                if (!File.Exists(Path.Combine(store.ItemsDir, it.Id + ".json")) &&
+                                    new DirectoryInfo(dir) is { Exists: true, LinkTarget: null } folder) folder.Delete(true);
+                            }
+                            catch (Exception ex) { Log.Write("Limpeza da cópia: " + ex.Message); }
+                        });
+                        return;
+                    }
                     try
                     {
                         it.Backups = backups;

@@ -508,7 +508,8 @@ public sealed partial class ClipWindow : Window, IClipActions
 
     async void ClearAll_Click(object sender, RoutedEventArgs e)
     {
-        int n = store.Items.Count(i => !i.Pinned);
+        var pending = store.Items.Where(i => !i.Pinned).Select(i => (Item: i, i.LastUsed)).ToArray();
+        int n = pending.Length;
         if (n == 0) return;
         var dlg = new ContentDialog
         {
@@ -523,7 +524,8 @@ public sealed partial class ClipWindow : Window, IClipActions
         try
         {
             if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-            foreach (var it in store.Items.Where(i => !i.Pinned).ToList()) store.Delete(it);
+            foreach (var (item, lastUsed) in pending)
+                if (!item.Pinned && item.LastUsed == lastUsed) store.Delete(item);
             vms.Clear();
             RefreshClip(true);
         }

@@ -113,7 +113,8 @@ public class Store
                 using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
                 var idx = (IndexFile)indexSer.ReadObject(fs);
                 cached = new(StringComparer.OrdinalIgnoreCase);
-                foreach (var it in idx.Items ?? []) if (it?.Id != null) cached[it.Id] = it;
+                foreach (var it in idx.Items ?? [])
+                    if (it != null && ClipItemFiles.Valid(it.Id, it.ImageFile)) cached[it.Id] = it;
                 // Margem para relógios e gravações no mesmo instante: na dúvida, relê o arquivo.
                 snapshot = idx.SnapshotUtc.AddSeconds(-2);
             }
@@ -123,12 +124,14 @@ public class Store
         int reread = 0;
         foreach (var fi in new DirectoryInfo(ItemsDir).EnumerateFiles("*.json"))
         {
+            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
             string id = Path.GetFileNameWithoutExtension(fi.Name);
             if (cached != null && cached.TryGetValue(id, out var hit) && fi.LastWriteTimeUtc < snapshot) { into.Add(hit); continue; }
             try
             {
                 using var fs = fi.OpenRead();
-                if (ser.ReadObject(fs) is not ClipItem it || !string.Equals(it.Id, id, StringComparison.OrdinalIgnoreCase))
+                if (ser.ReadObject(fs) is not ClipItem it || !ClipItemFiles.Valid(it.Id, it.ImageFile)
+                    || !string.Equals(it.Id, id, StringComparison.OrdinalIgnoreCase))
                     throw new SerializationException("Identificador de item inválido.");
                 into.Add(it);
                 reread++;
@@ -166,6 +169,7 @@ public class Store
 
     public void Save(ClipItem it)
     {
+        if (!ClipItemFiles.Valid(it.Id, it.ImageFile)) throw new InvalidDataException("Item inválido.");
         string path = Path.Combine(ItemsDir, it.Id + ".json");
         string tmp = path + ".tmp";
         using (var fs = File.Create(tmp)) ser.WriteObject(fs, it);
@@ -201,26 +205,24 @@ public class Store
 
     public void Delete(ClipItem it)
     {
+        if (!ClipItemFiles.Valid(it.Id, it.ImageFile)) return;
         ForgetMedia(it);
-        Items.Remove(it);
+        if (!Items.Remove(it)) return;
         Interlocked.Exchange(ref indexStale, 1);
         // Arquivos apagados em segundo plano: aplicar um limite pode apagar milhares de itens de uma vez, e isso
         // na thread da interface travava o painel.
-        string json = Path.Combine(ItemsDir, it.Id + ".json"), img = it.ImageFile != null ? Path.Combine(ImagesDir, it.ImageFile) : null;
-        string bdir = Path.Combine(FilesDir, it.Id);
+        string id = it.Id, img = it.ImageFile;
         Task.Run(() =>
         {
-            TryDel(json);
-            if (img != null) TryDel(img);
-            try { if (Directory.Exists(bdir)) Directory.Delete(bdir, true); } catch { }
+            try { ClipItemFiles.Remove(ItemsDir, ImagesDir, FilesDir, id, img); }
+            catch (Exception ex) { Log.Write("Falha ao excluir item do histórico: " + ex.Message); }
         });
     }
 
-    static void TryDel(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
-
     public ClipItem FindHash(string h) => Items.FirstOrDefault(i => i.Hash == h);
 
-    public string ImagePath(ClipItem it) => it.ImageFile == null ? null : Path.Combine(ImagesDir, it.ImageFile);
+    public string ImagePath(ClipItem it) => it.ImageFile != null && ClipItemFiles.Valid(it.Id, it.ImageFile)
+        ? Path.Combine(ImagesDir, it.ImageFile) : null;
 
     /// <summary>Caminho utilizavel do arquivo i: o original ou, se ele sumiu, a copia de seguranca.</summary>
     public static string ResolveFile(ClipItem it, int i)

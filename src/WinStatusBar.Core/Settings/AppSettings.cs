@@ -318,16 +318,18 @@ public sealed class SettingsService
     /// Enquanto durar a espera, nada é gravado no OneDrive — antes, os padrões eram gravados por cima do backup.
     /// </summary>
     // Mesmo após o prazo, mantém o observador até terminar a leitura e a gravação local.
-    public bool PendingRestore => _pendingUntil is not null;
+    public bool PendingRestore { get { lock (SaveGate) return _pendingUntil is not null; } }
+    private int _restoreRevision;
+    public int RestoreRevision => Volatile.Read(ref _restoreRevision);
     private DateTime? _pendingUntil;
     public static readonly TimeSpan RestoreWait = TimeSpan.FromMinutes(30);
     private static string RestoreMarker => SettingsPath + ".restore-pending";
 
     // Uma alteração local durante a sincronização cria settings.json. Sem este marcador,
     // após reiniciar ele pareceria definitivo e poderia sobrescrever o backup ainda baixando.
-    private void ResumeRestoreWait()
+    private void ReadRestoreMarker()
     {
-        if (!Current.SyncSettings || !File.Exists(RestoreMarker)) return;
+        if (!File.Exists(RestoreMarker)) return;
         _recoveredWithDefaults = true;
         _pendingUntil = DateTime.UtcNow + RestoreWait;
         try
@@ -337,8 +339,6 @@ public sealed class SettingsService
                 _pendingUntil = new DateTime(ticks, DateTimeKind.Utc);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        try { TryLateRestore(); }
-        catch (Exception ex) { LoadNote = "Restauração pendente. " + ex.Message; }
     }
 
     /// <summary>
@@ -353,16 +353,16 @@ public sealed class SettingsService
     private bool _diskGood;
     /// <summary>O arquivo estava ilegível e não havia cópia: os padrões em uso não podem apagar a cópia do OneDrive sem guardá-la.</summary>
     private bool _recoveredWithDefaults;
-    /// <summary>A cópia do OneDrive existe mas não pôde ser lida (baixando, incompleta ou danificada).</summary>
-    private bool _cloudUnreadable;
 
     public AppSettings Load()
     {
         LoadNote = null;
         string path = SettingsPath;
+        // Mesmo o reparo do JSON e a volta ao .bak devem respeitar a espera da sessão anterior.
+        ReadRestoreMarker();
         if (!File.Exists(path))
         {
-            _pendingUntil = DateTime.UtcNow + RestoreWait;
+            _pendingUntil ??= DateTime.UtcNow + RestoreWait;
             try
             {
                 if (TryRestoreFromCloud()) return Current;
@@ -381,11 +381,19 @@ public sealed class SettingsService
             loaded = JsonSerializer.Deserialize(text, AppSettingsContext.Default.AppSettings);
         }
         catch (Exception ex) { reason = ex.GetType().Name; }
-        if (loaded is null) return Recover(path, text, reason);
-        Current = loaded;
-        _diskGood = true;
-        Current.Normalize();
-        ResumeRestoreWait();
+        bool resuming = PendingRestore;
+        if (loaded is null) Recover(path, text, reason);
+        else
+        {
+            Current = loaded;
+            _diskGood = true;
+            Current.Normalize();
+        }
+        if (resuming && PendingRestore)
+        {
+            try { TryLateRestore(); }
+            catch (Exception ex) { LoadNote = "Restauração pendente. " + ex.Message; }
+        }
         return Current;
     }
 
@@ -446,7 +454,7 @@ public sealed class SettingsService
         Current = new AppSettings();
         Current.Normalize();
         _recoveredWithDefaults = true;
-        _pendingUntil = DateTime.UtcNow + RestoreWait; // a cópia do OneDrive pode estar baixando: TryLateRestore
+        _pendingUntil ??= DateTime.UtcNow + RestoreWait; // a cópia do OneDrive pode estar baixando: TryLateRestore
         LoadNote = note + "; sem cópia utilizável: padrões aplicados, aguardando a cópia do OneDrive (nada é gravado nela até lá)";
         return Current;
     }
@@ -510,51 +518,65 @@ public sealed class SettingsService
     /// </summary>
     public bool TryLateRestore()
     {
-        if (_pendingUntil is null) return false;
-        if (!Current.SyncSettings) { _pendingUntil = null; return false; }
-        if (TryRestoreFromCloud()) { _pendingUntil = null; return true; }
-        if (_pendingUntil is { } until && DateTime.UtcNow >= until)
+        lock (SaveGate)
         {
-            _pendingUntil = null;
-            // Primeira cópia no OneDrive. Se lá existe um arquivo que não pôde ser lido, ou se os padrões em uso vieram
-            // de um settings.json ilegível, SaveCloudCopy guarda antes uma cópia com data do que está lá.
-            try { Save(); } catch { }
+            if (_pendingUntil is null) return false;
+            if (!Current.SyncSettings) { _pendingUntil = null; return false; }
         }
-        return false;
+        // O OneDrive pode demorar. O usuário pode desligar a sincronização durante a leitura.
+        return TryRestoreFromCloud(late: true);
     }
 
     /// <summary>Só para testes: encerra a espera de restauração como se o prazo tivesse passado.</summary>
     internal void ExpireRestoreWait() { if (_pendingUntil is not null) _pendingUntil = DateTime.UtcNow.AddSeconds(-1); }
 
-    private bool TryRestoreFromCloud()
+    private bool TryRestoreFromCloud(bool late = false)
     {
-        // Instalação limpa na mesma conta: volta com as preferências guardadas no OneDrive.
-        // Em outro PC/conta, o OneDrive é o da pessoa: sem cópia, começa com os padrões.
-        if (CloudSettingsPath is not { } cloud || !File.Exists(cloud)) return false;
-        AppSettings? restored;
-        try
+        string? original = null;
+        if (CloudSettingsPath is { } cloud && File.Exists(cloud))
         {
-            restored = JsonSerializer.Deserialize(File.ReadAllText(cloud), AppSettingsContext.Default.AppSettings);
-            _cloudUnreadable = restored is null;
+            AppSettings? restored;
+            try
+            {
+                original = File.ReadAllText(cloud);
+                restored = JsonSerializer.Deserialize(original, AppSettingsContext.Default.AppSettings);
+            }
+            catch (JsonException) { restored = null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            if (restored is { SyncSettings: true })
+            {
+                restored.NetworkInterface = null;
+                restored.GpuAdapter = null;
+                return SaveCore(restored, late ? WriteMode.LateRestore : WriteMode.Restore);
+            }
         }
-        catch { _cloudUnreadable = true; return false; } // arquivo ainda baixando/incompleto: tenta de novo depois
-        if (restored is not { SyncSettings: true }) return false;
-        restored.NetworkInterface = null; // placa de rede e GPU são deste hardware: voltam ao automático
-        restored.GpuAdapter = null;
-        // Só encerra a espera quando a gravação local terminar. Não devolve à nuvem
-        // o JSON normalizado para este PC, que pode desconhecer opções de outra versão.
-        SaveCore(restored, fromCloud: true);
-        return true;
+        if (late) SaveCore(null, WriteMode.FinishWait, original: original);
+        return false;
     }
 
-    public void Save() => Save(Current);
+    private enum WriteMode { Normal, Restore, LateRestore, FinishWait }
 
-    public void Save(AppSettings settings) => SaveCore(settings, fromCloud: false);
+    public void Save() => SaveCore(null, WriteMode.Normal);
+    public void Save(AppSettings settings) => SaveCore(settings, WriteMode.Normal);
 
-    private void SaveCore(AppSettings settings, bool fromCloud)
+    // Não grava uma tela antiga no intervalo entre a restauração em segundo plano e a
+    // recarga dos controles pelo DispatcherQueue. A verificação e a edição usam a mesma trava.
+    public bool TrySaveWindow(int revision, AppSettings settings) =>
+        SaveCore(settings, WriteMode.Normal, revision: revision);
+    public bool TryChangeWindow(int revision, Action<AppSettings> change) =>
+        SaveCore(null, WriteMode.Normal, revision: revision, change: change);
+
+    private bool SaveCore(AppSettings? settings, WriteMode mode, string? original = null,
+        int? revision = null, Action<AppSettings>? change = null)
     {
         lock (SaveGate)
         {
+            if (revision is not null && revision != _restoreRevision) return false;
+            if ((mode is WriteMode.LateRestore or WriteMode.FinishWait) && (_pendingUntil is null || !Current.SyncSettings)) return false;
+            if (mode == WriteMode.FinishWait && DateTime.UtcNow < _pendingUntil) return false;
+            bool fromCloud = mode is WriteMode.Restore or WriteMode.LateRestore;
+            settings ??= Current;
+            change?.Invoke(settings);
             settings.Normalize();
             Directory.CreateDirectory(DataDir);
             if (!settings.SyncSettings) _pendingUntil = null;
@@ -585,18 +607,17 @@ public sealed class SettingsService
             if (fromCloud)
             {
                 RestoredFromCloud = true;
+                Interlocked.Increment(ref _restoreRevision);
                 _pendingUntil = null;
                 _recoveredWithDefaults = false;
-                _cloudUnreadable = false;
             }
             else if (settings.SyncSettings && !waiting) SaveCloudCopy(json);
-            else if (waiting && _pendingUntil <= DateTime.UtcNow && CloudSettingsPath is { } cloud
-                     && !File.Exists(cloud) && SaveCloudCopy(json, createOnly: true))
+            else if (waiting && _pendingUntil <= DateTime.UtcNow)
             {
-                // Sem cópia ao fim do prazo: cria a primeira. Se o OneDrive ganhou a corrida,
-                // o Move sem sobrescrita falha e o observador ainda vai ler o arquivo dele.
-                _pendingUntil = null;
-                waiting = false;
+                bool finished = CloudSettingsPath is null
+                    ? mode == WriteMode.FinishWait
+                    : SaveCloudCopy(json, createOnly: original is null, original: original);
+                if (finished) { _pendingUntil = null; waiting = false; }
             }
             if (!waiting)
             {
@@ -605,6 +626,7 @@ public sealed class SettingsService
             }
         }
         Changed?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     /// <summary>Troca atômica; se o destino estiver aberto por outro processo por um instante, tenta mais duas vezes.</summary>
@@ -618,30 +640,29 @@ public sealed class SettingsService
     }
 
     /// <summary>Cópia no OneDrive (sem segredos: a chave da API fica no Cofre de Credenciais do Windows).</summary>
-    private bool SaveCloudCopy(string json, bool createOnly = false)
+    private bool SaveCloudCopy(string json, bool createOnly = false, string? original = null)
     {
         try
         {
             if (CloudSettingsPath is not { } cloud) return false;
             Directory.CreateDirectory(Path.GetDirectoryName(cloud)!);
-            // O que está no OneDrive pode ser a única cópia boa das preferências (settings.json local ilegível e padrões
-            // em uso) ou um arquivo que não deu para ler: nunca gravar por cima sem antes guardar uma cópia com data.
-            // Se a cópia falhar, a exceção sai daqui e o arquivo do OneDrive fica como está.
-            if (!createOnly && (_recoveredWithDefaults || _cloudUnreadable) && File.Exists(cloud))
-            {
-                string kept = Path.Combine(Path.GetDirectoryName(cloud)!,
-                    $"{Path.GetFileNameWithoutExtension(cloud)}.copia-{DateTime.Now:yyyyMMdd-HHmmss}{Path.GetExtension(cloud)}");
-                File.Copy(cloud, kept, overwrite: true);
-            }
+            if (createOnly && File.Exists(cloud)) return false;
             string tmp = cloud + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 File.WriteAllText(tmp, json);
-                File.Move(tmp, cloud, overwrite: !createOnly);
+                if (original is not null || (!createOnly && _recoveredWithDefaults && File.Exists(cloud)))
+                {
+                    // Só substitui o JSON rejeitado que a última leitura encontrou, com cópia atômica.
+                    if (original is not null && File.ReadAllText(cloud) != original) return false;
+                    string kept = Path.Combine(Path.GetDirectoryName(cloud)!,
+                        $"{Path.GetFileNameWithoutExtension(cloud)}.copia-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}{Path.GetExtension(cloud)}");
+                    File.Replace(tmp, cloud, kept);
+                }
+                else File.Move(tmp, cloud, overwrite: !createOnly);
             }
             finally { if (File.Exists(tmp)) File.Delete(tmp); }
             _recoveredWithDefaults = false;
-            _cloudUnreadable = false;
             return true;
         }
         catch { return false; }

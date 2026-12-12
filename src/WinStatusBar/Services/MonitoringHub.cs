@@ -26,6 +26,9 @@ public sealed class MonitoringHub : IDisposable
     private readonly SettingsService _settings;
     private CancellationTokenSource? _cts;
     private readonly Lock _sampleGate = new();
+    private readonly SemaphoreSlim _temperatureGate = new(1, 1);
+    private int _temperatureVersion;
+    private (bool Show, bool Hardware) _temperatureOptions;
     private int _agentRefreshQueued;
     private int _hardwareChanged;
 
@@ -164,6 +167,12 @@ public sealed class MonitoringHub : IDisposable
         if (s.ApiActivityEnabled) Activity.EnabledKinds.Add(AgentKind.Api);
         if (_started && s.CodexEnabled && !Codex.Enabled) Codex.Start();
         if (!s.CodexEnabled && Codex.Enabled) Codex.Stop();
+        if (_temperatureOptions != (s.ShowTemperatures, s.HardwareSensors))
+        {
+            _temperatureOptions = (s.ShowTemperatures, s.HardwareSensors);
+            Interlocked.Increment(ref _temperatureVersion);
+            if (!s.ShowTemperatures) LastTemperature = null;
+        }
         ViewModel.UpdateTemperatures(LastTemperature ?? new TemperatureSample(null, null), s.ShowTemperatures);
         QueueAgentRefresh();
     }
@@ -204,11 +213,11 @@ public sealed class MonitoringHub : IDisposable
 
     private async Task LoopAsync(CancellationToken ct)
     {
-        using var temperatures = new TemperatureProvider();
         var batteryClock = Stopwatch.StartNew();
         bool firstBattery = true;
         var temperatureClock = Stopwatch.StartNew();
         bool firstTemperature = true;
+        int sampledVersion = -1;
         var gpuClock = Stopwatch.StartNew();
         var expireClock = Stopwatch.StartNew();
         var localClock = Stopwatch.StartNew();
@@ -224,6 +233,7 @@ public sealed class MonitoringHub : IDisposable
                 // Tela apagada ou sessão bloqueada: ninguém vê a barra. Para aqui e volta assim que a tela acender,
                 // já com GPU, bateria e temperaturas lidas de novo.
                 try { await WinStatusBar.Core.Presence.WhenVisibleAsync(ct); } catch (OperationCanceledException) { return; }
+                Interlocked.Increment(ref _temperatureVersion);
                 firstGpu = firstBattery = firstTemperature = true;
             }
             var s = _settings.Current;
@@ -286,20 +296,39 @@ public sealed class MonitoringHub : IDisposable
                     firstBattery = false;
                     batteryClock.Restart();
                 }
-                if (firstTemperature || temperatureClock.Elapsed.TotalSeconds >= 10)
+                // Uma leitura lenta de WMI ou do driver não atrasa CPU, rede e IA local.
+                // Se o sensor estiver ocupado, mantenha a última amostra e tente no próximo ciclo.
+                int version = Volatile.Read(ref _temperatureVersion);
+                if (s.ShowTemperatures && (firstTemperature || sampledVersion != version || temperatureClock.Elapsed.TotalSeconds >= 10)
+                    && _temperatureGate.Wait(0))
                 {
-                    // O relógio anda antes da leitura: uma falha do sensor (ex.: erro COM do WMI) repetia a leitura a cada
-                    // volta, gravava no registro a cada segundo e pulava o resto do ciclo (IA local e envelhecimento).
                     firstTemperature = false;
+                    sampledVersion = version;
                     temperatureClock.Restart();
-                    try
+                    var adapter = LastGpu?.Adapter;
+                    // O próprio trabalho libera a vaga, inclusive se o encerramento ocorrer antes de começar.
+                    _ = Task.Run(async () =>
                     {
-                        var t = s.ShowTemperatures ? await temperatures.SampleAsync(LastGpu?.Adapter, ct) : new TemperatureSample(null, null);
-                        if (s.ShowTemperatures) t = HardwareSensors.Apply(t, LastHardware, LastGpu?.Adapter);
-                        LastTemperature = t;
-                        _ui.TryEnqueue(() => ViewModel.UpdateTemperatures(t, s.ShowTemperatures));
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException) { App.Log("Temperaturas: " + ex.Message); }
+                        try
+                        {
+                            if (ct.IsCancellationRequested || version != Volatile.Read(ref _temperatureVersion)) return;
+                            using var temperatures = new TemperatureProvider();
+                            var sample = await temperatures.SampleAsync(adapter, ct);
+                            if (ct.IsCancellationRequested) return;
+                            var t = ApplyTemperatureSensors(sample, adapter);
+                            _ui.TryEnqueue(() =>
+                            {
+                                if (ct.IsCancellationRequested || version != Volatile.Read(ref _temperatureVersion)
+                                    || !_settings.Current.ShowTemperatures || adapter?.Luid != LastGpu?.Adapter?.Luid
+                                    || WinStatusBar.Core.Presence.Away) return;
+                                LastTemperature = t;
+                                ViewModel.UpdateTemperatures(t, true);
+                            });
+                        }
+                        catch (OperationCanceledException) { }
+                        catch (Exception ex) when (ex is not OperationCanceledException) { App.Log("Temperaturas: " + ex.Message); }
+                        finally { _temperatureGate.Release(); }
+                    });
                 }
                 if (s.LocalEnabled && localPoll.IsCompleted && localClock.ElapsedMilliseconds >= 2000)
                 {
@@ -353,13 +382,34 @@ public sealed class MonitoringHub : IDisposable
         return hw ?? previous;
     }
 
+    private TemperatureSample ApplyTemperatureSensors(TemperatureSample sample, GpuAdapterInfo? adapter)
+    {
+        var hw = LastHardware;
+        return _settings.Current.HardwareSensors && hw?.IsFresh(DateTimeOffset.UtcNow) == true
+            ? HardwareSensors.Apply(sample, hw, adapter) : sample;
+    }
+
     public async Task RefreshTemperaturesAsync()
     {
-        using var temperatures = new TemperatureProvider();
-        var sample = await Task.Run(() => temperatures.SampleAsync(LastGpu?.Adapter, _cts?.Token ?? CancellationToken.None));
-        sample = HardwareSensors.Apply(sample, LastHardware, LastGpu?.Adapter);
-        LastTemperature = sample;
-        _ui.TryEnqueue(() => ViewModel.UpdateTemperatures(sample, _settings.Current.ShowTemperatures));
+        // Ao mudar a autorização, aguarde a leitura anterior e consulte o sensor já com a nova permissão.
+        var ct = _cts?.Token ?? CancellationToken.None;
+        await _temperatureGate.WaitAsync(ct);
+        try
+        {
+            int version = Volatile.Read(ref _temperatureVersion);
+            var adapter = LastGpu?.Adapter;
+            using var temperatures = new TemperatureProvider();
+            var sample = await Task.Run(() => temperatures.SampleAsync(adapter, ct), ct);
+            if (ct.IsCancellationRequested || version != Volatile.Read(ref _temperatureVersion) || adapter?.Luid != LastGpu?.Adapter?.Luid) return;
+            sample = ApplyTemperatureSensors(sample, adapter);
+            LastTemperature = sample;
+            _ui.TryEnqueue(() =>
+            {
+                if (!ct.IsCancellationRequested && ReferenceEquals(LastTemperature, sample))
+                    ViewModel.UpdateTemperatures(sample, _settings.Current.ShowTemperatures);
+            });
+        }
+        finally { _temperatureGate.Release(); }
     }
 
     public void ResampleGpuNow()
@@ -376,6 +426,7 @@ public sealed class MonitoringHub : IDisposable
     public void HardwareChanged()
     {
         Gpu.RequestAdapterRefresh();
+        Interlocked.Increment(ref _temperatureVersion);
         Interlocked.Exchange(ref _hardwareChanged, 1);
     }
 

@@ -12,6 +12,7 @@ A compilação (data e hora UTC) é o que o atualizador compara. A versão é pa
 ### Correções
 
 - O histórico reconhece apenas arquivos de conversa válidos. A confirmação mostra o total real e preserva conversas alteradas depois da contagem, conflitos de sincronização e arquivos de outros aplicativos.
+- Resumos atrasados preservam as mensagens mais recentes. A limpeza da área de transferência mantém os itens copiados ou fixados enquanto a confirmação estava aberta.
 - A restauração do OneDrive continua após reiniciar a barra e reaplica as preferências assim que elas chegam.
 - A área de transferência tenta carregar o histórico de novo se a pasta estiver indisponível. A fila de espera tem limites de memória e quantidade, e o limite de disco passa a valer assim que uma cópia termina.
 - O gráfico de rede mostra o último minuto mesmo com intervalos de coleta diferentes. Consultas lentas à IA local e aos sensores deixam de bloquear um ciclo inteiro. Painéis desativados deixam de fazer leituras antecipadas.

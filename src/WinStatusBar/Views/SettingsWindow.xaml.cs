@@ -23,6 +23,8 @@ namespace WinStatusBar.Views;
 public sealed partial class SettingsWindow : Window
 {
     private readonly App _app;
+    private int _displayedRevision;
+    private readonly List<Action> _restoreControls = new();
     private bool _loading = true; // eventos ValueChanged disparam durante o InitializeComponent: ignora até carregar
 
     private DispatcherQueueTimer? _saveTimer;
@@ -39,6 +41,7 @@ public sealed partial class SettingsWindow : Window
     public SettingsWindow(App app)
     {
         _app = app;
+        _displayedRevision = app.Settings.RestoreRevision;
         InitializeComponent();
         Title = global::WinStatusBar.Services.Localization.T("Configurações do WinStatusBar");
         SystemBackdrop = new MicaBackdrop();
@@ -63,11 +66,10 @@ public sealed partial class SettingsWindow : Window
         string[] names = [Localization.T("Automático (idioma do Windows)"), global::WinStatusBar.Services.Localization.T("Português (Brasil)"), "English", "Español", "日本語", "简体中文", global::WinStatusBar.Services.Localization.T("Français")];
         for (int i = 0; i < codes.Length; i++) languageBox.Items.Add(new ComboBoxItem { Content = names[i], Tag = codes[i] });
         languageBox.SelectedIndex = Math.Max(0, Array.IndexOf(codes, _app.Settings.Current.Language ?? ""));
+        _restoreControls.Add(() => languageBox.SelectedIndex = Math.Max(0, Array.IndexOf(codes, S.Language ?? "")));
         languageBox.SelectionChanged += (_, _) => {
-            if (languageBox.SelectedItem is ComboBoxItem selected) {
-                _app.Settings.Current.Language = string.IsNullOrEmpty((string)selected.Tag) ? null : (string)selected.Tag;
-                _app.Settings.Save();
-            }
+            if (!_loading && !_extrasLoading && languageBox.SelectedItem is ComboBoxItem selected)
+                Commit(s => s.Language = string.IsNullOrEmpty((string)selected.Tag) ? null : (string)selected.Tag);
         };
         // Uma linha como as outras, no grupo "Idioma" (antes era um bloco solto acima de tudo na página Geral).
         SystemExtras.Children.Add(GroupTitle(Localization.T("Idioma")));
@@ -418,7 +420,7 @@ public sealed partial class SettingsWindow : Window
 
         try
         {
-            _app.Settings.Save(s);
+            if (!_app.Settings.TrySaveWindow(_displayedRevision, s)) return;
             _app.ApplySettings();
             Root.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
         UpdateCaptionTheme();

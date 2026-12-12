@@ -1,5 +1,25 @@
 namespace WinStatusBar.Clip;
 
+/// <summary>O índice e os JSON podem ter vindo de uma versão anterior ou de uma restauração parcial.</summary>
+internal static class ClipItemFiles
+{
+    public static bool Valid(string? id, string? image) =>
+        !string.IsNullOrEmpty(id) && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+        && (image is null || string.Equals(image, id + ".png", StringComparison.OrdinalIgnoreCase));
+
+    public static void Remove(string items, string images, string files, string id, string? image)
+    {
+        if (!Valid(id, image)) return;
+        if (new DirectoryInfo(items).LinkTarget != null || new DirectoryInfo(images).LinkTarget != null ||
+            new DirectoryInfo(files).LinkTarget != null) return;
+        // Se o registro estiver bloqueado, a próxima leitura precisará também de toda a mídia.
+        File.Delete(Path.Combine(items, id + ".json"));
+        if (image != null) File.Delete(Path.Combine(images, image));
+        var backup = new DirectoryInfo(Path.Combine(files, id));
+        if (backup.Exists && backup.LinkTarget == null) backup.Delete(true);
+    }
+}
+
 /// <summary>Fila temporária durante a leitura do histórico. Mantém os itens mais recentes que cabem.</summary>
 internal sealed class PendingCaptures<T>(int maxCount, long maxBytes)
 {

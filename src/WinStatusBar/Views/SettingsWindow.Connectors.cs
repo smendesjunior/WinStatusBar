@@ -75,6 +75,7 @@ public sealed partial class SettingsWindow
             }
         }
         RenderAllowed();
+        _restoreControls.Add(RenderAllowed);
         // As regras são acrescentadas pelo chat ("Sempre permitir"): a lista é relida quando a página aparece.
         CommandPage.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (CommandPage.Visibility == Visibility.Visible) RenderAllowed(); });
         return Group(allowed);

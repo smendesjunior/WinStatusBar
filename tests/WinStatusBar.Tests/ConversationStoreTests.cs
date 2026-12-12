@@ -6,6 +6,118 @@ namespace WinStatusBar.Tests;
 public class ConversationStoreTests
 {
     [Fact]
+    public async Task DeletionLookupDoesNotWaitForDiskWrites()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            ConversationStore.Save(new() { Id = "gone", Target = "local" });
+            Assert.True(ConversationStore.Delete("gone"));
+            // Simula o OneDrive bloqueado durante uma gravação, sem acessar a rede.
+            var gate = Assert.IsType<System.Threading.Lock>(typeof(ConversationStore)
+                .GetField("WriteGate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null));
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim();
+            var writer = Task.Factory.StartNew(() =>
+            {
+                lock (gate)
+                {
+                    entered.SetResult();
+                    release.Wait(TimeSpan.FromSeconds(15));
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var result = await Task.Run(() => (ConversationStore.WasDeleted("gone"), ConversationStore.WasDeleted("active")))
+                    .WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal((true, false), result);
+            }
+            finally { release.Set(); await writer; }
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void LateSummaryCannotReplaceAnotherTurnsMessagesEvenWithANewerTimestamp()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            var first = new SavedConversation
+            {
+                Id = "chat", Target = "local",
+                Messages = [new() { Content = "first" }, new() { Role = "assistant", Content = "one" }]
+            };
+            string root = Assert.IsType<string>(ConversationStore.Save(first));
+            var transcript = first.Messages.Select(m => (m.Role, m.Content)).ToArray();
+            var reopened = Assert.Single(ConversationStore.List());
+            reopened.Messages.Add(new() { Content = "next" });
+            reopened.Messages.Add(new() { Role = "assistant", Content = "two" });
+            reopened.Updated = first.Updated.AddMinutes(1);
+            ConversationStore.Save(reopened);
+            Assert.False(ConversationStore.SaveSummary(root, first.Id, first.Created, transcript, "late"));
+            first.Updated = reopened.Updated.AddMinutes(1);
+            Assert.Null(ConversationStore.Save(first));
+            var current = Assert.Single(ConversationStore.List());
+            Assert.Equal(4, current.Messages.Count);
+            Assert.Equal("two", current.Messages[^1].Content);
+            Assert.Null(current.AiSummary);
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void SummaryUpdatesOnlyTheMatchingTranscriptAndKeepsTheCurrentMetadata()
+    {
+        string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;
+        ConversationStore.CustomFolder = dir;
+        try
+        {
+            var chat = new SavedConversation
+            {
+                Id = "chat", Target = "local", Session = "session", ImportedToApp = true,
+                Messages = [new() { Content = "question" }, new() { Role = "assistant", Content = "answer" }]
+            };
+            string root = Assert.IsType<string>(ConversationStore.Save(chat));
+            var transcript = chat.Messages.Select(m => (m.Role, m.Content)).ToArray();
+            bool Update() => ConversationStore.SaveSummary(root, chat.Id, chat.Created, transcript, "summary");
+            Assert.False(ConversationStore.SaveSummary(root, chat.Id, chat.Created,
+                [("user", "question"), ("assistant", "different")], "other"));
+            Assert.True(Update());
+            var saved = Assert.Single(ConversationStore.List());
+            Assert.Equal("summary", saved.Summary);
+            Assert.Equal("summary", saved.AiSummary);
+            Assert.Equal(chat.Updated, saved.Updated);
+            Assert.Equal("session", saved.Session);
+            Assert.True(saved.ImportedToApp);
+            ConversationStore.CustomFolder = Path.Combine(dir, "other");
+            ConversationStore.Save(chat);
+            Assert.False(Update());
+            Assert.Null(Assert.Single(ConversationStore.List()).AiSummary);
+            ConversationStore.CustomFolder = dir;
+            Assert.True(ConversationStore.Delete(chat.Id));
+            Assert.False(Update());
+            Assert.Empty(ConversationStore.List());
+        }
+        finally
+        {
+            ConversationStore.CustomFolder = null;
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void HistoryOperationsLeaveOtherJsonAndConflictsUntouched()
     {
         string dir = Directory.CreateTempSubdirectory("wsb-chat-").FullName;

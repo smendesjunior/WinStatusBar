@@ -373,6 +373,12 @@ public sealed partial class SettingsWindow
         // Avançado: login do Gemini CLI (contas Code Assist Standard/Enterprise) e projeto do Google Cloud.
         var cliState = Help("");
         var project = new TextBox { PlaceholderText = "id-do-projeto", Text = S.GeminiCloudProject, Width = 220, HorizontalAlignment = HorizontalAlignment.Left };
+        _extras.Add((project, s => s.GeminiCloudProject));
+        _restoreControls.Add(() =>
+        {
+            useLogin.IsChecked = S.GeminiAuth != "api";
+            useKey.IsChecked = S.GeminiAuth == "api";
+        });
         project.LostFocus += (_, _) => { if (project.Text.Trim() != S.GeminiCloudProject) Commit(s => s.GeminiCloudProject = project.Text.Trim()); };
         var cliManage = SmallButton("Gerenciar login do CLI…", () => OpenAccountTool("gemini", "manage", cliState));
         var advanced = new StackPanel { Spacing = 8 };

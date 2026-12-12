@@ -9,6 +9,42 @@ namespace WinStatusBar.Tests;
 /// </summary>
 public class ClipStorageLimitTests
 {
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("..", null)]
+    [InlineData("a.", null)]
+    [InlineData("a/b", null)]
+    [InlineData("item", "other.png")]
+    [InlineData("item", @"..\item.png")]
+    [InlineData("item", @"C:\images\item.png")]
+    public void InvalidMediaCannotBeLoadedOrPruned(string id, string? image)
+        => Assert.False(ClipItemFiles.Valid(id, image));
+
+    [Fact]
+    public void PruningKeepsMediaWhenTheRecordIsLocked()
+    {
+        var root = Directory.CreateTempSubdirectory("wsb-media-");
+        const string id = "20261212005901234_a801b2";
+        try
+        {
+            string items = root.CreateSubdirectory("items").FullName;
+            string images = root.CreateSubdirectory("images").FullName;
+            string files = root.CreateSubdirectory("files").FullName;
+            string json = Path.Combine(items, id + ".json"), png = Path.Combine(images, id + ".png");
+            File.WriteAllText(json, "{}");
+            File.WriteAllBytes(png, [1]);
+            var backup = Directory.CreateDirectory(Path.Combine(files, id));
+            var other = Directory.CreateDirectory(Path.Combine(files, "other"));
+            using (File.OpenRead(json))
+                Assert.ThrowsAny<IOException>(() => ClipItemFiles.Remove(items, images, files, id, id + ".png"));
+            Assert.True(File.Exists(json) && File.Exists(png) && Directory.Exists(backup.FullName));
+            ClipItemFiles.Remove(items, images, files, id, id + ".png");
+            Assert.False(File.Exists(json) || File.Exists(png) || Directory.Exists(backup.FullName));
+            Assert.True(Directory.Exists(other.FullName));
+        }
+        finally { root.Delete(true); }
+    }
+
     private sealed record Item(string Name, long Media, bool Pinned = false);
 
     private const long Mb = 1048576L;

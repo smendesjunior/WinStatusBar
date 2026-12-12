@@ -78,6 +78,19 @@ public sealed partial class SettingsWindow
             };
             items.Add(item);
         }
+        _restoreControls.Add(() =>
+        {
+            var rows = items.ToDictionary(item => item.Key);
+            int index = 0;
+            foreach (var key in S.AiOrder)
+            {
+                if (!rows.TryGetValue(key, out var item)) continue;
+                item.QuotaOn = S.BarQuotaServices.Contains(key);
+                int before = items.IndexOf(item);
+                if (before != index) items.Move(before, index);
+                index++;
+            }
+        });
         // Legendas padrão nos interruptores ("Ativado"/"Desativado"), com o cabeçalho "Cota na barra" acima da coluna.
         string template = AiOrderTemplate
             .Replace("{on}", System.Security.SecurityElement.Escape(Localization.T("Ativado")))

@@ -104,6 +104,16 @@ public sealed partial class SettingsWindow
         if (!values.Contains(S.LocalModelKeepAlive)) values.Add(S.LocalModelKeepAlive);
         foreach (var v in values) keep.Items.Add(new ComboBoxItem { Content = Label(v), Tag = v });
         keep.SelectedIndex = values.IndexOf(S.LocalModelKeepAlive);
+        _restoreControls.Add(() =>
+        {
+            string value = S.LocalModelKeepAlive;
+            if (!values.Contains(value))
+            {
+                values.Add(value);
+                keep.Items.Add(new ComboBoxItem { Content = Label(value), Tag = value });
+            }
+            keep.SelectedIndex = values.IndexOf(value);
+        });
         keep.SelectionChanged += (_, _) => { if (keep.SelectedItem is ComboBoxItem { Tag: string v } && v != S.LocalModelKeepAlive) Commit(s => s.LocalModelKeepAlive = v); };
         local.Rows.Children.Add(AccountRow("", Localization.T("Manter o modelo na memória por"), keep,
             Help("Enviado ao Ollama em cada pedido (keep_alive). A contagem começa quando a resposta termina e recomeça a cada uso.")));

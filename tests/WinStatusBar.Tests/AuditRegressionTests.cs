@@ -347,6 +347,108 @@ public class SettingsRecoveryTests : IDisposable
     }
 
     [Fact]
+    public void TimeoutNeverOverwritesACloudFileThatAppearsAfterTheFinalRead()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.Save();
+        service.ExpireRestoreWait();
+        string backup = Json(new AppSettings { Scale = 1.35 });
+        int reads = 0;
+        SettingsService.CloudSettingsPathOverride = () =>
+        {
+            if (++reads == 2) File.WriteAllText(_cloud, backup);
+            return _cloud;
+        };
+        Assert.False(service.TryLateRestore());
+        Assert.True(service.PendingRestore);
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+        Assert.True(service.TryLateRestore());
+        Assert.Equal(1.35, service.Current.Scale);
+    }
+
+    [Fact]
+    public void TimeoutWithNoCloudFileStillWaitsIfTheFirstLocalWriteFails()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.ExpireRestoreWait();
+        using (File.Open(Local + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => service.TryLateRestore());
+        Assert.True(service.PendingRestore);
+        Assert.False(File.Exists(_cloud));
+        Assert.False(service.TryLateRestore());
+        Assert.False(service.PendingRestore);
+        Assert.Equal(File.ReadAllText(Local), File.ReadAllText(_cloud));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecoveryOfLocalPreferencesHonorsThePendingMarker(bool useBackup)
+    {
+        var first = new SettingsService();
+        first.Load();
+        first.Save();
+        if (useBackup) first.Save(); // cria o .bak
+        File.WriteAllText(Local, useBackup ? "{" : """{"Theme":"future","Scale":1.1}""");
+        var backup = Json(new AppSettings { Scale = 1.4, CommandHotkey = "Ctrl+Space" });
+        File.WriteAllText(_cloud, backup);
+        var second = new SettingsService();
+        Assert.Equal(1.4, second.Load().Scale);
+        Assert.True(second.RestoredFromCloud);
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+        Assert.False(second.PendingRestore);
+    }
+
+    [Fact]
+    public async Task DisablingSyncDuringTheCloudReadCannotBeUndoneByThePendingRestore()
+    {
+        var service = new SettingsService();
+        service.Load();
+        service.Save();
+        string backup = Json(new AppSettings { Scale = 1.4 });
+        File.WriteAllText(_cloud, backup);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        SettingsService.CloudSettingsPathOverride = () =>
+        {
+            reading.TrySetResult();
+            if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return _cloud;
+        };
+        var restore = Task.Run(service.TryLateRestore);
+        try
+        {
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(service.TryChangeWindow(service.RestoreRevision, s => s.SyncSettings = false));
+        }
+        finally { resume.Set(); }
+        Assert.False(await restore);
+        Assert.False(service.Current.SyncSettings);
+        Assert.False(service.PendingRestore);
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+    }
+
+    [Fact]
+    public void PendingWindowSavesCannotOverwritePreferencesBeforeTheControlsReload()
+    {
+        var service = new SettingsService();
+        var stale = service.Load();
+        int revision = service.RestoreRevision;
+        string backup = Json(new AppSettings { Scale = 1.4, ClipboardEnabled = false });
+        File.WriteAllText(_cloud, backup);
+        Assert.True(service.TryLateRestore());
+        Assert.False(service.TrySaveWindow(revision, stale));
+        Assert.False(service.TryChangeWindow(revision, s => s.ClipboardEnabled = true));
+        Assert.False(service.Current.ClipboardEnabled);
+        Assert.Equal(1.4, Parse(Local).Scale);
+        Assert.Equal(backup, File.ReadAllText(_cloud));
+        Assert.True(service.TryChangeWindow(service.RestoreRevision, s => s.Scale = 1.25));
+        Assert.Equal(1.25, Parse(_cloud).Scale);
+    }
+
+    [Fact]
     public void CleanInstall_WithoutCloudFile_StillWritesTheFirstCopyAfterTheWait()
     {
         var service = new SettingsService();
