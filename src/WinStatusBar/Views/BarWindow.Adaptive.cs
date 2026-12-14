@@ -224,7 +224,6 @@ public sealed partial class BarWindow
         _pendingMode = null;
         var state = decision == ModeDecision.KeepCurrentMode ? _adaptiveState!.Value : sample.State;
         bool changed = state != _adaptiveState || sample.Target != _adaptiveTarget || sample.Active != _adaptiveActive;
-        UpdateCaptionArea(sample.Target);
         Render(sample, state);
         if (!trusted && sample.Target != IntPtr.Zero && state is AdaptiveState.Material or AdaptiveState.Maximized or AdaptiveState.Painted)
         {
@@ -472,7 +471,6 @@ public sealed partial class BarWindow
         }
         double scale = Root.XamlRoot?.RasterizationScale ?? 1;
         _divider.Height = 1 / Math.Max(1, scale);
-        _divider.Margin = new Thickness(0, 0, 0, _captionInset / scale);
         if (fill is { } c)
         {
             if ((_divider.Fill as SolidColorBrush)?.Color != c) _divider.Fill = new SolidColorBrush(c);

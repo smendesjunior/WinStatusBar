@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.14] - 2026-12-14 · build 20261214161651
+
+### Fixed
+
+- WinStatusBar once again fills the full height reserved by Windows. Clipping introduced in 2.3.12 could expose a strip of wallpaper above maximized File Explorer windows and shrink the icons.
+
 ## [2.3.13] - 2026-12-14 · build 20261214160744
 
 ### Fixed

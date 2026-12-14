@@ -70,12 +70,7 @@ public sealed partial class BarWindow : Window
         _layoutTimer = DispatcherQueue.CreateTimer();
         _layoutTimer.Interval = TimeSpan.FromSeconds(3);
         // Tela apagada ou sessão bloqueada: ninguém vê a barra, não há o que medir.
-        _layoutTimer.Tick += (_, _) =>
-        {
-            if (Core.Presence.Away) return;
-            if (_settings.Current.Backdrop != BackdropKind.Adaptive) UpdateCaptionArea(null);
-            UpdateOverflow();
-        };
+        _layoutTimer.Tick += (_, _) => { if (!Core.Presence.Away) UpdateOverflow(); };
         SetupQuotaFlyouts();
         SetupQuotaModeSwitch();
         SetupActivityFlyout();
@@ -123,11 +118,7 @@ public sealed partial class BarWindow : Window
         EnforceChromeless(_hwnd);
         SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
-        AppBar.Positioned += (_, _) => DispatcherQueue.TryEnqueue(() =>
-        {
-            UpdateCaptionArea(null);
-            UpdateLayoutSize();
-        });
+        AppBar.Positioned += (_, _) => DispatcherQueue.TryEnqueue(UpdateLayoutSize);
         AppBar.DisplayChanged += (_, _) => DisplayChanged?.Invoke(this, EventArgs.Empty);
         AppBar.FullscreenChanged += (_, full) => App.Log($"Tela cheia {(full ? "detectada" : "encerrada")} em {MonitorDevice}");
     }
@@ -242,38 +233,9 @@ public sealed partial class BarWindow : Window
     private static Windows.UI.Color ColorFromHex(int rgb) => Windows.UI.Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
 
     // ------------------------------------------------------------------ layout
-    private int _captionInset;
-    private (int Width, int Height) _regionSize;
-
-    // Mantém a reserva do Shell estável. A região limita tanto a pintura quanto a captura do mouse.
-    private void UpdateCaptionArea(IntPtr? target)
-    {
-        if (AppBar is null || AppBar.CurrentRect.Height <= 0) return;
-        var bar = AppBar.CurrentRect;
-        int inset = TitleBarColorSampler.ExplorerOverlap(bar, target);
-        if (inset == _captionInset && (inset == 0 || _regionSize == (bar.Width, bar.Height))) return;
-        var region = inset == 0 ? IntPtr.Zero : CreateRectRgn(0, 0, bar.Width, bar.Height - inset);
-        if (inset > 0 && region == IntPtr.Zero) return;
-        if (SetWindowRgn(_hwnd, region, true) == 0)
-        {
-            if (region != IntPtr.Zero) DeleteObject(region);
-            return;
-        }
-        // Em caso de sucesso o Windows passa a ser dono da região.
-        _captionInset = inset;
-        _regionSize = (bar.Width, bar.Height);
-        UpdateLayoutSize();
-    }
-
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
-    [System.Runtime.InteropServices.DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
-
     private void UpdateLayoutSize()
     {
         double scale = _settings.Current.Scale;
-        if (_captionInset > 0 && AppBar is { } bar)
-            scale = (bar.CurrentRect.Height - _captionInset) * 96.0 / (48 * bar.CurrentDpi);
         double width = Root.ActualWidth;
         if (width <= 0) return;
         ScaleHost.Width = width / scale;

@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.14] - 2026-12-14 · compilação 20261214161651
+
+### Correções
+
+- A barra voltou a preencher toda a altura reservada pelo Windows. O recorte introduzido na 2.3.12 deixava uma faixa do papel de parede visível acima do Explorador de Arquivos maximizado e reduzia o tamanho dos ícones.
+
 ## [2.3.13] - 2026-12-14 · compilação 20261214160744
 
 ### Correções

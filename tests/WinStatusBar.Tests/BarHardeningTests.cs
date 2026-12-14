@@ -18,6 +18,16 @@ public class BarHardeningTests
     private static int At(string text, string piece) => text.IndexOf(piece, StringComparison.Ordinal);
     private static int Count(string text, string piece) => Regex.Matches(text, Regex.Escape(piece)).Count;
 
+    [Fact]
+    public void ExplorerFrameCannotClipTheReservedAppBar()
+    {
+        // A moldura invisível do Explorer pode avançar 8 ou 11 px sobre a área reservada.
+        string positioning = Body(Src("Services", "AppBarService.cs"), "public void Reposition()");
+        Assert.Contains("abd.rc.Left, abd.rc.Top, abd.rc.Width, abd.rc.Height", positioning);
+        foreach (var file in new[] { "BarWindow.xaml.cs", "BarWindow.Adaptive.cs" })
+            Assert.DoesNotContain("SetWindowRgn(", Src("Views", file));
+    }
+
     // ---------------------------------------------------------------- fechamento vindo de fora
 
     [Fact]
@@ -139,9 +149,7 @@ public class BarHardeningTests
         Assert.Contains("RebuildMoreMenu();", Body(bar, "private void OnMoreOpening("));
         Assert.Contains("MoreMenu.Opening += OnMoreOpening;", Body(bar, "private void RebuildMoreMenu()"));
         // Tela apagada ou sessão bloqueada: nada a medir.
-        string tick = Body(bar, "_layoutTimer.Tick += (_, _) =>");
-        int away = At(tick, "if (Core.Presence.Away) return;");
-        Assert.True(away >= 0 && At(tick, "UpdateCaptionArea(null)") > away && At(tick, "UpdateOverflow();") > away);
+        Assert.Contains("_layoutTimer.Tick += (_, _) => { if (!Core.Presence.Away) UpdateOverflow(); };", bar);
     }
 
     // ---------------------------------------------------------------- coleta

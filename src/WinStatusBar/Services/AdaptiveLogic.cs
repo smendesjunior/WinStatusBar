@@ -16,13 +16,6 @@ internal static class AdaptiveLogic
         (spread >= 6 && maxStep <= 6 && changed >= steps * 0.4)
         || (spread >= 3 && maxStep <= 2 && changed >= Math.Max(3, steps * 0.2));
 
-    // A borda invisível de uma janela maximizada só importa se os botões também invadirem a barra.
-    public static int CaptionOverlap(int barBottom, int barHeight, int windowTop, int buttonTop, int buttonBottom)
-    {
-        int overlap = barBottom - (windowTop + buttonTop);
-        return overlap > 0 && overlap <= barHeight / 3 && windowTop + buttonBottom > barBottom ? overlap : 0;
-    }
-
     /// <summary>Cores de reserva do Mica/Mica Alt quando a janela está inativa (o Windows pinta sólido): escuro e claro.</summary>
     public static readonly Color DarkFallback = Color.FromArgb(255, 0x20, 0x20, 0x20), LightFallback = Color.FromArgb(255, 0xF3, 0xF3, 0xF3);
 
