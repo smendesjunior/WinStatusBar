@@ -36,7 +36,6 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     private Button _testButton = null!;
     private readonly Button _ethernetButton = new() { Content = "Ethernet · desconectada", FontSize = 12, HorizontalAlignment = HorizontalAlignment.Stretch, IsEnabled = false };
     private Style _accentStyle = null!;
-    private Grid _topRow = null!;
     private Button? _wifiButton;
     private TextBlock? _wifiLabel;
     private bool _wifiRefreshing;
@@ -72,11 +71,11 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
         _ethernetButton.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:network-ethernet"));
         ToolTipService.SetToolTip(_ethernetButton, "Conexão por cabo ativa · abrir configurações de Ethernet");
         // Linha 1: Ethernet + Teste de velocidade; linha 2: Wi-Fi, Bluetooth, Hotspot. Colunas iguais em cada linha.
-        _topRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 8, 0, 0) };
-        _topRow.ColumnDefinitions.Add(new ColumnDefinition()); _topRow.ColumnDefinitions.Add(new ColumnDefinition());
+        var topRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 8, 0, 0) };
+        topRow.ColumnDefinitions.Add(new ColumnDefinition()); topRow.ColumnDefinitions.Add(new ColumnDefinition());
         Grid.SetColumn(testButton, 1);
-        _topRow.Children.Add(_ethernetButton); _topRow.Children.Add(testButton);
-        _main.Children.Add(_topRow);
+        topRow.Children.Add(_ethernetButton); topRow.Children.Add(testButton);
+        _main.Children.Add(topRow);
         var connections = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 8, 0, 0) };
         var connectionStatus = PanelKit.Caption("", 11);
         connectionStatus.Visibility = Visibility.Collapsed;
@@ -118,8 +117,6 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
             };
             Grid.SetColumn(button, i); connections.Children.Add(button);
         }
-        // Largura fixa = largura real do painel: as três colunas ficam iguais e o Hotspot não sai pela direita.
-        _main.SizeChanged += (_, e) => { if (e.NewSize.Width > 0 && Math.Abs(connections.Width - e.NewSize.Width) > 0.5) { connections.Width = e.NewSize.Width; _topRow.Width = e.NewSize.Width; } };
         connections.Visibility = settings.Current.NetworkConnectionsVisible ? Visibility.Visible : Visibility.Collapsed;
         _main.Children.Add(connections);
         _main.Children.Add(connectionStatus);
@@ -143,7 +140,7 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
 
         _speed.Root.Visibility = Visibility.Collapsed;
         _root.Children.Add(_main); _root.Children.Add(_speed.Root);
-        Content = PanelKit.Body(new StackPanel { Children = { _root } });
+        Content = PanelKit.Body(_root, summaryHost: _main);
     }
 
     private void ShowMain(bool main)

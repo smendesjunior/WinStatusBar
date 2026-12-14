@@ -226,11 +226,11 @@ internal static class TitleBarColorSampler
             // Precisa cruzar a área de trabalho deste monitor.
             if (r.Right <= work.Left || r.Left >= work.Right || r.Bottom <= work.Top || r.Top >= work.Bottom) return true;
             long ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE).ToInt64();
-            if ((ex & WS_EX_TRANSPARENT) != 0) return true; // sobreposições que deixam o clique passar (efeitos, gravação)
-            bool overlayWide = r.Right - r.Left >= workWidth * 9 / 10;
             GetWindowThreadProcessId(hwnd, out uint pid);
-            // Menus e painéis da própria barra abrem logo abaixo dela, sobre a linha lida.
+            // Desconta também o brilho da barra sobre o título, mesmo sendo transparente a cliques.
             if (pid == selfPid) { front.Add((z, r)); return true; }
+            if ((ex & WS_EX_TRANSPARENT) != 0) return true;
+            bool overlayWide = r.Right - r.Left >= workWidth * 9 / 10;
             // Dicas, notificações, mini players e janelas pequenas não decidem a cor, mas os pixels delas não contam.
             if ((ex & WS_EX_TOOLWINDOW) != 0 || r.Right - r.Left < 50 || r.Bottom - r.Top < 50 || (ex & WS_EX_TOPMOST) != 0 && !Covers(r, work))
             {

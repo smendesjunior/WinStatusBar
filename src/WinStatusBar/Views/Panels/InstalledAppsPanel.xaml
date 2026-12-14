@@ -11,7 +11,7 @@
   <ListView x:Name="AppsList" MaxHeight="310" SelectionMode="None" HorizontalContentAlignment="Stretch">
    <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="0"/></Style></ListView.ItemContainerStyle>
    <ListView.ItemTemplate><DataTemplate>
-    <Grid MinHeight="48" ColumnSpacing="8" Padding="2,4" Margin="0,0,18,0">
+    <Grid MinHeight="48" ColumnSpacing="8" Padding="2,4" Margin="0,0,20,0">
      <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <Grid><FontIcon Glyph="&#xE71D;" FontSize="18"/><Image Source="{Binding Icon}" Width="24" Height="24"/></Grid>
      <StackPanel Grid.Column="1" VerticalAlignment="Center">

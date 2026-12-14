@@ -1,7 +1,6 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using WinStatusBar.Views.Panels;
 using WinStatusBar.Core.Ai;
 
@@ -41,17 +40,10 @@ public sealed partial class BarWindow
         body.Children.Add(heading); body.Children.Add(task); body.Children.Add(state);
         body.Children.Add(apiCard);
         body.Children.Add(planCard);
-        var scroll = new ScrollViewer { Content = body, Width = 440, MaxHeight = 540, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
-        _activityFlyout = new Flyout { Content = scroll, Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft,
-            ShouldConstrainToRootBounds = false, SystemBackdrop = new DesktopAcrylicBackdrop() };
-        var style = new Style(typeof(FlyoutPresenter));
-        style.Setters.Add(new Setter(FlyoutPresenter.BackgroundProperty, new SolidColorBrush(Microsoft.UI.Colors.Transparent)));
-        style.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, new Thickness(16)));
-        style.Setters.Add(new Setter(FlyoutPresenter.CornerRadiusProperty, new CornerRadius(8)));
-        style.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, 500d));
-        _activityFlyout.FlyoutPresenterStyle = style;
+        var scroll = PanelKit.Body(body, contentWidth: 440);
+        scroll.MaxHeight = 540;
+        _activityFlyout = PanelKit.CreateFlyout(scroll);
+        _activityFlyout.Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft;
         TaskModule.Flyout = _activityFlyout;
         string planKey = "", apiKey = "";
         void Update()

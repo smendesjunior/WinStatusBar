@@ -115,14 +115,20 @@ internal static class ChatImageActions
         var image = new Image { Source = new BitmapImage(uri), Stretch = Stretch.Uniform };
         var scroller = new ScrollViewer
         {
+            Padding = new Thickness(0, 0, Panels.PanelKit.ScrollBarSpace, Panels.PanelKit.ScrollBarSpace),
             Content = image, ZoomMode = ZoomMode.Enabled, MinZoomFactor = 0.5f, MaxZoomFactor = 8,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Auto, VerticalScrollMode = ScrollMode.Auto,
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 20, 20, 20)),
         };
         var window = new Window { Title = alt.Length > 0 ? alt : "Imagem", Content = scroller };
-        image.Loaded += (_, _) => { image.MaxWidth = scroller.ActualWidth; image.MaxHeight = scroller.ActualHeight; };
-        scroller.SizeChanged += (_, _) => { image.MaxWidth = scroller.ActualWidth; image.MaxHeight = scroller.ActualHeight; };
+        void Fit()
+        {
+            image.MaxWidth = Math.Max(1, scroller.ActualWidth - scroller.Padding.Right);
+            image.MaxHeight = Math.Max(1, scroller.ActualHeight - scroller.Padding.Bottom);
+        }
+        image.Loaded += (_, _) => Fit();
+        scroller.SizeChanged += (_, _) => Fit();
         scroller.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape) window.Close(); };
         scroller.DoubleTapped += (_, _) => scroller.ChangeView(null, null, scroller.ZoomFactor > 1.01f ? 1f : 2f);
         Attach(image, uri, alt, openOnTap: false); // o mesmo menu (copiar/salvar) dentro da visualização

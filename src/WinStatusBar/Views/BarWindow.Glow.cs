@@ -5,7 +5,7 @@ public sealed partial class BarWindow
     private ContourGlow? _agentContour;
     private void SetupAgentGlow()
     {
-        _agentContour = new ContourGlow(AgentModule, 18f);
+        _agentContour = new ContourGlow(AgentModule, 18f, AppBar!);
         VM.PropertyChanged += OnGlowVmChanged;
         UpdateAgentGlow(true);
     }
@@ -13,7 +13,12 @@ public sealed partial class BarWindow
     {
         if (e.PropertyName == nameof(VM.AgentActive)) DispatcherQueue.TryEnqueue(() => UpdateAgentGlow(false));
     }
-    private void TeardownAgentGlow() { VM.PropertyChanged -= OnGlowVmChanged; _agentContour?.SetActive(false); }
+    private void TeardownAgentGlow()
+    {
+        VM.PropertyChanged -= OnGlowVmChanged;
+        _agentContour?.Dispose();
+        _commandGlow?.Dispose();
+    }
     private void UpdateGlowColors() => _agentContour?.UpdateColors();
     private void UpdateAgentGlow(bool restart)
     {

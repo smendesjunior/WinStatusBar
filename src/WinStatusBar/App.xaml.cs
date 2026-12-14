@@ -599,7 +599,7 @@ public partial class App : Application
             {
                 var s = Settings.Current;
                 if (!s.ApiUsageVisible || !WinStatusBar.Views.OpenAiDashboardView.Enabled) return;
-                var updated = OpenAiDashboardSession.Current?.Updated ?? DateTimeOffset.MinValue;
+                var updated = OpenAiDashboardSession.Display?.Updated ?? DateTimeOffset.MinValue;
                 if (DateTimeOffset.Now - updated >= TimeSpan.FromMinutes(s.ApiUsageRefreshMinutes)) WinStatusBar.Views.OpenAiDashboardView.Refresh();
             }
             catch (Exception ex) { Log("Atualização automática das métricas OpenAI: " + ex.Message); }

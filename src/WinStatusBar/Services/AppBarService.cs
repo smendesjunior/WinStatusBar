@@ -41,6 +41,7 @@ public sealed class AppBarService : IDisposable
     }
 
     public bool IsRegistered => _registered;
+    public bool IsBehindFullscreen => _fullscreen && HideBehindFullscreen;
 
     public void Register()
     {
@@ -84,7 +85,7 @@ public sealed class AppBarService : IDisposable
                 SHAppBarMessage(ABM_SETPOS, ref abd);
             }
             CurrentRect = abd.rc;
-            var z = _fullscreen && HideBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
+            var z = IsBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
             SetWindowPos(_hwnd, z, abd.rc.Left, abd.rc.Top, abd.rc.Width, abd.rc.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             // Faixa branca no fim da barra (05/12/2026): parte da superfície ficava com o fundo branco da classe da janela
             // (ex.: x 1920 a 2560) até a barra ser escondida e mostrada de novo. Repinta a janela e o conteúdo inteiros.
@@ -114,7 +115,7 @@ public sealed class AppBarService : IDisposable
                     if (full != _fullscreen)
                     {
                         _fullscreen = full;
-                        var z = full && HideBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
+                        var z = IsBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
                         SetWindowPos(_hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         FullscreenChanged?.Invoke(this, full);
                     }
@@ -144,7 +145,7 @@ public sealed class AppBarService : IDisposable
                     {
                         var wp = (WINDOWPOS*)lParam;
                         if ((wp->flags & SWP_NOZORDER) == 0)
-                            wp->hwndInsertAfter = _fullscreen && HideBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
+                            wp->hwndInsertAfter = IsBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
                     }
                     return result;
                 }

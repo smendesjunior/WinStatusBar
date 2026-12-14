@@ -195,10 +195,13 @@ public sealed partial class ClipWindow : Window, IClipActions
         double sc = (dpi == 0 ? 96 : dpi) / 96.0;
         int w = (int)(WidthDip * sc), h = (int)(HeightDip * sc), m = (int)(8 * sc);
         var wa = mi.rcWork;
+        // Em telas pequenas ou com escala alta, as listas encolhem e rolam dentro da área útil.
+        if (wa.Right - wa.Left > 2 * m) w = Math.Min(w, wa.Right - wa.Left - 2 * m);
+        if (wa.Bottom - wa.Top > 2 * m) h = Math.Min(h, wa.Bottom - wa.Top - 2 * m);
         int x = anchor is null ? pt.X : pt.X - w; // sob o botão: borda direita alinhada a ele, como os painéis
         x = Math.Max(wa.Left + m, Math.Min(x, wa.Right - w - m));
-        int y = pt.Y;
-        if (y + h > wa.Bottom - m) y = Math.Max(wa.Top + m, pt.Y - h - (int)(30 * sc));
+        int y = pt.Y + h > wa.Bottom - m ? pt.Y - h - (int)(30 * sc) : pt.Y;
+        y = Math.Max(wa.Top + m, Math.Min(y, wa.Bottom - h - m));
         appWin.MoveAndResize(new RectInt32(x, y, w, h));
     }
 

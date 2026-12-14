@@ -23,7 +23,7 @@ internal static class HotspotFlyout
 
     public static void Show(Button anchor, Action changed)
     {
-        var root = new StackPanel { Width = 340, Spacing = 10, RequestedTheme = anchor.ActualTheme };
+        var root = new StackPanel { Spacing = 10 };
         var title = new TextBlock { Text = "Hotspot móvel", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         var toggle = new ToggleSwitch { OnContent = "Ativado", OffContent = "Desativado", MinWidth = 0 };
         var head = new Grid(); head.ColumnDefinitions.Add(new ColumnDefinition()); head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -56,8 +56,10 @@ internal static class HotspotFlyout
         root.Children.Add(head); root.Children.Add(status); root.Children.Add(source);
         root.Children.Add(propsHead); root.Children.Add(props); root.Children.Add(editor); root.Children.Add(qrBox);
         root.Children.Add(clients); root.Children.Add(windows);
-        var flyout = new Flyout { Content = new ScrollViewer { Content = root, MaxHeight = 640, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }, Placement = FlyoutPlacementMode.Bottom, ShouldConstrainToRootBounds = false };
-        PopupMaterial.Apply(flyout);
+        var scroll = PanelKit.Body(root, contentWidth: 340);
+        scroll.MaxHeight = 640;
+        var flyout = PanelKit.CreateFlyout(scroll);
+        flyout.Placement = FlyoutPlacementMode.Bottom;
 
         var profiles = new List<ConnectionProfile>();
         NetworkOperatorTetheringManager? manager = null;

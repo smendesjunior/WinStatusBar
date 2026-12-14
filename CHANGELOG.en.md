@@ -7,6 +7,17 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.4.0] - 2026-12-14 · build 20261214222542
+
+### Added
+
+- The Codex quota menu shows the OpenAI API balance as soon as the billing dashboard responds, even when charts are slow or unavailable. Sign in once with billing access. WinStatusBar reuses the session while it remains valid.
+
+### Fixed
+
+- The AI pill matches the height of the search box. Its glow fades smoothly over the title bar below without blocking clicks.
+- Floating panels reserve space for the scrollbar. Network controls, charts and lists resize with the adapter details, and other panels fit the available screen space.
+
 ## [2.3.14] - 2026-12-14 · build 20261214161651
 
 ### Fixed

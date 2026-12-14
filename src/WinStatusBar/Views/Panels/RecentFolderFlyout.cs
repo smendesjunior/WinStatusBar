@@ -26,9 +26,9 @@ internal static class RecentFolderFlyout
         {
             AllowDrop = true, CanDragItems = true, CanReorderItems = false,
             SelectionMode = ListViewSelectionMode.Extended, IsItemClickEnabled = true,
-            Padding = new Thickness(0),
+            Padding = new Thickness(0, 0, PanelKit.ScrollBarSpace, 0),
             ItemsPanel = (ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load(
-                "<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal' MaximumRowsOrColumns='4' ItemWidth='116' ItemHeight='120'/></ItemsPanelTemplate>")
+                "<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsWrapGrid Orientation='Horizontal' MaximumRowsOrColumns='4' ItemWidth='115' ItemHeight='120'/></ItemsPanelTemplate>")
         };
         ScrollViewer.SetVerticalScrollBarVisibility(grid, ScrollBarVisibility.Visible);
         ScrollViewer.SetHorizontalScrollBarVisibility(grid, ScrollBarVisibility.Disabled);
@@ -101,7 +101,8 @@ internal static class RecentFolderFlyout
         content.Children.Add(body); Grid.SetRow(grid, 1); content.Children.Add(grid);
         grid.SizeChanged += (_, _) =>
         {
-            if (grid.ItemsPanelRoot is ItemsWrapGrid wrap) wrap.ItemWidth = Math.Max(60, (grid.ActualWidth - 16) / 4);
+            if (grid.ItemsPanelRoot is ItemsWrapGrid wrap)
+                wrap.ItemWidth = Math.Max(60, (grid.ActualWidth - grid.Padding.Right) / 4);
         };
         flyout = new FolderPopupWindow(title, content, () => _ = LoadAsync(), () => loading?.Cancel());
         bool dragging = false;

@@ -44,19 +44,23 @@
                         <Style TargetType="FlyoutPresenter">
                             <Setter Property="MinWidth" Value="440" />
                             <Setter Property="MaxWidth" Value="680" />
-                            <Setter Property="Padding" Value="6,10,6,6" />
+                            <Setter Property="Padding" Value="6,10,20,6" />
+                            <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled" />
+                            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
                             <Setter Property="Background" Value="Transparent" />
                             <Setter Property="CornerRadius" Value="8" />
                         </Style>
                     </Flyout.FlyoutPresenterStyle>
-                    <StackPanel Spacing="4">
+                    <StackPanel Spacing="4" MaxWidth="620">
                         <!-- Cabeçalho: título e modo das cotas (Restante | Usado) -->
                         <Grid Margin="14,2,10,6">
-                            <TextBlock x:Uid="U7584ac0ba1ad38" Text="Tarefa exibida na barra" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                            <StackPanel x:Name="QuotaModeSwitch" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Uid="U7584ac0ba1ad38" Text="Tarefa exibida na barra" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <StackPanel x:Name="QuotaModeSwitch" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" />
                         </Grid>
                         <ListView ItemsSource="{x:Bind VM.AgentOptions, Mode=OneWay}" SelectionMode="None" IsItemClickEnabled="True" ItemClick="OnAgentOptionClick" Padding="0"
-                                  ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Width="620">
+                                  ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                  ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
                             <ListView.ItemContainerStyle>
                                 <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
                                     <Setter Property="Padding" Value="14,10" />
@@ -145,12 +149,12 @@
 
                 <!-- A. Agente de IA -->
                 <!-- Mesmo visual da pílula "Pergunte à sua IA" (fundo e contorno pintados em PaintAgentCard). -->
-                <Border x:Name="AgentModule" Margin="0,4,2,4" CornerRadius="18" BorderThickness="1">
+                <Border x:Name="AgentModule" Height="36" VerticalAlignment="Center" Margin="0,0,2,0" CornerRadius="18" BorderThickness="1">
                     <Grid>
                         <Border CornerRadius="17" Background="{ThemeResource AccentFillColorDefaultBrush}"
                                 Opacity="{x:Bind VM.AgentTintOpacity, Mode=OneWay}" IsHitTestVisible="False" />
                         <Button x:Uid="U24ffaad224b550" Style="{StaticResource BarButton}" Flyout="{StaticResource SessionsFlyout}"
-                                Margin="0" Padding="12,2" CornerRadius="17" HorizontalAlignment="Stretch"
+                                Margin="0" Padding="12,0" BorderThickness="0" CornerRadius="17" HorizontalAlignment="Stretch"
                                 ToolTipService.ToolTip="{x:Bind VM.AgentTooltip, Mode=OneWay}" AutomationProperties.Name="Agente de IA">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Grid Width="17" Height="17" VerticalAlignment="Center">

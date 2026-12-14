@@ -14,7 +14,8 @@ public sealed partial class BarWindow
     private void BuildPluginSuggestions(StackPanel composer)
     {
         _pluginChoices=new StackPanel{Spacing=2};
-        _pluginScroller=new ScrollViewer{Content=_pluginChoices,MaxHeight=180,Visibility=Visibility.Collapsed};
+        _pluginScroller=CreateChatScroll(_pluginChoices, 180);
+        _pluginScroller.Visibility=Visibility.Collapsed;
         composer.Children.Add(_pluginScroller);
     }
     private async void RefreshPluginSuggestions()
@@ -36,7 +37,8 @@ public sealed partial class BarWindow
         _pluginChoices.Children.Clear();
         foreach(var plugin in _plugins.Where(p=>p.Name.Contains(match.Groups[1].Value,StringComparison.OrdinalIgnoreCase)||p.DisplayName.Contains(match.Groups[1].Value,StringComparison.OrdinalIgnoreCase)).Take(12))
         {
-            var button=new Button{Content=$"@{plugin.Name} · {plugin.DisplayName}",HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Left};
+            var label=new TextBlock { Text=$"@{plugin.Name} · {plugin.DisplayName}", TextWrapping=TextWrapping.Wrap };
+            var button=new Button{Content=label,HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Left};
             button.Click+=(_,_)=>
             {
                 if(_panelInput is null)return;
@@ -77,7 +79,7 @@ public sealed partial class BarWindow
                 ct.ThrowIfCancellationRequested();
                 if(DialogRoot is not {} root){completion.TrySetResult(false);return;}
                 dialog=new ContentDialog{XamlRoot=root,Title=title,
-                    Content=new ScrollViewer{MaxHeight=360,Content=new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap}},
+                    Content=CreateChatScroll(new TextBlock{Text=text,TextWrapping=TextWrapping.Wrap}, 360),
                     PrimaryButtonText="Autorizar",CloseButtonText="Cancelar",DefaultButton=ContentDialogButton.Close};
                 completion.TrySetResult(await dialog.ShowAsync()==ContentDialogResult.Primary&&!ct.IsCancellationRequested);
             }
@@ -119,7 +121,7 @@ public sealed partial class BarWindow
                 var always=new CheckBox{Content="Sempre permitir estes conectores no chat da barra"};
                 content.Children.Add(always);
                 content.Children.Add(new TextBlock{Text="Ao autorizar, o pedido continua na mesma conversa com o conector liberado.",TextWrapping=TextWrapping.Wrap,Opacity=0.7});
-                var dialog=new ContentDialog{XamlRoot=root,Title="Usar conectores",Content=new ScrollViewer{MaxHeight=360,Content=content},
+                var dialog=new ContentDialog{XamlRoot=root,Title="Usar conectores",Content=CreateChatScroll(content, 360),
                     PrimaryButtonText="Autorizar e continuar",CloseButtonText="Agora não",DefaultButton=ContentDialogButton.Primary};
                 bool ok=await dialog.ShowAsync()==ContentDialogResult.Primary;
                 completion.TrySetResult((ok,always.IsChecked==true));
@@ -190,7 +192,7 @@ public sealed partial class BarWindow
                 }
                 // Sem o painel: como "Cancelar" (nenhuma resposta).
                 if(DialogRoot is not {} root){completion.TrySetResult(new JsonObject{["answers"]=new JsonObject()});return;}
-                dialog=new ContentDialog{XamlRoot=root,Title="Pergunta do Codex",Content=new ScrollViewer{Content=content,MaxHeight=400},PrimaryButtonText="Responder",CloseButtonText="Cancelar"};
+                dialog=new ContentDialog{XamlRoot=root,Title="Pergunta do Codex",Content=CreateChatScroll(content, 400),PrimaryButtonText="Responder",CloseButtonText="Cancelar"};
                 var result=await dialog.ShowAsync();var answers=new JsonObject();
                 if(result==ContentDialogResult.Primary&&!ct.IsCancellationRequested)foreach(var pair in fields)answers[pair.Key]=new JsonObject{["answers"]=new JsonArray(pair.Value.Text)};
                 completion.TrySetResult(new JsonObject{["answers"]=answers});

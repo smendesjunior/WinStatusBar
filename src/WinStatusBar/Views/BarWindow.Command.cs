@@ -228,7 +228,7 @@ public sealed partial class BarWindow
             else { SetForegroundWindow(_hwnd); ShowPanel(); }
         };
         CommandHost.Children.Add(_commandTrigger);
-        _commandGlow = new ContourGlow(pill, 18f); // brilho próprio enquanto a barra de comando trabalha
+        _commandGlow = new ContourGlow(pill, 18f, AppBar!); // brilho próprio enquanto a barra de comando trabalha
 
         BuildPanel();
         UpdateTargetUi();
@@ -271,7 +271,7 @@ public sealed partial class BarWindow
     {
         if (_commandLabel is null) return;
         CommandHost.Visibility = _settings.Current.CommandBar ? Visibility.Visible : Visibility.Collapsed;
-        if (_commandGlow is not null) { _commandGlow.Enabled = _settings.Current.AgentGlow; _commandGlow.UpdateColors(); _commandGlow.SetActive(_running); }
+        if (_commandGlow is not null) { _commandGlow.Enabled = _settings.Current.AgentGlow && _settings.Current.CommandBar; _commandGlow.UpdateColors(); _commandGlow.SetActive(_running); }
         _catalogs.Remove(T.Api); // a configuração da API pode ter mudado
         ConversationStore.CustomFolder = _settings.Current.CommandHistoryFolder;
         // Conversas antigas da raiz vão para a pasta de cada serviço (uma vez; seguro repetir).
@@ -547,6 +547,16 @@ public sealed partial class BarWindow
     }
 
     // ------------------------------------------------------------------ painel persistente
+    // A faixa da barra de rolagem fica fora dos cartões, inclusive nos diálogos e nas sugestões do chat.
+    private static ScrollViewer CreateChatScroll(FrameworkElement content, double maxHeight = double.PositiveInfinity) => new()
+    {
+        Content = content, MaxHeight = maxHeight,
+        Padding = new Thickness(0, 0, PanelKit.ScrollBarSpace, 0),
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+    };
+
     /// <summary>
     /// Estrutura no estilo da janela compacta do ChatGPT: cabeçalho, conversa rolável (com cartão de andamento)
     /// e o campo fixo embaixo. As linhas Auto nunca são cortadas; só a conversa encolhe e rola.
@@ -614,12 +624,10 @@ public sealed partial class BarWindow
         body.Children.Add(header);
 
         // Conversa: balões e cartão de andamento. Sem altura máxima própria: a janela limita e só esta área rola.
-        _chatList = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 12, 0) };
-        _chatScroll = new ScrollViewer
-        {
-            Content = _chatList, Margin = new Thickness(0, 10, 0, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Visibility = Visibility.Collapsed,
-        };
+        _chatList = new StackPanel { Spacing = 12 };
+        _chatScroll = CreateChatScroll(_chatList);
+        _chatScroll.Margin = new Thickness(0, 10, 0, 0);
+        _chatScroll.Visibility = Visibility.Collapsed;
         _chatScroll.ViewChanged += OnChatViewChanged;
         Grid.SetRow(_chatScroll, 1);
         body.Children.Add(_chatScroll);
@@ -2163,7 +2171,7 @@ public sealed partial class BarWindow
             card.Tapped += (_, e) => { if (e.OriginalSource is DependencyObject d && IsInside(d, del)) return; flyout?.Hide(); LoadConversation(s); };
             items.Children.Add(card);
         }
-        body.Children.Add(new ScrollViewer { Content = items, MaxHeight = 460, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled });
+        body.Children.Add(CreateChatScroll(items, 460));
 
         if (list.Count > 0)
         {
@@ -2204,7 +2212,7 @@ public sealed partial class BarWindow
             };
             body.Children.Add(clear);
         }
-        flyout = PanelKit.CreateFlyout(body, () => { }, () => { });
+        flyout = PanelKit.CreateFlyout(body);
         flyout.Placement = FlyoutPlacementMode.BottomEdgeAlignedRight;
         flyout.ShowAt(anchor);
     }
@@ -2290,7 +2298,7 @@ public sealed partial class BarWindow
         row.Children.Add(avatar); row.Children.Add(view.Root);
         _chatList!.Children.Add(new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Stretch, MaxWidth = ChatWidth - 12,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(4, 2, 4, 2),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Child = row,
         });
@@ -2337,7 +2345,10 @@ public sealed partial class BarWindow
                 dp.SetText(_raw);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
             };
-            var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var footer = new Grid { ColumnSpacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
+            footer.ColumnDefinitions.Add(new ColumnDefinition());
+            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(copy, 1);
             footer.Children.Add(_meta); footer.Children.Add(copy);
             Root.Children.Add(_header);
             Root.Children.Add(_content);

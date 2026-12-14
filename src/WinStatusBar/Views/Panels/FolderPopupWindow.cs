@@ -41,6 +41,7 @@ internal sealed class FolderPopupWindow
         double scale = anchor?.XamlRoot?.RasterizationScale ?? 1;
         int width = (int)Math.Round(512 * scale), height = (int)Math.Round(640 * scale);
         var work = display.WorkArea;
+        width = Math.Min(width, work.Width);
         height = Math.Min(height, work.Height);
         int x = work.X + work.Width - width, y = work.Y;
         if (anchor is not null && owner != IntPtr.Zero && GetWindowRect(owner, out var rect))
@@ -55,6 +56,11 @@ internal sealed class FolderPopupWindow
         // Resize the client, not the outer window: DWM borders also consume pixels at each DPI.
         _window.AppWindow.ResizeClient(new SizeInt32(width, height));
         var outer = _window.AppWindow.Size;
+        if (outer.Width > work.Width || outer.Height > work.Height)
+        {
+            _window.AppWindow.Resize(new SizeInt32(Math.Min(outer.Width, work.Width), Math.Min(outer.Height, work.Height)));
+            outer = _window.AppWindow.Size;
+        }
         x = Math.Clamp(x, work.X, Math.Max(work.X, work.X + work.Width - outer.Width));
         y = Math.Clamp(y, work.Y, Math.Max(work.Y, work.Y + work.Height - outer.Height));
         _window.AppWindow.Move(new PointInt32(x, y));

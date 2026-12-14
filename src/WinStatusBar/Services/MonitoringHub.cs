@@ -831,10 +831,10 @@ public sealed class MonitoringHub : IDisposable
         var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
         var meta = new List<string>();
         if (account.Plan is { } plan) meta.Add(plan);
-        if (kind == AgentKind.Codex && OpenAiDashboardSession.Current is { } snap)
+        if (kind == AgentKind.Codex && OpenAiDashboardSession.Display is { } snap)
         {
             meta.Add("API " + (snap.Balance is { } balance ? "US$ " + balance.ToString("N2", pt) : "saldo n/d"));
-            meta.Add("usado US$ " + snap.Days.Sum(d => d.Cost).ToString("N2", pt));
+            if (snap.Days.Count > 0) meta.Add("usado US$ " + snap.Days.Sum(d => d.Cost).ToString("N2", pt));
         }
         else if (kind == AgentKind.Claude && Views.ClaudeApiUsageView.OverviewMeta(_settings.Current, _settings.Current.ApiUsageRefreshMinutes) is { } claudeApi)
             meta.Add(claudeApi); // Claude API (2.0.x): gastos dos relatórios da Anthropic, como a OpenAI API no Codex

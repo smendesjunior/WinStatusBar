@@ -761,15 +761,18 @@ public sealed partial class BarWindow : Window
     /// <summary>Detalhes das cotas do Gemini (plano Google) ou dos créditos do Copilot (assinatura Microsoft).</summary>
     private Flyout CreateExtraQuotaFlyout(string id)
     {
-        var host = new StackPanel { Spacing = 10, Width = Views.Panels.PanelKit.Width };
+        var host = new StackPanel { Spacing = 10 };
         StackPanel Row(string title, double used, string reset)
         {
             bool remaining = _settings.Current.QuotaMode == Core.Settings.QuotaDisplay.Remaining;
             double shown = remaining ? 100 - used : used;
             var row = new StackPanel { Spacing = 4 };
-            var head = new Grid();
-            head.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            head.Children.Add(new TextBlock { Text = $"{Math.Round(shown):0} % {(remaining ? "restante" : "usado")}", FontSize = 13, HorizontalAlignment = HorizontalAlignment.Right });
+            var head = new Grid { ColumnSpacing = 10 };
+            head.ColumnDefinitions.Add(new ColumnDefinition());
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            var percent = new TextBlock { Text = $"{Math.Round(shown):0} % {(remaining ? "restante" : "usado")}", FontSize = 13 };
+            Grid.SetColumn(percent, 1); head.Children.Add(percent);
             row.Children.Add(head);
             row.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = shown, Height = 4 });
             if (reset.Length > 0) row.Children.Add(Views.Panels.PanelKit.Caption(reset, 12));
@@ -884,7 +887,7 @@ public sealed partial class BarWindow : Window
             host.Children.Add(buttons);
         }
         void Changed() => DispatcherQueue.TryEnqueue(Build);
-        return Views.Panels.PanelKit.CreateFlyout(host,
+        return PanelKit.CreateFlyout(PanelKit.Body(host),
             () => { Build(); if (id == "gemini") { GoogleUsageSession.Changed += Changed; GoogleUsageSession.BeginLive(); } else if (id == "qira") Core.Ai.QiraBridge.QuotaChanged += Changed; else if (id == "antigravity") AntigravityQuotaSession.Changed += Changed; else MicrosoftCreditsSession.Changed += Changed; },
             () => { if (id == "gemini") { GoogleUsageSession.Changed -= Changed; GoogleUsageSession.EndLive(); } else if (id == "qira") Core.Ai.QiraBridge.QuotaChanged -= Changed; else if (id == "antigravity") AntigravityQuotaSession.Changed -= Changed; else MicrosoftCreditsSession.Changed -= Changed; });
     }
@@ -910,14 +913,18 @@ public sealed partial class BarWindow : Window
         };
         var presenter = new Style(typeof(FlyoutPresenter));
         presenter.Setters.Add(new Setter(FlyoutPresenter.BackgroundProperty, new SolidColorBrush(Colors.Transparent)));
-        presenter.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, new Thickness(16, 14, 16, 14)));
+        // O cartão do rodapé avança sobre as margens. A rolagem do presenter precisa de espaço além dele.
+        const double footerPadding = 14;
+        presenter.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, new Thickness(16, 14, footerPadding + PanelKit.ScrollBarSpace, 14)));
+        presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
+        presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
         presenter.Setters.Add(new Setter(FlyoutPresenter.MinWidthProperty, 360d));
         presenter.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, 840d));
         // Altura até o fim da área de trabalho deste monitor (o padrão do WinUI corta em ~760 pontos e põe barra de rolagem
         // mesmo com espaço sobrando); só rola se o conteúdo não couber na tela.
         var screen = CurrentMonitor();
         double maxHeight = screen is null ? 1000 : (screen.Work.Bottom - screen.Work.Top) * 96.0 / screen.Dpi - 16;
-        presenter.Setters.Add(new Setter(FlyoutPresenter.MaxHeightProperty, Math.Max(600, maxHeight)));
+        presenter.Setters.Add(new Setter(FlyoutPresenter.MaxHeightProperty, Math.Max(0, maxHeight)));
         presenter.Setters.Add(new Setter(FlyoutPresenter.CornerRadiusProperty, new CornerRadius(8)));
         flyout.FlyoutPresenterStyle = presenter;
         // Conteúdo montado na abertura (dados atuais) e atualizado enquanto o menu estiver aberto.
@@ -938,12 +945,11 @@ public sealed partial class BarWindow : Window
             var stack = new StackPanel { Spacing = 12 };
             if (block is not null) stack.Children.Add(block);
             if (section is not null) stack.Children.Add(section);
-            const double pad = 14; // o fundo do cartão avança pela margem do menu; o conteúdo fica alinhado com as colunas
             return new Border
             {
                 Child = stack,
-                Padding = new Thickness(pad, 12, pad, 12),
-                Margin = new Thickness(-pad, 6, -pad, 0),
+                Padding = new Thickness(footerPadding, 12, footerPadding, 12),
+                Margin = new Thickness(-footerPadding, 6, -footerPadding, 0),
                 CornerRadius = new CornerRadius(8),
                 BorderThickness = new Thickness(1),
                 Background = Services.ThemeBrushes.ForTheme("CardBackgroundFillColorSecondaryBrush", Root.RequestedTheme),
@@ -983,12 +989,15 @@ public sealed partial class BarWindow : Window
                 else
                 {
                     // Compact screens switch sections instead of shrinking text or clipping content.
-                    var sections = new Pivot { Width = 400, RequestedTheme = Root.RequestedTheme };
+                    // As margens internas de cada guia comportam a moldura do rodapé e os 380 DIPs de cada coluna.
+                    const double inset = 16;
+                    var itemMargin = new Thickness(inset, 0, inset, 0);
+                    var sections = new Pivot { Width = QuotaDetailsView.ContentWidth + 2 * inset + 2, RequestedTheme = Root.RequestedTheme };
                     resume = new ContentControl { Content = Resume() };
                     var codexPage = new StackPanel { Spacing = 12 };
                     codexPage.Children.Add(quota); codexPage.Children.Add(resume);
-                    sections.Items.Add(new PivotItem { Header = kind == Core.Ai.AgentKind.Codex ? "Codex" : "Claude", Content = codexPage });
-                    sections.Items.Add(new PivotItem { Header = apiName, Content = api });
+                    sections.Items.Add(new PivotItem { Header = kind == Core.Ai.AgentKind.Codex ? "Codex" : "Claude", Margin = itemMargin, Content = codexPage });
+                    sections.Items.Add(new PivotItem { Header = apiName, Margin = itemMargin, Content = api });
                     flyout.Content = sections;
                     timer.Start();
                     return;

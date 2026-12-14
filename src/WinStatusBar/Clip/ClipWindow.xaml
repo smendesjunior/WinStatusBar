@@ -138,8 +138,9 @@
             </Grid>
             <!-- Filtros por categoria (so as categorias presentes no historico) -->
             <Grid x:Name="ClipCategoryBar" Grid.Row="1" Margin="-4,0,-4,0" ColumnSpacing="2" />
+            <!-- O controle usa a margem direita para a rolagem. Os itens ficam recuados pelo Padding interno. -->
             <ListView x:Name="ClipList" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipList_ItemClick"
-                      ItemTemplateSelector="{StaticResource ClipSelector}" Padding="0,2,0,12" Margin="-4,0,-4,0">
+                      ItemTemplateSelector="{StaticResource ClipSelector}" Padding="0,2,16,12" Margin="-4,0,-16,0">
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem">
                         <Setter Property="Padding" Value="0" />
@@ -186,7 +187,7 @@
             <!-- Emojis vêm da folha pré-desenhada (EmojiAtlas): rolar só move imagens prontas. O texto fica como reserva
                  até a folha existir. Sem placeholders de rolagem (nada de células brancas). -->
             <GridView x:Name="EmojiGrid" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="True" ItemClick="EmojiGrid_ItemClick"
-                      Padding="0" Margin="-4,0,-4,0" ShowsScrollingPlaceholders="False">
+                      Padding="0,0,20,0" Margin="-4,0,-16,0" ShowsScrollingPlaceholders="False">
                 <GridView.ItemContainerTransitions><TransitionCollection /></GridView.ItemContainerTransitions>
                 <GridView.ItemTemplate>
                     <DataTemplate x:DataType="local:EmojiVM">

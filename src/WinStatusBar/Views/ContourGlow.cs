@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI;
+using WinStatusBar.Services;
 
 namespace WinStatusBar.Views;
 
@@ -18,7 +19,7 @@ namespace WinStatusBar.Views;
 /// ("linear infinite"): as cores deslizam na horizontal. Aqui, cada camada é um único gradiente contínuo (sem emendas):
 /// • linha: borda leve com o gradiente, no contorno inteiro;
 /// • brilho: o mesmo gradiente desfocado, nascendo na borda e esmaecendo para dentro do elemento;
-/// • halo: um contorno curto por fora, que cabe nos ~6 px livres em volta dos módulos sem ser cortado.
+/// • halo: um contorno suave que continua sobre o título da janela abaixo da barra.
 /// Duas direções: linha e halo deslizam para um lado e o brilho para o outro, com ciclos de tamanhos diferentes, e o
 /// brilho respira devagar; assim o padrão não se repete. Anda pelo relógio único da barra (FrameClock) e respeita
 /// "Efeitos de animação" do Windows.
@@ -28,7 +29,7 @@ namespace WinStatusBar.Views;
 /// enquanto uma IA trabalhava. O gradiente varia ao longo de centenas de pixels e o desfoque é de poucos pixels, então
 /// "gradiente × contorno desfocado" fica igual a "contorno colorido desfocado".
 /// </summary>
-internal sealed class ContourGlow
+internal sealed class ContourGlow : IDisposable
 {
     /// <summary>Ordem do gradiente do original: color-1, color-5, color-3, color-4, color-2 (hsl(… 100% 63%)).</summary>
     private static readonly Color[] Rainbow =
@@ -48,8 +49,8 @@ internal sealed class ContourGlow
     private const float BlurAmount = 5f;        // brilho macio para dentro
     private const float GlowStroke = 13f;       // faixa desfocada sobre a borda: só a metade de dentro aparece
     private const float LineWidth = 1f;
-    // Halo: mesmo alcance (~7 px), mas com mais desfoque e traço mais fino, para ir sumindo em vez de marcar o limite.
-    private const float OuterPad = 9f, OuterBlur = 2.1f, OuterStroke = 1.2f, OuterGrow = 0.6f;
+    // Deixa mais de três desvios do desfoque livres para o halo chegar a zero na borda da máscara.
+    private const float OuterPad = 12f, OuterBlur = 3.3f, OuterStroke = 1.9f, OuterGrow = 0.6f;
     private const float PixelsPerSecond = 156f; // 1,2× a velocidade anterior (pedido de 08/11/2026)
 
     private readonly FrameworkElement _element;
@@ -62,6 +63,9 @@ internal sealed class ContourGlow
     private readonly CompositionRoundedRectangleGeometry _geometry;
     private readonly CompositionLinearGradientBrush _lineBrush, _glowBrush, _outerBrush;
     private Canvas? _outerHost;
+    private readonly AppBarService _bar;
+    private GlowOverflowWindow? _overflow;
+    private bool _disposed, _overflowFailed;
     private Vector3 _placed = new(float.NaN);
     private bool _active, _running, _attached;
     private Vector2 _size;
@@ -69,8 +73,11 @@ internal sealed class ContourGlow
 
     public bool Enabled { get; set; } = true;
 
-    public ContourGlow(FrameworkElement element, float cornerRadius)
+    public ContourGlow(FrameworkElement element, float cornerRadius, AppBarService bar)
     {
+        _bar = bar;
+        _bar.Positioned += OnPositioned;
+        _bar.FullscreenChanged += OnFullscreenChanged;
         _element = element; _corner = cornerRadius;
         _c = ElementCompositionPreview.GetElementVisual(element).Compositor;
         _geometry = _c.CreateRoundedRectangleGeometry();
@@ -90,7 +97,7 @@ internal sealed class ContourGlow
         // Inscrito só enquanto o elemento está na tela: o evento é estático, e uma barra fechada (troca de monitor,
         // configurações aplicadas) ficaria presa na memória por ele.
         element.Loaded += (_, _) => { DeviceReplaced -= OnDeviceReplaced; DeviceReplaced += OnDeviceReplaced; };
-        element.Unloaded += (_, _) => DeviceReplaced -= OnDeviceReplaced;
+        element.Unloaded += (_, _) => { DeviceReplaced -= OnDeviceReplaced; Update(restart: false); };
         if (element.IsLoaded) DeviceReplaced += OnDeviceReplaced;
 
         if (element.IsLoaded) Attach(); else element.Loaded += (_, _) => Attach();
@@ -194,7 +201,7 @@ internal sealed class ContourGlow
 
     private void Attach()
     {
-        if (_attached) return;
+        if (_attached) { Update(restart: true); return; }
         _attached = true;
         ElementCompositionPreview.SetElementChildVisual(_element, _root);
         // Primeiro Grid acima do elemento e de qualquer ScrollViewer (dentro do conteúdo da janela): não recorta o halo.
@@ -215,6 +222,20 @@ internal sealed class ContourGlow
             ElementCompositionPreview.SetElementChildVisual(_outerHost, _outerRoot);
         }
         Update(restart: true);
+    }
+
+    private void OnPositioned(object? sender, EventArgs e) => Update(restart: true);
+    private void OnFullscreenChanged(object? sender, bool full) => Update(restart: false);
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _bar.Positioned -= OnPositioned;
+        _bar.FullscreenChanged -= OnFullscreenChanged;
+        DeviceReplaced -= OnDeviceReplaced;
+        SetActive(false);
+        _overflow?.Close();
+        _overflow = null;
     }
 
     public void SetActive(bool active) { _active = active; Update(restart: false); }
@@ -240,8 +261,30 @@ internal sealed class ContourGlow
             var p = _element.TransformToVisual(_outerHost).TransformPoint(new Windows.Foundation.Point(0, 0));
             var offset = new Vector3((float)p.X - OuterPad, (float)p.Y - OuterPad, 0);
             if (offset != _placed) { _outerRoot.Offset = offset; _placed = offset; }
+            PlaceOverflow();
         }
-        catch (ArgumentException) { } // fora da árvore por um instante (reorganização dos módulos)
+        catch (ArgumentException) { _overflow?.HideStrip(); } // reorganização dos módulos
+    }
+
+    private void PlaceOverflow()
+    {
+        if (_overflowFailed || _element.XamlRoot is not { ContentIslandEnvironment: { } island } root || _bar.CurrentRect.Height <= 0) return;
+        var size = _outerRoot.Size;
+        var bounds = _element.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(-OuterPad, -OuterPad, size.X, size.Y));
+        var bar = _bar.CurrentRect;
+        var slice = GlowSlice.Below(bar.Width, bar.Height, bounds.X, bounds.Y, bounds.Width, bounds.Height, root.RasterizationScale);
+        if (slice is null) { _overflow?.HideStrip(); return; }
+        try
+        {
+            _overflow ??= new GlowOverflowWindow(Microsoft.UI.Win32Interop.GetWindowFromWindowId(island.AppWindowId), _outerRoot);
+            _overflow.ShowStrip(bar.Left, bar.Bottom, slice.Value, size);
+        }
+        catch (Exception ex)
+        {
+            _overflowFailed = true;
+            _overflow?.HideStrip();
+            App.Log("Brilho abaixo da barra: " + ex.Message);
+        }
     }
 
     // Animação pelo relógio único da barra (FrameClock, ~32 quadros/s): os valores só mudam a cada quadro dele. Antes
@@ -272,12 +315,14 @@ internal sealed class ContourGlow
         foreach (var slide in _slides) slide.Brush.Offset = new Vector2((float)(slide.Distance * FrameClock.Phase(t, slide.Seconds)), 0);
         _glowRoot.Opacity = Breath(t, 7.3, _breathe.Glow);
         _outerRoot.Opacity = Breath(t, 9.1, _breathe.Outer);
+        if (_overflow is not null) _overflow.Halo.Opacity = _outerRoot.Opacity;
     }
 
     private void Update(bool restart)
     {
         var size = new Vector2((float)_element.ActualWidth, (float)_element.ActualHeight);
-        bool on = _active && Enabled && AnimationGate.Allowed && _attached && _element.Visibility == Visibility.Visible && size.X > 20 && size.Y > 10;
+        bool on = !_disposed && _active && Enabled && AnimationGate.Allowed && !_bar.IsBehindFullscreen
+            && _attached && _element.IsLoaded && _element.Visibility == Visibility.Visible && size.X > 20 && size.Y > 10;
         if (!on)
         {
             if (_running)
@@ -289,6 +334,7 @@ internal sealed class ContourGlow
             }
             _root.IsVisible = false;
             _outerRoot.IsVisible = false;
+            _overflow?.HideStrip();
             return;
         }
         if (_running && !restart && size == _size) return;

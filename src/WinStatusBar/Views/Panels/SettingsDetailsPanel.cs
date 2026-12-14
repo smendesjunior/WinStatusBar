@@ -102,14 +102,7 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(display, "Configurações de tela do Windows");
         display.Click += (_, _) => open("ms-settings:display");
         body.Children.Add(display);
-        var scroll = PanelKit.Body(body);
-        // WinUI scrollbars overlay the viewport. Keep a dedicated lane outside
-        // the cards, including when the scrollbar expands on pointer hover.
-        scroll.Width = 480;
-        body.Width = 460;
-        body.HorizontalAlignment = HorizontalAlignment.Left;
-        body.Margin = new Thickness(0, 0, 20, 0);
-        Content = scroll;
+        Content = PanelKit.Body(body, contentWidth: 460);
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(1); // além dos eventos nativos do orquestrador
         _timer.Tick += (_, _) => Render(_updates.Read());

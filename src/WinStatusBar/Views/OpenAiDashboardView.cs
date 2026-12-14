@@ -19,11 +19,11 @@ internal sealed class OpenAiDashboardView : Grid
     private static OpenAiDashboardView? _windowView;
     private static Windows.Graphics.RectInt32 _visibleBounds = new(100, 100, 1100, 800);
     private static bool _interactive;
-    private bool _syncing, _gotUsage, _gotCosts, _billingRequested;
+    private DashboardReading? _reading;
     private readonly WebView2 _web = new() { MinHeight = 300 };
     private readonly TextBlock _status = PanelKit.Caption("Painel oficial · platform.openai.com", 11);
     private bool _initialized, _closed;
-    private string _page = Usage;
+    private string _page = Billing;
     public OpenAiDashboardView(bool expanded = false)
     {
         RowSpacing = 6;
@@ -33,8 +33,8 @@ internal sealed class OpenAiDashboardView : Grid
         var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         void Add(string label, Action action) { var b = new Button { Content = label, FontSize = 12, Padding = new Thickness(8, 4, 8, 4) }; b.Click += (_, _) => action(); toolbar.Children.Add(b); }
         Add("Uso", () => Navigate(Usage));
-        Add("Saldo", () => Navigate(Billing));
-        Add("↻", () => _web.CoreWebView2?.Reload());
+        Add("Saldo", () => BeginSync(Billing));
+        Add("↻", () => BeginSync(_page));
         if (!expanded) Add("Entrar / ampliar ↗", () => ShowWindow(_page));
         Children.Add(toolbar);
         Grid.SetRow(_status, 1); Children.Add(_status);
@@ -65,22 +65,29 @@ internal sealed class OpenAiDashboardView : Grid
                 try
                 {
                     var uri = new Uri(e.Request.Uri);
-                    if (e.Request.Method != "GET" || !OpenAiDashboardSession.Accepts(uri) || e.Response.StatusCode != 200) return;
+                    if (_closed || _reading is not { } reading || e.Request.Method != "GET" ||
+                        !DashboardReading.Accepts(uri) || e.Response.StatusCode != 200) return;
                     using var content = await e.Response.GetContentAsync();
                     using var reader = new StreamReader(content.AsStreamForRead());
-                    OpenAiDashboardSession.Observe(uri, await reader.ReadToEndAsync());
-                    if (uri.AbsolutePath.EndsWith("completions")) _gotUsage = true;
-                    if (uri.AbsolutePath.EndsWith("costs")) _gotCosts = true;
-                    if (_syncing && _gotUsage && _gotCosts && !_billingRequested)
+                    string json = await reader.ReadToEndAsync();
+                    if (_closed || reading != _reading) return; // saiu da conta, pausou ou iniciou outra leitura
+                    if (reading.Observe(uri, json) is not { } result) return;
+                    OpenAiDashboardSession.Publish(result, reading.Complete);
+                    if (reading.Complete)
                     {
-                        _billingRequested = true;
-                        await Task.Delay(500);
-                        if (!_closed) Navigate(Billing);
-                    }
-                    if (_syncing && uri.AbsolutePath.EndsWith("credit_grants"))
-                    {
-                        _syncing = false; _status.Text = "Saldo e gráficos sincronizados com o menu.";
+                        _status.Text = "Saldo e gráficos sincronizados com o menu.";
+                        _reading = null;
                         CloseBackgroundWindow();
+                    }
+                    else
+                    {
+                        _status.Text = $"Saldo disponível · US$ {result.Balance:N2}";
+                        // Deixe o faturamento aberto para quem entrou. Só a janela de fundo busca os gráficos sozinha.
+                        if (!_interactive && _page == Billing)
+                        {
+                            await Task.Delay(500);
+                            if (!_closed && !_interactive && reading == _reading && _page == Billing) Navigate(Usage);
+                        }
                     }
                 }
                 catch (Exception ex) { App.Log("Métricas do painel OpenAI: " + ex.Message); }
@@ -103,7 +110,7 @@ internal sealed class OpenAiDashboardView : Grid
                 e.Handled = true;
                 if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && uri.Scheme == "https") _web.CoreWebView2.Navigate(uri.AbsoluteUri);
             };
-            _web.CoreWebView2.Navigate(_page);
+            if (_reading is not null) _web.CoreWebView2.Navigate(_page);
         }
         catch (Exception ex) { _environment = null; _status.Text = "Painel web indisponível: " + ex.Message; }
     }
@@ -111,10 +118,10 @@ internal sealed class OpenAiDashboardView : Grid
     public static bool Enabled => File.Exists(EnabledFile);
     public static void Refresh()
     {
-        if (!Enabled || _interactive || _windowView?._syncing == true) return;
-        ShowWindow(Usage, true);
+        if (!Enabled || _interactive || _windowView?._reading is not null) return;
+        ShowWindow(Billing, true);
     }
-    internal static void ShowWindow(string page = Usage, bool background = false)
+    internal static void ShowWindow(string page = Billing, bool background = false)
     {
         if (_window is not null)
         {
@@ -125,7 +132,7 @@ internal sealed class OpenAiDashboardView : Grid
                 _window.AppWindow.IsShownInSwitchers = true;
                 _window.Activate();
             }
-            _windowView?.BeginSync(); return;
+            _windowView?.BeginSync(page); return;
         }
         var view = new OpenAiDashboardView(true) { _page = page, Padding = new Thickness(12) };
         _windowView = view;
@@ -155,22 +162,25 @@ internal sealed class OpenAiDashboardView : Grid
             if (_interactive) _visibleBounds = new(window.AppWindow.Position.X, window.AppWindow.Position.Y, window.AppWindow.Size.Width, window.AppWindow.Size.Height);
             _interactive = false;
         };
-        window.Closed += (_, _) => { view._closed = true; view._web.Close(); _window = null; _windowView = null; };
-        view.BeginSync();
+        window.Closed += (_, _) =>
+        {
+            view._closed = true; view._web.Close(); _window = null; _windowView = null;
+            // Após o login, complete os gráficos em segundo plano, sem tirar a página de saldo da tela.
+            if (view._reading is { HasCredit: true } && Enabled) window.DispatcherQueue.TryEnqueue(Refresh);
+        };
+        view.BeginSync(page);
         if (background) window.AppWindow.Show(false);
         else window.Activate();
     }
-    private async void BeginSync()
+    private async void BeginSync(string page)
     {
-        if (_syncing) return;
-        _syncing = true; _gotUsage = _gotCosts = _billingRequested = false;
-        OpenAiDashboardSession.Begin();
-        Navigate(Usage);
+        var reading = _reading = new DashboardReading();
+        Navigate(page);
+        if (_interactive) return; // O login pode levar mais de 45 segundos.
         await Task.Delay(TimeSpan.FromSeconds(45));
-        if (_syncing)
+        if (!_closed && reading == _reading)
         {
-            _syncing = false;
-            _status.Text = "Entre na conta para sincronizar o saldo e os gráficos.";
+            _reading = null;
             CloseBackgroundWindow();
         }
     }
@@ -187,25 +197,37 @@ internal sealed class OpenAiDashboardView : Grid
     }
     public static void Pause()
     {
+        Suspend();
+        if (!_interactive) _window?.Close();
+    }
+    private static void Suspend()
+    {
         if (File.Exists(EnabledFile)) File.Delete(EnabledFile);
-        if (_windowView is { } view) { view._syncing = false; view._web.CoreWebView2?.Stop(); }
+        if (_windowView is { } view) { view._reading = null; view._web.CoreWebView2?.Stop(); }
     }
     public static FrameworkElement Section()
     {
         var root = new StackPanel { Spacing = 8 };
         var state = PanelKit.Caption("", 12);
-        void RefreshState() => state.Text = "Faturamento: " + (Enabled ? "sincronização habilitada; isso não confirma login válido." : "sincronização pausada.")
-            + "\nConta: e-mail não exposto pela integração. Confira no painel oficial."
-            + (OpenAiDashboardSession.Current is { } snapshot ? "\nOrganização do último conjunto: " + (snapshot.Account ?? "não informada") + " · atualizado em " + snapshot.Updated.LocalDateTime.ToString("dd/MM HH:mm") : "\nSem dados de faturamento sincronizados.");
+        var connect = PanelKit.Small(new Button { Style = (Style)Application.Current.Resources["AccentButtonStyle"] });
+        void RefreshState()
+        {
+            var data = OpenAiDashboardSession.Display;
+            connect.Content = Enabled && data?.Balance is not null ? "Ver saldo" : "Entrar na OpenAI";
+            state.Text = data is null
+                ? "Para ver o saldo, entre na OpenAI com acesso ao faturamento da organização. Não é preciso configurar outra chave."
+                : (Enabled ? "" : "Sincronização pausada · ") + (data.Account is { Length: > 0 } org ? org + " · " : "")
+                    + $"Saldo atualizado em {data.Updated.LocalDateTime:dd/MM HH:mm}";
+        }
         RefreshState(); root.Children.Add(state);
-        var connect = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = Enabled ? "Conta OpenAI" : "Entrar na OpenAI", FontSize = 12 });
         connect.Click += (_, _) =>
         {
             Directory.CreateDirectory(Folder); File.WriteAllText(EnabledFile, "1");
-            ShowWindow();
+            RefreshState();
+            ShowWindow(Billing);
         };
         var refresh = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = "Sincronizar", FontSize = 12 });
-        refresh.Click += (_, _) => { if (Enabled) Refresh(); else ShowWindow(); };
+        refresh.Click += (_, _) => { if (Enabled && !_interactive) Refresh(); else ShowWindow(Billing); };
         var logout = new Button { Content = "Sair…", FontSize = 12 };
         ToolTipService.SetToolTip(logout, "Sair do painel de faturamento");
         logout.Click += async (_, _) =>
@@ -218,20 +240,24 @@ internal sealed class OpenAiDashboardView : Grid
             logout.IsEnabled = false;
             try
             {
-                Pause();
-                if (_windowView is null) ShowWindow();
+                Suspend();
+                if (_windowView is null) ShowWindow(background: true);
                 var view = _windowView ?? throw new InvalidOperationException();
+                view._reading = null;
                 _environment ??= EnvironmentAsync();
                 await view._web.EnsureCoreWebView2Async(await _environment);
                 view._web.CoreWebView2.Stop();
                 await view._web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
-                view._web.CoreWebView2.Navigate("about:blank");
                 OpenAiDashboardSession.Clear();
                 RefreshState();
                 state.Text += "\nSessão local do painel encerrada. Chaves de API mantidas; remova-as nos controles específicos se desejar.";
             }
-            catch { state.Text = "Não foi possível confirmar a saída do painel. Abra Conta OpenAI e saia pelo site."; }
-            finally { logout.IsEnabled = true; }
+            catch { state.Text = "Não foi possível confirmar a saída do painel. Abra o faturamento e saia pelo site."; }
+            finally
+            {
+                if (_windowView?._reading is null) _window?.Close();
+                logout.IsEnabled = true;
+            }
         };
         // Ações lado a lado, como antes (07/11/2026); quem chama pode inserir mais botões nesta linha (Tag "actions").
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Tag = "actions" };

@@ -7,6 +7,17 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.4.0] - 2026-12-14 · compilação 20261214222542
+
+### Novidades
+
+- O menu de cotas do Codex mostra o saldo da API assim que o painel de faturamento da OpenAI responde, mesmo quando os gráficos demoram ou estão indisponíveis. Basta entrar uma vez com uma conta que tenha acesso ao faturamento. A barra reutiliza a sessão enquanto ela for válida.
+
+### Correções
+
+- A pílula da IA tem a mesma altura do campo de pesquisa. O brilho se dissipa suavemente sobre a barra de título da janela abaixo, sem interferir nos cliques.
+- Os painéis flutuantes reservam espaço para a barra de rolagem. No painel de rede, os botões, gráficos e listas acompanham a largura dos detalhes do adaptador. Os demais painéis também respeitam o espaço disponível na tela.
+
 ## [2.3.14] - 2026-12-14 · compilação 20261214161651
 
 ### Correções

@@ -101,11 +101,11 @@ public sealed partial class SettingsWindow
 
     private void FinishOrganizedPages()
     {
-        _openAiBillingPanel.Children.Add(Group(Row("Conta conectada", "Entre no site oficial para autorizar a leitura nesta máquina. Organização e período seguem os filtros do painel; saldo e validade vêm do faturamento. Use Conta OpenAI para trocar a organização ou sair pelo próprio site.", OpenAiDashboardView.Section()),
+        _openAiBillingPanel.Children.Add(Group(Row("Conta conectada", "Para consultar o saldo, entre no painel da OpenAI com acesso ao faturamento da organização. A sessão fica neste computador.", OpenAiDashboardView.Section()),
             Row("Pausar sincronização da conta", "Interrompe novas consultas pelo login sem apagar sua sessão no site. Entrar novamente reativa a sincronização.", ActionButton("Pausar", () => OpenAiDashboardView.Pause()))));
         _openAiBillingPanel.Children.Add(Group(
             Toggle("Mostrar no menu de cotas", "Exibe o saldo e os gráficos nativos ao abrir as cotas do Codex. Cotas da assinatura e créditos da API são informações diferentes.", s => s.ApiUsageVisible, (s,v) => s.ApiUsageVisible = v),
-            Choice("Atualizar automaticamente a cada", "Em segundo plano, mesmo com o menu fechado, usando a conta conectada ou a chave administrativa. O último conjunto completo fica visível durante a atualização; não realiza chamadas de geração de texto.", [("1 minuto",1),("5 minutos",5),("15 minutos",15),("30 minutos",30),("1 hora",60)], s => s.ApiUsageRefreshMinutes, (s,v) => s.ApiUsageRefreshMinutes = v),
+            Choice("Atualizar automaticamente a cada", "Em segundo plano, mesmo com o menu fechado, usando a conta conectada ou a chave administrativa. O saldo é atualizado pelo login assim que o faturamento responde, mesmo se os gráficos demorarem.", [("1 minuto",1),("5 minutos",5),("15 minutos",15),("30 minutos",30),("1 hora",60)], s => s.ApiUsageRefreshMinutes, (s,v) => s.ApiUsageRefreshMinutes = v),
             Toggle("Gráfico de tokens", "Separa tokens de entrada e saída. Passe o mouse sobre o gráfico para ver os valores por dia.", s => s.ApiShowTokens, (s,v) => s.ApiShowTokens = v),
             Toggle("Gráfico de gastos", "Valores em dólares, no período e na organização consultados. Custo zero não significa ausência de uso.", s => s.ApiShowCosts, (s,v) => s.ApiShowCosts = v),
             Toggle("Gráfico de requisições", "Quantidade diária de solicitações registradas pela conta.", s => s.ApiShowRequests, (s,v) => s.ApiShowRequests = v)));

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
+using System.Runtime.CompilerServices;
 using Windows.Foundation;
 using Windows.UI;
 
@@ -14,9 +15,11 @@ namespace WinStatusBar.Views.Panels;
 /// </summary>
 internal static class PanelKit
 {
-    /// <summary>Largura útil de todos os painéis (o flyout soma 16 px de margem igual dos dois lados).</summary>
+    /// <summary>Largura útil dos painéis, sem margem, borda ou barra de rolagem.</summary>
     public const double Width = 480;
     public const double OuterCornerRadius = 8;
+    public const double ScrollBarSpace = 20;
+    private static readonly ConditionalWeakTable<Panel, ScrollViewer> ScrollHosts = new();
 
     public static Brush Res(string key) => WinStatusBar.Services.ThemeBrushes.Get(key);
 
@@ -57,16 +60,20 @@ internal static class PanelKit
         return grid;
     }
 
-    /// <summary>Corpo rolável com a largura padrão e margens iguais (a barra de rolagem do WinUI sobrepõe o conteúdo).</summary>
-    public static ScrollViewer Body(StackPanel body)
+    /// <summary>Reserva a faixa da barra de rolagem do WinUI mesmo quando ela se expande sob o ponteiro.</summary>
+    public static ScrollViewer Body(Panel content, double contentWidth = Width, StackPanel? summaryHost = null)
     {
-        body.Width = Width; // FitToSummary alarga só o necessário para leituras e especificações caberem numa linha
-        return new ScrollViewer
+        var scroll = new ScrollViewer
         {
-            Content = body, MaxHeight = 650,
+            Content = content, Width = contentWidth + ScrollBarSpace, MaxHeight = 650,
+            Padding = new Thickness(0, 0, ScrollBarSpace, 0),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Disabled,
         };
+        // Na pré-carga o template do ScrollViewer ainda não existe. A rede tem o resumo em uma das duas páginas.
+        ScrollHosts.Add(summaryHost ?? content, scroll);
+        return scroll;
     }
 
     /// <summary>Linha de leituras lado a lado (rótulo 12 secundário, valor 17 regular), registrando os valores em <paramref name="fields"/>.</summary>
@@ -111,10 +118,11 @@ internal static class PanelKit
     /// </summary>
     public static void FitToSummary(FrameworkElement specsHost)
     {
-        if (specsHost.Parent is not Grid summary || summary.Parent is not StackPanel body) return;
+        if (specsHost.Parent is not Grid summary || summary.Parent is not StackPanel body ||
+            !ScrollHosts.TryGetValue(body, out var scroll)) return;
         summary.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
         double needed = summary.DesiredSize.Width + body.Padding.Left + body.Padding.Right;
-        body.Width = Math.Clamp(Math.Ceiling(needed), Width, MaxPanelWidth);
+        scroll.Width = Math.Clamp(Math.Ceiling(needed), Width, MaxPanelWidth) + ScrollBarSpace;
     }
 
     public const double MaxPanelWidth = 760;
@@ -144,8 +152,8 @@ internal static class PanelKit
         FitToSummary(host); // já na tela (especificações atualizadas): ajusta agora; senão, no Loaded
     }
 
-    /// <summary>Flyout padrão dos painéis: Desktop Acrylic, margens iguais de 16 px e largura sem limite do WinUI (456 px).</summary>
-    public static Flyout CreateFlyout(FrameworkElement content, Action onOpening, Action onClosed)
+    /// <summary>Flyout padrão dos painéis e menus da barra, com Desktop Acrylic.</summary>
+    public static Flyout CreateFlyout(FrameworkElement content, Action? onOpening = null, Action? onClosed = null)
     {
         var flyout = new Flyout
         {
@@ -154,24 +162,47 @@ internal static class PanelKit
             ShouldConstrainToRootBounds = false,
             Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight,
         };
+        // O painel já reserva a margem direita no próprio ScrollViewer. Os demais menus usam a rolagem do presenter.
+        bool panel = content is ScrollViewer;
+        const double border = 1;
+        var padding = panel ? new Thickness(16, 16, 0, 16) : new Thickness(16);
+        double maxWidth = panel ? MaxPanelWidth + ScrollBarSpace + padding.Left + 2 * border + 2 : MaxPanelWidth + 48;
         var style = new Style(typeof(FlyoutPresenter));
         style.Setters.Add(new Setter(FlyoutPresenter.BackgroundProperty, new SolidColorBrush(Colors.Transparent)));
-        style.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, new Thickness(16)));
+        style.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, padding));
         style.Setters.Add(new Setter(FlyoutPresenter.CornerRadiusProperty, new CornerRadius(OuterCornerRadius)));
         // Contorno fino e sombra padrão dos menus do Windows 11 (profundidade sobre o Acrílico).
         style.Setters.Add(new Setter(FlyoutPresenter.BorderBrushProperty, Res("SurfaceStrokeColorDefaultBrush")));
-        style.Setters.Add(new Setter(FlyoutPresenter.BorderThicknessProperty, new Thickness(1)));
+        style.Setters.Add(new Setter(FlyoutPresenter.BorderThicknessProperty, new Thickness(border)));
         style.Setters.Add(new Setter(FlyoutPresenter.IsDefaultShadowEnabledProperty, true));
-        style.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, MaxPanelWidth + 48));
+        style.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, maxWidth));
         style.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
         style.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
+        if (panel)
+        {
+            style.Setters.Add(new Setter(ScrollViewer.VerticalScrollModeProperty, ScrollMode.Disabled));
+            style.Setters.Add(new Setter(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
+        }
         flyout.FlyoutPresenterStyle = style;
+        double naturalHeight = content.MaxHeight;
         flyout.Opening += (_, _) =>
         {
+            // Em escala alta os 760 DIPs podem passar da área útil. Limitar o próprio ScrollViewer
+            // mantém o trilho dentro da tela e deixa os grids internos recalcularem as colunas.
+            if (panel && flyout.Target?.XamlRoot is { ContentIslandEnvironment: { } island } root)
+            {
+                var display = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(island.AppWindowId, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
+                if (display is not null)
+                {
+                    const double gap = 16;
+                    content.MaxWidth = Math.Max(1, display.WorkArea.Width / root.RasterizationScale - padding.Left - 2 * border - gap);
+                    content.MaxHeight = Math.Max(1, Math.Min(naturalHeight, display.WorkArea.Height / root.RasterizationScale - padding.Top - padding.Bottom - 2 * border - gap));
+                }
+            }
             content.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
-            onOpening();
+            onOpening?.Invoke();
         };
-        flyout.Closed += (_, _) => onClosed();
+        flyout.Closed += (_, _) => onClosed?.Invoke();
         WinStatusBar.Services.PopupMaterial.FollowAppTheme(flyout, content);
         return flyout;
     }

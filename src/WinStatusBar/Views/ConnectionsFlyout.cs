@@ -11,7 +11,8 @@ internal static class ConnectionsFlyout
 {
     public static void Show(Button anchor, bool wifi)
     {
-        var root = new StackPanel { Width = 320, Spacing = 8, RequestedTheme = anchor.ActualTheme };
+        const double contentWidth = 320;
+        var root = new StackPanel { Width = contentWidth + PanelKit.ScrollBarSpace, Spacing = 8 };
         var title = new TextBlock { Text = wifi ? "Redes Wi-Fi" : "Dispositivos Bluetooth", FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         var status = PanelKit.Caption("Procurando…", 12);
         var rows = new StackPanel { Spacing = 5 };
@@ -20,10 +21,12 @@ internal static class ConnectionsFlyout
         windows.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri(wifi ? "ms-settings:network-wifi" : "ms-settings:bluetooth"));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 }; actions.Children.Add(refresh); actions.Children.Add(windows);
         root.Children.Add(title); root.Children.Add(status);
-        root.Children.Add(new ScrollViewer { Content = rows, MaxHeight = 320, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        var scroll = PanelKit.Body(rows, contentWidth);
+        scroll.MaxHeight = 320;
+        root.Children.Add(scroll);
         root.Children.Add(actions);
-        var flyout = new Flyout { Content = root, Placement = FlyoutPlacementMode.Bottom, ShouldConstrainToRootBounds = false };
-        PopupMaterial.Apply(flyout);
+        var flyout = PanelKit.CreateFlyout(root);
+        flyout.Placement = FlyoutPlacementMode.Bottom;
         var lifetime = new CancellationTokenSource();
         bool closed = false, busy = false;
         DeviceWatcher? watcher = null;
