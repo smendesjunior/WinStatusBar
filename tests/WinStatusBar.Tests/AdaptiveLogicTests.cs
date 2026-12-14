@@ -8,6 +8,17 @@ namespace WinStatusBar.Tests;
 
 public class AdaptiveLogicTests
 {
+    [Theory]
+    [InlineData(48, 48, 40, 0, 30, 8)]
+    [InlineData(72, 72, 61, 0, 44, 11)]
+    [InlineData(-1032, 48, -1040, 0, 30, 8)]
+    [InlineData(48, 48, 40, 8, 38, 0)]
+    [InlineData(48, 48, 48, 0, 30, 0)]
+    [InlineData(48, 48, 0, 0, 60, 0)]
+    [InlineData(48, 48, 40, 0, 0, 0)]
+    public void OnlyExposesButtonsCrossingTheBarEdge(int bottom, int height, int top, int start, int end, int expected)
+        => Assert.Equal(expected, AdaptiveLogic.CaptionOverlap(bottom, height, top, start, end));
+
     private static readonly Color MicaTint = Color.FromArgb(255, 0x1C, 0x1B, 0x22), Fallback = Color.FromArgb(255, 0x20, 0x20, 0x20),
                                   ElectronSolid = Color.FromArgb(255, 0x19, 0x19, 0x19), Accent = Color.FromArgb(255, 0x1F, 0x9D, 0xB3);
 

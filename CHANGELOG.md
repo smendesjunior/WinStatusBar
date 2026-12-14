@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.12] - 2026-12-14 · compilação 20261214155901
+
+### Correções
+
+- Quando o Explorador de Arquivos maximizado desenha os botões da janela dentro da área reservada à barra, o WinStatusBar libera a faixa sobreposta para que os botões apareçam por inteiro e recebam cliques.
+
 ## [2.3.11] - 2026-12-12 · compilação 20261212040509
 
 ### Correções

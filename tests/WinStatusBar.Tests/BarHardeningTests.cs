@@ -139,7 +139,9 @@ public class BarHardeningTests
         Assert.Contains("RebuildMoreMenu();", Body(bar, "private void OnMoreOpening("));
         Assert.Contains("MoreMenu.Opening += OnMoreOpening;", Body(bar, "private void RebuildMoreMenu()"));
         // Tela apagada ou sessão bloqueada: nada a medir.
-        Assert.Contains("_layoutTimer.Tick += (_, _) => { if (!Core.Presence.Away) UpdateOverflow(); };", bar);
+        string tick = Body(bar, "_layoutTimer.Tick += (_, _) =>");
+        int away = At(tick, "if (Core.Presence.Away) return;");
+        Assert.True(away >= 0 && At(tick, "UpdateCaptionArea(null)") > away && At(tick, "UpdateOverflow();") > away);
     }
 
     // ---------------------------------------------------------------- coleta

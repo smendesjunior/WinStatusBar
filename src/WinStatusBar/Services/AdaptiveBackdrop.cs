@@ -209,6 +209,20 @@ internal static class WindowChangeEvents
 /// </summary>
 internal static class TitleBarColorSampler
 {
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+    internal static int ExplorerOverlap(RECT bar, IntPtr? target)
+    {
+        // Sem amostragem adaptativa, consulta a janela logo abaixo da barra no próprio monitor.
+        var hwnd = target ?? GetAncestor(WindowFromPoint(new POINT { X = bar.Right - 20, Y = bar.Bottom + 2 }), 2);
+        if (hwnd == IntPtr.Zero || !IsZoomed(hwnd) || IsIconic(hwnd) || ClassOf(hwnd) != "CabinetWClass"
+            || !GetWindowRect(hwnd, out var window) || window.Left > bar.Left || window.Right < bar.Right
+            || DwmGetWindowAttribute(hwnd, 5 /* DWMWA_CAPTION_BUTTON_BOUNDS */, out RECT buttons, Marshal.SizeOf<RECT>()) != 0
+            || buttons.Width <= 0) return 0;
+        return AdaptiveLogic.CaptionOverlap(bar.Bottom, bar.Height, window.Top, buttons.Top, buttons.Bottom);
+    }
+
     public static AdaptiveSample Sample(MonitorInfo monitor, uint selfPid, bool barTransparent)
     {
         RECT work = monitor.Work;
