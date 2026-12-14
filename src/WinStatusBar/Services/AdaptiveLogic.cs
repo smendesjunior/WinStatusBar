@@ -10,6 +10,12 @@ namespace WinStatusBar.Services;
 /// </summary>
 internal static class AdaptiveLogic
 {
+    // Uma camada clara sobre o Mica reduz a amplitude e o número de mudanças entre blocos.
+    // Exige vários passos pequenos para não confundir uma aba ou um botão com o fundo.
+    public static bool SmoothGradient(int spread, int maxStep, int changed, int steps) =>
+        (spread >= 6 && maxStep <= 6 && changed >= steps * 0.4)
+        || (spread >= 3 && maxStep <= 2 && changed >= Math.Max(3, steps * 0.2));
+
     // A borda invisível de uma janela maximizada só importa se os botões também invadirem a barra.
     public static int CaptionOverlap(int barBottom, int barHeight, int windowTop, int buttonTop, int buttonBottom)
     {

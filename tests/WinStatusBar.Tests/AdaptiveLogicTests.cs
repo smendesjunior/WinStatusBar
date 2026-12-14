@@ -9,6 +9,16 @@ namespace WinStatusBar.Tests;
 public class AdaptiveLogicTests
 {
     [Theory]
+    [InlineData(5, 2, 12, 38, true)]
+    [InlineData(5, 1, 11, 38, true)]
+    [InlineData(15, 5, 18, 38, true)]
+    [InlineData(2, 1, 20, 38, false)]
+    [InlineData(5, 5, 1, 38, false)]
+    [InlineData(34, 25, 20, 28, false)]
+    public void DetectsSubtleTintWithoutCopyingSharpEdges(int spread, int step, int changed, int steps, bool expected)
+        => Assert.Equal(expected, AdaptiveLogic.SmoothGradient(spread, step, changed, steps));
+
+    [Theory]
     [InlineData(48, 48, 40, 0, 30, 8)]
     [InlineData(72, 72, 61, 0, 44, 11)]
     [InlineData(-1032, 48, -1040, 0, 30, 8)]

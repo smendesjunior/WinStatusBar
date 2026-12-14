@@ -434,9 +434,9 @@ public sealed partial class BarWindow
     /// <summary>Mesmo pincel (cor ou degradê quase iguais): não redesenha a barra a cada leitura.</summary>
     private static bool Same(Brush? current, Brush next) => (current, next) switch
     {
-        (SolidColorBrush a, SolidColorBrush b) => a.Color.A == b.Color.A && Distance(a.Color, b.Color) <= 6,
+        (SolidColorBrush a, SolidColorBrush b) => a.Color.A == b.Color.A && Distance(a.Color, b.Color) <= 1,
         (LinearGradientBrush a, LinearGradientBrush b) => a.GradientStops.Count == b.GradientStops.Count
-            && !a.GradientStops.Where((s, i) => Math.Abs(s.Offset - b.GradientStops[i].Offset) > 0.001 || Distance(s.Color, b.GradientStops[i].Color) > 3).Any(),
+            && !a.GradientStops.Where((s, i) => Math.Abs(s.Offset - b.GradientStops[i].Offset) > 0.001 || Distance(s.Color, b.GradientStops[i].Color) > 1).Any(),
         _ => false,
     };
 

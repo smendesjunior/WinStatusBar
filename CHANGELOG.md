@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.3.13] - 2026-12-14 · compilação 20261214160744
+
+### Correções
+
+- O fundo adaptativo acompanha o degradê visível da barra de título mesmo quando o aplicativo clareia o Mica. Isso evita uma diferença de tom na junção com janelas como a do Codex.
+
 ## [2.3.12] - 2026-12-14 · compilação 20261214155901
 
 ### Correções

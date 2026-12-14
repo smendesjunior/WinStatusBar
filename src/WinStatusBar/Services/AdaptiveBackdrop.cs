@@ -299,7 +299,14 @@ internal static class TitleBarColorSampler
                 : new(AdaptiveState.Windowed, null, BackdropKind.MicaAlt, false, null, false, windowed, windowedBounds, false, topInfo.TrimStart(' ', '·'), Luminance: luminance, Brightness: brightness);
 
         int sliceLeft = Math.Max(bounds.Left, work.Left) + 6, sliceRight = Math.Min(bounds.Right, work.Right) - 6;
-        var analysis = Analyze(row, work.Left, sliceLeft, sliceRight, Skip(targetZ));
+        var skip = Skip(targetZ);
+        // O realce dos botões sob o mouse não faz parte do degradê.
+        if (GetCursorPos(out var mouse) && GetWindowRect(target, out var outer)
+            && DwmGetWindowAttribute(target, 5, out RECT buttons, Marshal.SizeOf<RECT>()) == 0
+            && mouse.X >= outer.Left + buttons.Left && mouse.X < outer.Left + buttons.Right
+            && mouse.Y >= outer.Top + buttons.Top && mouse.Y < outer.Top + buttons.Bottom)
+            skip.Add((outer.Left + buttons.Left, outer.Left + buttons.Right));
+        var analysis = Analyze(row, work.Left, sliceLeft, sliceRight, skip);
         var color = analysis.Color;
         bool covered = analysis.Usable < (sliceRight - sliceLeft) / 3;
         bool active = GetForegroundWindow() == target;
@@ -326,9 +333,9 @@ internal static class TitleBarColorSampler
                       + (caption is not null ? " · cor de legenda do app" : string.Empty)
                       + (analysis.GradientInfo.Length > 0 ? " · " + analysis.GradientInfo : string.Empty) + topInfo;
 
-        // Material pintado pelo próprio app (o Office desenha um Mica próprio e não declara nada ao Windows): estende a linha
-        // da barra de título para cima — cada trecho de 64 px vira uma parada de degradê horizontal —, sem emenda.
-        if (!covered && declared is null && caption is null && analysis.Blocks.Count >= 4 && (analysis.Gradient || IsOfficeFrame(target)))
+        // O material declarado pode estar sob uma camada de cor do app. Estende o resultado visível.
+        if (!covered && caption is null && analysis.Blocks.Count >= 4
+            && (analysis.Gradient || (declared is null && IsOfficeFrame(target))))
         {
             double span = Math.Max(1, work.Right - work.Left);
             var stops = analysis.Blocks.Select(b => ((b.X - work.Left) / span, b.Color)).ToList();
@@ -410,8 +417,8 @@ internal static class TitleBarColorSampler
             bins[key] = (cur.Count + 1, cur.R + r, cur.G + g, cur.B + b);
         }
         if (usable < width / 3 || bins.Count == 0) return new(null, usable, false, string.Empty, new());
-        bool gradient = IsGradient(pixels, width, left, skip, out string gradientInfo);
         var blocks = BlockMedians(pixels, width, left, skip);
+        bool gradient = IsGradient(blocks, out string gradientInfo);
         int dragEnd = width - Math.Max(140, width / 12), dragStart = Math.Max(0, dragEnd - Math.Max(160, width / 6));
         var drag = new Dictionary<int, (int Count, long R, long G, long B)>();
         int dragUsable = 0;
@@ -437,13 +444,13 @@ internal static class TitleBarColorSampler
 
     /// <summary>
     /// Degradê de material (Mica/Acrílico desenhados pelo app): a cor mediana de blocos de 64 px muda de forma
-    /// contínua ao longo da linha (variação total ≥ 6, saltos ≤ 6, mudança em ≥ 40% dos blocos). A mediana ignora
+    /// contínua ao longo da linha. A mediana ignora
     /// ícones e texto; cor sólida tem variação quase zero e abas/regiões de outra cor geram degraus isolados.
     /// </summary>
-    internal static bool IsGradient(byte[] pixels, int width, int x, List<(int Left, int Right)> skip, out string info)
+    private static bool IsGradient(List<(int X, Color Color)> blocks, out string info)
     {
         info = string.Empty;
-        var medians = BlockMedians(pixels, width, x, skip).Select(b => (R: (int)b.Color.R, G: (int)b.Color.G, B: (int)b.Color.B)).ToList();
+        var medians = blocks.Select(b => (R: (int)b.Color.R, G: (int)b.Color.G, B: (int)b.Color.B)).ToList();
         if (medians.Count < 4) return false;
         int spread = Math.Max(medians.Max(m => m.R) - medians.Min(m => m.R),
                      Math.Max(medians.Max(m => m.G) - medians.Min(m => m.G), medians.Max(m => m.B) - medians.Min(m => m.B)));
@@ -456,7 +463,7 @@ internal static class TitleBarColorSampler
             if (step >= 1) changed++;
         }
         info = $"variação {spread}, maior salto {maxStep}, blocos que mudam {changed}/{medians.Count - 1}";
-        return spread >= 6 && maxStep <= 6 && changed >= (medians.Count - 1) * 0.4;
+        return AdaptiveLogic.SmoothGradient(spread, maxStep, changed, medians.Count - 1);
     }
 
     /// <summary>

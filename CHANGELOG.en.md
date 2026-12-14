@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.3.13] - 2026-12-14 · build 20261214160744
+
+### Fixed
+
+- Adaptive backgrounds now follow subtle title bar gradients even when apps such as Codex apply a lighter tint over Mica, preventing a visible seam.
+
 ## [2.3.12] - 2026-12-14 · build 20261214155901
 
 ### Fixed
