@@ -292,11 +292,11 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Image Grid.RowSpan="2" services:ThemeIcon.Source="{x:Bind VM.CodexIcon, Mode=OneWay}" Width="17" Height="17" VerticalAlignment="Center" />
-                        <TextBlock x:Uid="U9214c78c1796c7" Grid.Column="1" Text="Codex 5h" Style="{StaticResource BarTitleText}" />
-                        <TextBlock Grid.Column="2" Text="{x:Bind VM.Codex5h, Mode=OneWay}" Style="{StaticResource BarTitleText}" HorizontalAlignment="Right" />
+                        <TextBlock x:Uid="U9214c78c1796c7" Grid.Column="1" Text="Codex 5h" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Codex5hVisible, Mode=OneWay}" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind VM.Codex5h, Mode=OneWay}" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Codex5hVisible, Mode=OneWay}" HorizontalAlignment="Right" />
 
-                        <TextBlock x:Uid="U769e6415e0da92" Grid.Row="1" Grid.Column="1" Text="Codex 7d" Style="{StaticResource BarValueText}" />
-                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind VM.Codex7d, Mode=OneWay}" Style="{StaticResource BarValueText}" HorizontalAlignment="Right" />
+                        <TextBlock x:Uid="U769e6415e0da92" Grid.Row="1" Grid.Column="1" Text="Codex 7d" Style="{StaticResource BarValueText}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind VM.Codex7d, Mode=OneWay}" Style="{StaticResource BarValueText}" VerticalAlignment="Center" HorizontalAlignment="Right" />
                     </Grid>
                     </Button>
                     <Button x:Uid="U21c55b93f553e6" x:Name="ClaudeQuotaButton" Style="{StaticResource BarButton}" Padding="8,2" HorizontalContentAlignment="Stretch" Visibility="{x:Bind VM.ClaudeQuotaVisible, Mode=OneWay}"
@@ -312,11 +312,11 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Image Grid.RowSpan="2" services:ThemeIcon.MonoLogo="claude" Width="17" Height="17" VerticalAlignment="Center" />
-                        <TextBlock x:Uid="Ua37e81bcd9498c" Grid.Column="1" Text="Claude 5h" Style="{StaticResource BarTitleText}" />
-                        <TextBlock Grid.Column="2" Text="{x:Bind VM.Claude5h, Mode=OneWay}" Style="{StaticResource BarTitleText}" HorizontalAlignment="Right" />
+                        <TextBlock x:Uid="Ua37e81bcd9498c" Grid.Column="1" Text="Claude 5h" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Claude5hVisible, Mode=OneWay}" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind VM.Claude5h, Mode=OneWay}" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Claude5hVisible, Mode=OneWay}" HorizontalAlignment="Right" />
 
-                        <TextBlock x:Uid="U66c20a1ea16546" Grid.Row="1" Grid.Column="1" Text="Claude 7d" Style="{StaticResource BarValueText}" />
-                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind VM.Claude7d, Mode=OneWay}" Style="{StaticResource BarValueText}" HorizontalAlignment="Right" />
+                        <TextBlock x:Uid="U66c20a1ea16546" Grid.Row="1" Grid.Column="1" Text="Claude 7d" Style="{StaticResource BarValueText}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind VM.Claude7d, Mode=OneWay}" Style="{StaticResource BarValueText}" VerticalAlignment="Center" HorizontalAlignment="Right" />
                     </Grid>
                     </Button>
                                     <Button x:Name="GeminiQuotaButton" Style="{StaticResource BarButton}" Padding="8,2" HorizontalContentAlignment="Stretch" Visibility="{x:Bind VM.GeminiQuotaVisible, Mode=OneWay}"

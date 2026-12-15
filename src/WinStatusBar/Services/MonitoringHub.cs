@@ -605,8 +605,8 @@ public sealed class MonitoringHub : IDisposable
         vm.UpdateQuotas(s.CodexEnabled ? Codex.Quota : null, s.ClaudeEnabled ? Claude.Quota : null, s, Codex.LastError, Claude.LastQuotaError);
         // Adaptativo: blocos de cota só para as IAs que existem neste PC.
         var (codexOk, claudeOk, _) = InstalledAgents();
-        vm.CodexQuotaVisible = s.CodexEnabled && (codexOk || Codex.Quota?.Primary is not null) ? Visibility.Visible : Visibility.Collapsed;
-        vm.ClaudeQuotaVisible = s.ClaudeEnabled && (claudeOk || Claude.Quota?.Primary is not null) ? Visibility.Visible : Visibility.Collapsed;
+        vm.CodexQuotaVisible = s.CodexEnabled && (codexOk || Codex.Quota?.HasWindows == true) ? Visibility.Visible : Visibility.Collapsed;
+        vm.ClaudeQuotaVisible = s.ClaudeEnabled && (claudeOk || Claude.Quota?.HasWindows == true) ? Visibility.Visible : Visibility.Collapsed;
         var g = GoogleUsageSession.Current;
         bool gFresh = g is { SignedIn: true } && DateTimeOffset.Now - g.Updated < TimeSpan.FromHours(6);
         bool gRemaining = s.QuotaMode == QuotaDisplay.Remaining;
@@ -651,7 +651,7 @@ public sealed class MonitoringHub : IDisposable
             vm.GeminiQuotaTooltip += "\n\nGoogle Antigravity" + (agq.Plan is { } agPlan ? $" · {agPlan}" : "") + $" — cota {(gRemaining ? "restante" : "usado")}\n"
                 + string.Join("\n", agq.Groups.Select(x => $"{AntigravityQuota.CompactLabel(x)}: {AgText(x)}" + (x.Refresh is { } rf ? $" (renova em {AntigravityQuota.ShortRefresh(rf)})" : "")))
                 + $"\nLido às {agq.Updated.LocalDateTime:HH:mm} no agy (/usage)";
-        App.Current.UpdateTrayTooltip(global::WinStatusBar.Services.Localization.F("WinStatusBar\n{0}: {1}\nCodex 5h {2} · 7d {3}\nClaude 5h {4} · 7d {5}", new object?[] {vm.AgentName,vm.AgentState,vm.Codex5h,vm.Codex7d,vm.Claude5h,vm.Claude7d}));
+        App.Current.UpdateTrayTooltip($"WinStatusBar\n{vm.AgentName}: {vm.AgentState}\n{vm.CodexQuotaSummary}\n{vm.ClaudeQuotaSummary}");
     }
 
     // ------------------------------------------------------------------ menu de agentes
@@ -818,7 +818,7 @@ public sealed class MonitoringHub : IDisposable
         bool remaining = s.QuotaMode == QuotaDisplay.Remaining;
         var now = DateTimeOffset.Now;
         Ring? R(string label, QuotaWindow? w) => w is null ? null : MakeRing(label, w.IsExpired(now) ? 0 : w.UsedPercent, remaining, ShortReset(w.ResetsAt));
-        var r1 = R("5h", quota?.Primary); var r2 = R("7 dias", quota?.Secondary);
+        var r1 = quota?.HasFiveHourWindow == true ? R("5h", quota.Primary) : null; var r2 = R("7 dias", quota?.Secondary);
         string? exhausted = kind == AgentKind.Codex && quota?.IsBlocked(now) == true ? CodexQuotaText.Pill(quota, now)
             : quota?.Primary is { } p1 && !p1.IsExpired(now) && p1.UsedPercent >= 100 ? "Cota de 5h esgotada"
             : quota?.Secondary is { } p2 && !p2.IsExpired(now) && p2.UsedPercent >= 100 ? "Cota semanal esgotada" : null;
@@ -912,10 +912,10 @@ public sealed class MonitoringHub : IDisposable
     /// <summary>"Cota · 5h 14 % · 7d 57 % usados" — o mesmo dado dos módulos de cota da barra.</summary>
     private static string QuotaLine(QuotaSnapshot? q, AppSettings s)
     {
-        if (q is null || q.Primary is null && q.Secondary is null) return "Cota: aguardando dados do serviço";
+        if (q is not { HasWindows: true }) return "Cota: aguardando dados do serviço";
         bool remaining = s.QuotaMode == QuotaDisplay.Remaining;
         var now = DateTimeOffset.Now;
-        return $"Cota · 5h {QuotaService.Text(q.Primary, remaining, now)} · 7d {QuotaService.Text(q.Secondary, remaining, now)} {(remaining ? "restantes" : "usados")}";
+        return $"Cota · {QuotaService.Summary(q, remaining, now)} {(remaining ? "restantes" : "usados")}";
     }
 
     private static readonly Dictionary<string, ImageSource?> ExtraLogos = new();

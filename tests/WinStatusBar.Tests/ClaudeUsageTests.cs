@@ -85,6 +85,74 @@ public class ClaudeUsageTests
         }
         finally { File.Delete(path); }
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpiredLoginInitializesClaudeWithoutAPromptAndOnlyUsesRenewedAccess(bool renews)
+    {
+        var dir = Directory.CreateTempSubdirectory("wsb & %USERNAME% ");
+        try
+        {
+            string path = Path.Combine(dir.FullName, ".credentials.json");
+            string cli = Path.Combine(dir.FullName, "claude.cmd");
+            File.WriteAllText(path, """{"claudeAiOauth":{"accessToken":"expired","refreshToken":"fake-refresh","expiresAt":0}}""");
+            if (renews)
+                File.WriteAllText(Path.Combine(dir.FullName, "renewed.json"), JsonSerializer.Serialize(new
+                {
+                    claudeAiOauth = new { accessToken = "renewed", expiresAt = DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeMilliseconds() }
+                }));
+            // auth status informa sucesso mesmo com acesso vencido. Só a inicialização pode renovar o arquivo.
+            File.WriteAllText(cli, """
+                @echo off
+                if "%~1"=="auth" exit /b 0
+                >"%~dp0args.txt" echo %*
+                >"%~dp0stdin.txt" "%SystemRoot%\System32\findstr.exe" /r "^"
+                if exist "%~dp0renewed.json" type "%~dp0renewed.json" >"%~dp0.credentials.json"
+                exit /b 0
+                """);
+            using var client = new ClaudeUsageClient(new HttpClient(new Handler(request =>
+            {
+                Assert.True(renews);
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal("renewed", request.Headers.Authorization!.Parameter);
+                return new(HttpStatusCode.OK) { Content = new StringContent(Usage) };
+            })), path, findClaude: () => cli);
+
+            var result = await client.FetchAsync(default);
+            if (renews) { Assert.Null(result.Error); Assert.Equal(32, result.Message!.SevenDayUsed); }
+            else { Assert.Null(result.Message); Assert.Contains("expirou", result.Error); }
+            string args = File.ReadAllText(Path.Combine(dir.FullName, "args.txt"));
+            Assert.Contains("--input-format stream-json", args);
+            Assert.Contains("--no-session-persistence", args);
+            Assert.Contains("--safe-mode", args);
+            using var input = JsonDocument.Parse(Assert.Single(File.ReadAllLines(Path.Combine(dir.FullName, "stdin.txt"))));
+            Assert.Equal("control_request", input.RootElement.GetProperty("type").GetString());
+            Assert.Equal("initialize", input.RootElement.GetProperty("request").GetProperty("subtype").GetString());
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+    [Fact] public async Task LegacyCliCanStillRenewWithAuthStatus()
+    {
+        var dir = Directory.CreateTempSubdirectory("wsb-claude-");
+        try
+        {
+            string path = Path.Combine(dir.FullName, ".credentials.json");
+            string cli = Path.Combine(dir.FullName, "claude.cmd");
+            File.WriteAllText(path, """{"claudeAiOauth":{"accessToken":"expired","refreshToken":"fake-refresh","expiresAt":0}}""");
+            File.WriteAllText(cli, """
+                @echo off
+                if not "%~1 %~2"=="auth status" exit /b 1
+                >"%~dp0.credentials.json" echo {"claudeAiOauth":{"accessToken":"from-status","expiresAt":4102444800000}}
+                """);
+            using var client = new ClaudeUsageClient(new HttpClient(new Handler(request =>
+            {
+                Assert.Equal("from-status", request.Headers.Authorization!.Parameter);
+                return new(HttpStatusCode.OK) { Content = new StringContent(Usage) };
+            })), path, findClaude: () => cli);
+            Assert.NotNull((await client.FetchAsync(default)).Message);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
     [Fact] public async Task LoginClearedByClaudeCodeAsksToSignInWithoutStartingIt()
     {
         string path = Path.GetTempFileName();

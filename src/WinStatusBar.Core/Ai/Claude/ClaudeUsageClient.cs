@@ -1,8 +1,8 @@
-﻿using System.Globalization;
+﻿using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
-using WinStatusBar.Core.Integration;
 using WinStatusBar.Core.Ipc;
 
 namespace WinStatusBar.Core.Ai.Claude;
@@ -22,27 +22,26 @@ public sealed record ProductShare(string Name, double Percent);
 
 /// <summary>
 /// Consulta os limites da conta usando o login já existente do Claude Code (~/.claude/.credentials.json).
-/// Quando o login vence, renova pelo mesmo processo oficial do Claude Code (refresh token em
-/// platform.claude.com, client_id público do Claude Code) e grava o login novo no mesmo arquivo, de forma atômica,
-/// preservando os demais campos — autorizado pelo usuário em 04/11/2026. Tokens nunca vão para logs, IPC ou outro arquivo,
-/// e redirecionamentos não são seguidos.
+/// A barra deixa o próprio Claude Code renovar o acesso e relê o arquivo. Tokens nunca vão para
+/// logs ou IPC, e redirecionamentos não são seguidos.
 /// </summary>
 public sealed class ClaudeUsageClient : IDisposable
 {
     private readonly HttpClient _http;
     private readonly string _credentialsPath;
+    private readonly Func<string?>? _findClaude;
     private readonly bool _allowRefresh;
     internal const string TokenUrl = "https://platform.claude.com/v1/oauth/token";
     internal const string ClaudeCodeClientId = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
     private static readonly SemaphoreSlim RefreshGate = new(1, 1);
 
     public ClaudeUsageClient() : this(new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
-        { Timeout = TimeSpan.FromSeconds(12) }, Path.Combine(ClaudeIntegrationInstaller.ClaudeConfigDir(), ".credentials.json"), allowRefresh: false) { }
+        { Timeout = TimeSpan.FromSeconds(12) }, ClaudeCredentials.FilePath, findClaude: AgentPrompt.FindClaudeExecutable) { }
     // Sem renovação pela barra (15/11/2026): o código de renovação do Claude é trocado a cada uso. Se a barra renovava,
     // um Claude Code já aberto (com o código antigo na memória) tinha a renovação recusada e apagava o login do PC.
     // A barra só lê o login; quem renova é o próprio Claude Code.
-    internal ClaudeUsageClient(HttpClient http, string credentialsPath, bool allowRefresh = false)
-    { _http = http; _credentialsPath = credentialsPath; _allowRefresh = allowRefresh; }
+    internal ClaudeUsageClient(HttpClient http, string credentialsPath, bool allowRefresh = false, Func<string?>? findClaude = null)
+    { _http = http; _credentialsPath = credentialsPath; _allowRefresh = allowRefresh; _findClaude = findClaude; }
 
     public async Task<ClaudeUsageResult> FetchAsync(CancellationToken ct)
     {
@@ -51,7 +50,7 @@ public sealed class ClaudeUsageClient : IDisposable
         {
             if (!File.Exists(_credentialsPath)) return new(null, global::WinStatusBar.Core.LocalizedText.T("Entre na sua conta pelo Claude Code para consultar as cotas."), interval);
             using var credentials = JsonDocument.Parse(await File.ReadAllTextAsync(_credentialsPath, ct));
-            // Login apagado pelo Claude Code (accessToken e refreshToken vazios): não chama "claude auth status" a cada 5 min.
+            // Com o login apagado não há o que renovar. Não abrir o Claude Code a cada consulta.
             if (!credentials.RootElement.TryGetProperty("claudeAiOauth", out var oauth)
                 || !oauth.TryGetProperty("accessToken", out var access) || access.ValueKind != JsonValueKind.String
                 || string.IsNullOrWhiteSpace(access.GetString()))
@@ -65,7 +64,6 @@ public sealed class ClaudeUsageClient : IDisposable
                 {
                     if (!oauth.TryGetProperty("refreshToken", out var rt) || rt.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(rt.GetString()))
                         return new(null, global::WinStatusBar.Core.LocalizedText.T("O login do Claude Code não está disponível. Entre novamente na sua conta."), interval);
-                    // O próprio Claude Code renova (com a trava dele): "claude auth status" grava o login novo no arquivo.
                     string? fresh = await RenewWithCliAsync(ct);
                     if (fresh is null) return new(null, global::WinStatusBar.Core.LocalizedText.T("O login do Claude Code expirou. Abra o Claude Code para renovar a sessão."), interval);
                     token = fresh;
@@ -112,34 +110,74 @@ public sealed class ClaudeUsageClient : IDisposable
         { return new(null, global::WinStatusBar.Core.LocalizedText.T("Não foi possível consultar as cotas do Claude. Verifique a conexão e o login no Claude Code."), interval); }
     }
 
-    /// <summary>Executa "claude auth status" (oculto, até 45 s) e relê o arquivo; devolve o token se agora estiver válido.</summary>
+    /// <summary>
+    /// No Claude Code 2.1.345, "auth status" pode informar loggedIn sem renovar o acesso vencido.
+    /// A inicialização sem mensagem permite ao próprio CLI renovar com a trava dele, sem chamar o modelo.
+    /// </summary>
     private async Task<string?> RenewWithCliAsync(CancellationToken ct)
     {
-        if (_credentialsPath != Path.Combine(ClaudeIntegrationInstaller.ClaudeConfigDir(), ".credentials.json")) return null; // testes
-        string? exe = WinStatusBar.Core.Ai.AgentPrompt.FindClaudeExecutable();
+        string? exe = _findClaude?.Invoke();
         if (exe is null) return null;
         await RefreshGate.WaitAsync(ct);
         try
         {
-            var psi = new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true };
-            psi.ArgumentList.Add("auth"); psi.ArgumentList.Add("status");
-            using var p = System.Diagnostics.Process.Start(psi);
-            if (p is null) return null;
-            // Nunca Kill: matar o Claude Code no meio da renovação perde o login novo e ele depois apaga o login do PC.
-            // Passado o tempo, a barra só para de esperar; o Claude termina e grava sozinho, e a próxima consulta lê o arquivo.
-            await ClaudeCredentials.LetExitAsync(p, TimeSpan.FromSeconds(90));
-            if (!p.HasExited) return null;
-            using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(_credentialsPath, ct));
-            if (doc.RootElement.TryGetProperty("claudeAiOauth", out var o)
-                && o.TryGetProperty("expiresAt", out var e) && e.TryGetInt64(out long ms)
-                && ms > DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds()
-                && o.TryGetProperty("accessToken", out var a) && a.GetString() is { Length: > 0 } t)
-                return t;
-            return null;
+            // Outra consulta pode ter renovado ou a pessoa pode ter saído enquanto esperávamos.
+            var login = await ReadAccessAsync(ct);
+            if (!login.CanRenew) return login.Token;
+            // Preserva a consulta simples das versões que já renovam com "auth status".
+            bool exited = await RunClaudeAsync(exe, initialize: false);
+            login = await ReadAccessAsync(ct);
+            if (!exited || !login.CanRenew) return login.Token;
+            await RunClaudeAsync(exe, initialize: true);
+            return (await ReadAccessAsync(ct)).Token;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or JsonException or InvalidOperationException) { return null; }
         finally { RefreshGate.Release(); }
+    }
+
+    private static async Task<bool> RunClaudeAsync(string exe, bool initialize)
+    {
+        string args = initialize
+            ? "-p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --safe-mode --strict-mcp-config"
+            : "auth status";
+        bool viaCmd = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase);
+        var psi = new ProcessStartInfo(viaCmd ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : exe)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new System.Text.UTF8Encoding(false),
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Arguments = args,
+        };
+        if (viaCmd)
+        {
+            // O caminho pode conter espaços, & e referências como %nome%. Não o interpretar como comando.
+            psi.Environment["WSB_CLAUDE_CMD"] = exe;
+            psi.Arguments = $"/d /v:off /s /c \"\"%WSB_CLAUDE_CMD%\" {args}\"";
+        }
+        using var p = Process.Start(psi);
+        if (p is null) return false;
+        try
+        {
+            // Drena as duas saídas sem registrar dados da conta nem bloquear a saída do processo.
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            if (initialize)
+                await p.StandardInput.WriteLineAsync("""{"type":"control_request","request_id":"winstatusbar-cotas","request":{"subtype":"initialize"}}""");
+        }
+        // Fecha a entrada e nunca mata o CLI durante a gravação do login.
+        finally { await ClaudeCredentials.LetExitAsync(p, TimeSpan.FromSeconds(90)); }
+        return p.HasExited;
+    }
+
+    private async Task<(string? Token, bool CanRenew)> ReadAccessAsync(CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(_credentialsPath, ct));
+        if (!doc.RootElement.TryGetProperty("claudeAiOauth", out var o)
+            || !o.TryGetProperty("accessToken", out var a) || string.IsNullOrWhiteSpace(a.GetString())
+            || !o.TryGetProperty("expiresAt", out var e) || !e.TryGetInt64(out long ms)) return (null, false);
+        if (ms > DateTimeOffset.UtcNow.AddMinutes(2).ToUnixTimeMilliseconds()) return (a.GetString(), false);
+        return (null, o.TryGetProperty("refreshToken", out var rt) && !string.IsNullOrWhiteSpace(rt.GetString()));
     }
 
     private async Task<HttpResponseMessage> QueryAsync(string token, CancellationToken ct)

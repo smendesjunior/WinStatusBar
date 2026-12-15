@@ -51,8 +51,8 @@ public sealed partial class SettingsWindow
     {
         var names = new Dictionary<string, (string Name, string Logo, string Detail)>
         {
-            ["codex"] = ("Codex", "chatgpt-estatico.svg", "Cota 5h e 7d da assinatura"),
-            ["claude"] = ("Claude Code", "", "Cota 5h e 7d da assinatura"),
+            ["codex"] = ("Codex", "chatgpt-estatico.svg", "Cotas da assinatura conforme o plano"),
+            ["claude"] = ("Claude Code", "", "Cotas da assinatura conforme o plano"),
             ["gemini"] = ("Gemini", "gemini.svg", "Uso atual e semanal do plano (conta Google)"),
             ["antigravity"] = ("Google Antigravity", "gemini.svg", "Limite semanal por grupo de modelos (agy)"),
             ["copilot"] = ("Microsoft Copilot", "copilot.svg", "Créditos de IA da assinatura Microsoft"),

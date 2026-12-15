@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.4.1] - 2026-12-14 · build 20261215012659
+
+### Fixed
+
+- Claude quotas keep updating when temporary access expires and the sign-in is still valid. If checking the account does not renew access, WinStatusBar starts Claude Code in safe mode without sending a prompt to the model.
+- The bar, menus and alerts recognize the weekly Codex limit even when it comes first. Accounts that report only a weekly limit for Codex or Claude now show a single 7-day row.
+
 ## [2.4.0] - 2026-12-14 · build 20261214222542
 
 ### Added

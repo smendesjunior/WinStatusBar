@@ -106,6 +106,9 @@ public sealed class QuotaSnapshot
 {
     public QuotaWindow? Primary { get; init; }
     public QuotaWindow? Secondary { get; init; }
+    public bool HasWindows => Primary is not null || Secondary is not null;
+    /// <summary>Só exibe 5h com a duração confirmada, inclusive quando o uso é zero.</summary>
+    public bool HasFiveHourWindow => Primary?.WindowMinutes == 300;
     public string? PlanType { get; init; }
     public string? Error { get; init; }
     public DateTimeOffset ObservedAt { get; init; } = DateTimeOffset.Now;
@@ -141,7 +144,7 @@ public sealed class QuotaSnapshot
     public QuotaSnapshot WithDetailsFrom(QuotaSnapshot? other)
     {
         if (other is null) return this;
-        bool ownWindows = Primary is not null || Secondary is not null;
+        bool ownWindows = HasWindows;
         return new QuotaSnapshot
         {
             Primary = ownWindows ? Primary : other.Primary, Secondary = ownWindows ? Secondary : other.Secondary,

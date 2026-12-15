@@ -66,6 +66,12 @@ public sealed class TaskActivityService
 /// <summary>Cotas exibidas na barra (com tratamento de janelas expiradas).</summary>
 public static class QuotaService
 {
+    public static string Summary(QuotaSnapshot? quota, bool showRemaining, DateTimeOffset now)
+    {
+        string weekly = $"7d {Text(quota?.Secondary, showRemaining, now)}";
+        return quota?.HasFiveHourWindow == true ? $"5h {Text(quota.Primary, showRemaining, now)} · {weekly}" : weekly;
+    }
+
     public static string Text(QuotaWindow? w, bool showRemaining, DateTimeOffset now)
     {
         if (w is null) return global::WinStatusBar.Core.LocalizedText.T("Indisponível");

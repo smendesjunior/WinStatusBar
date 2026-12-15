@@ -280,9 +280,17 @@ public sealed partial class SettingsWindow : Window
     private void UpdateClaudeQuotaText()
     {
         int minutes = IntervalOf(CodexIntervalBox);
-        string Line(string name, WinStatusBar.Core.Ai.QuotaSnapshot? q, string? error, bool on) => !on ? $"{name}: desativado"
-            : q?.Primary is null ? $"{name}: {(error is { Length: > 0 } ? error : "aguardando a primeira leitura")}"
-            : $"{name}: 5h {Math.Round(100 - q.Primary.UsedPercent):0} %" + (q.Secondary is { } w ? $" · 7d {Math.Round(100 - w.UsedPercent):0} %" : "") + $" · lido às {q.ObservedAt.LocalDateTime:HH:mm}";
+        var now = DateTimeOffset.Now;
+        string Line(string name, QuotaSnapshot? q, string? error, bool on)
+        {
+            if (!on) return $"{name}: desativado";
+            if (q is not { HasWindows: true })
+                return $"{name}: {(error is { Length: > 0 } ? error : "aguardando a primeira leitura")}";
+            string summary = q.HasFiveHourWindow && q.Secondary is null
+                ? $"5h {QuotaService.Text(q.Primary, true, now)}"
+                : QuotaService.Summary(q, true, now);
+            return $"{name}: {summary} · lido às {q.ObservedAt.LocalDateTime:HH:mm}";
+        }
         var lines = new List<string>
         {
             Line("Codex", _app.Hub.Codex.Quota, _app.Hub.Codex.LastError is { } codexError ? WinStatusBar.Core.Ai.AiErrorExplainer.QuotaError(WinStatusBar.Core.Ai.AgentPrompt.Target.Codex, codexError) : null, CodexSwitch.IsOn),
@@ -651,14 +659,14 @@ public sealed partial class SettingsWindow : Window
         sb.AppendLine(global::WinStatusBar.Services.Localization.T("— Codex"));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Executável: {0} · CODEX_HOME: {1}", new object?[] {hub.Codex.Executable ?? global::WinStatusBar.Services.Localization.T("não encontrado"),CodexAppServerClient.CodexHome()}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Última consulta oficial: {0} · erro: {1}", new object?[] {hub.Codex.LastQuotaQuery?.ToString("HH:mm:ss") ?? "—",hub.Codex.LastError ?? "—"}));
-        sb.AppendLine($"  Cota: 5h {Describe(hub.Codex.Quota?.Primary)} · 7d {Describe(hub.Codex.Quota?.Secondary)} · plano {hub.Codex.Quota?.PlanType ?? "—"}");
+        sb.AppendLine($"  Cota: {DescribeQuota(hub.Codex.Quota)} · plano {hub.Codex.Quota?.PlanType ?? "—"}");
         sb.AppendLine();
         sb.AppendLine(global::WinStatusBar.Services.Localization.T("— Claude Code"));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Consulta da conta: {0} · próxima {1:HH:mm:ss} · erro {2}", new object?[] {hub.Claude.LastQuotaQuery?.ToLocalTime().ToString("HH:mm:ss") ?? "—",hub.Claude.NextQuotaQuery.ToLocalTime(),hub.Claude.LastQuotaError ?? "—"}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Tipo de instalação: {0} · coletor: {1}", new object?[] {(PackageContext.IsPackaged ? "pacote MSIX (Microsoft Store)" : "instalador tradicional"),PackageContext.CollectorPath(AppContext.BaseDirectory)}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Integração (hooks + statusLine):{0} · {1}", new object?[] {(ClaudeIntegrationInstaller.IsInstalled() ? "instalada" : global::WinStatusBar.Services.Localization.T("não instalada")),ClaudeIntegrationInstaller.SettingsFile}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Pipe: {0} · mensagens {1} · último evento {2} · erro {3}", new object?[] {Core.Ipc.PipeNames.Events,hub.Pipe.Received,hub.Claude.LastEventAt?.ToString("HH:mm:ss") ?? "—",hub.Pipe.LastError ?? "—"}));
-        sb.AppendLine($"  Cota: 5h {Describe(hub.Claude.Quota?.Primary)} · 7d {Describe(hub.Claude.Quota?.Secondary)}");
+        sb.AppendLine($"  Cota: {DescribeQuota(hub.Claude.Quota)}");
         sb.AppendLine();
         sb.AppendLine("— Modelos locais");
         sb.AppendLine($"  Servidor: {hub.Local.ServerDisplay ?? "nenhum detectado"} · {hub.Local.ServerImagePath ?? "—"}");
@@ -670,6 +678,10 @@ public sealed partial class SettingsWindow : Window
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Prioritária: {0} {1}", new object?[] {hub.Priority?.Kind,hub.Priority?.Id}));
         return sb.ToString();
     }
+
+    private static string DescribeQuota(QuotaSnapshot? q) => q is not { HasFiveHourWindow: true }
+        ? $"7d {Describe(q?.Secondary)}"
+        : $"5h {Describe(q?.Primary)} · 7d {Describe(q?.Secondary)}";
 
     private static string Describe(QuotaWindow? w) => w is null ? global::WinStatusBar.Services.Localization.T("indisponível")
         : $"{w.UsedPercent:0}% usado ({Formatters.ResetTime(w.ResetsAt)}; {w.Source})";

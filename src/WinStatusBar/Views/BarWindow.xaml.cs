@@ -394,7 +394,8 @@ public sealed partial class BarWindow : Window
         // sozinha. Com a mesma tela, o degrau só desce (nunca volta a subir) se algo crescer além da folga: nada é cortado.
         string layoutKey = string.Join("|", Math.Round(ScaleHost.Width), Math.Round(box), s.Language,
             string.Join(",", s.ModuleOrder.Where(k => !s.HiddenModules.Contains(k) && (k != "battery" || VM.BatteryAvailable))),
-            string.Join(",", quotaButtons.Where(q => q.Visibility == Visibility.Visible).Select(q => q.Name)));
+            string.Join(",", quotaButtons.Where(q => q.Visibility == Visibility.Visible).Select(q => q.Name)),
+            VM.Codex5hVisible, VM.Claude5hVisible);
         bool fresh = layoutKey != _textLayoutKey;
         int step = fresh ? 0 : _textStep;
         Apply(step);
@@ -488,7 +489,7 @@ public sealed partial class BarWindow : Window
                 "gpu" => global::WinStatusBar.Services.Localization.F("GPU: {0}", new object?[] {VM.GpuText}),
                 "ram" => global::WinStatusBar.Services.Localization.F("RAM: {0}", new object?[] {VM.RamText}),
                 "cpu" => global::WinStatusBar.Services.Localization.F("CPU: {0}", new object?[] {VM.CpuText}),
-                "quotas" => global::WinStatusBar.Services.Localization.F("Codex 5h {0} · 7d {1}  |  Claude 5h {2} · 7d {3}", new object?[] {VM.Codex5h,VM.Codex7d,VM.Claude5h,VM.Claude7d}),
+                "quotas" => $"{VM.CodexQuotaSummary}  |  {VM.ClaudeQuotaSummary}",
                 "agent" => $"{VM.AgentName}: {VM.AgentState}",
                 _ => key,
             };

@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.4.1] - 2026-12-14 · compilação 20261215012659
+
+### Correções
+
+- A barra volta a atualizar as cotas do Claude quando o acesso temporário vence e a sessão ainda é válida. Se a verificação da conta não renovar o acesso, a barra inicia o Claude Code em modo seguro, sem enviar mensagem ao modelo.
+- A barra, os menus e os avisos identificam o limite semanal do Codex mesmo quando ele vem em primeiro lugar. Quando a conta do Codex ou do Claude informa apenas o limite semanal, a barra mostra uma única linha de 7 dias.
+
 ## [2.4.0] - 2026-12-14 · compilação 20261214222542
 
 ### Novidades

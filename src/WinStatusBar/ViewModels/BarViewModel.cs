@@ -260,6 +260,11 @@ public sealed class BarViewModel : ObservableObject
     private string _c5 = "—", _c7 = "—", _a5 = "—", _a7 = "—", _codexTip = string.Empty, _claudeTip = string.Empty;
     private ImageSource? _codexIcon, _claudeIcon;
     private Visibility _codexVisible = Visibility.Visible, _claudeVisible = Visibility.Visible;
+    private Visibility _codex5hVisible = Visibility.Collapsed, _claude5hVisible = Visibility.Collapsed;
+    public Visibility Codex5hVisible { get => _codex5hVisible; private set => Set(ref _codex5hVisible, value); }
+    public Visibility Claude5hVisible { get => _claude5hVisible; private set => Set(ref _claude5hVisible, value); }
+    public string CodexQuotaSummary { get; private set; } = string.Empty;
+    public string ClaudeQuotaSummary { get; private set; } = string.Empty;
     public string Codex5h { get => _c5; set => Set(ref _c5, value); }
     private string _gA = "—", _gB = "—", _gTip = "";
     private Visibility _gVisible = Visibility.Collapsed;
@@ -381,20 +386,26 @@ public sealed class BarViewModel : ObservableObject
         // Os erros chegam como o provedor os devolveu (JSON, inglês, exceção); na dica vão explicados.
         if (codexError is not null) codexError = global::WinStatusBar.Core.Ai.AiErrorExplainer.QuotaError(global::WinStatusBar.Core.Ai.AgentPrompt.Target.Codex, codexError);
         if (claudeError is not null) claudeError = global::WinStatusBar.Core.Ai.AiErrorExplainer.QuotaError(global::WinStatusBar.Core.Ai.AgentPrompt.Target.Claude, claudeError);
+        Codex5hVisible = codex?.HasFiveHourWindow == true ? Visibility.Visible : Visibility.Collapsed;
+        Claude5hVisible = claude?.HasFiveHourWindow == true ? Visibility.Visible : Visibility.Collapsed;
+        CodexQuotaSummary = "Codex " + QuotaService.Summary(codex, remaining, now);
+        ClaudeQuotaSummary = "Claude " + QuotaService.Summary(claude, remaining, now);
         Codex5h = QuotaService.Text(codex?.Primary, remaining, now);
         Codex7d = QuotaService.Text(codex?.Secondary, remaining, now);
         Claude5h = QuotaService.Text(claude?.Primary, remaining, now);
         Claude7d = QuotaService.Text(claude?.Secondary, remaining, now);
         string mode = remaining ? "restante" : "usado";
+        string Periods(QuotaSnapshot q) => (q.HasFiveHourWindow ? QuotaLine("5h", q.Primary, remaining, now) + "\n" : "")
+            + QuotaLine("7d", q.Secondary, remaining, now);
         string codexBlock = codex is null ? "" : global::WinStatusBar.Core.Ai.Codex.CodexQuotaText.BlockedLine(codex, now);
-        CodexQuotaTooltip = (codexBlock.Length > 0 ? codexBlock + "\n" : "") + (codex?.Primary is null && codex?.Secondary is null
+        CodexQuotaTooltip = (codexBlock.Length > 0 ? codexBlock + "\n" : "") + (codex is not { HasWindows: true }
             ? global::WinStatusBar.Services.Localization.T("Codex: cotas indisponíveis") + (codexError is null ? string.Empty : $"\n{codexError}")
-            : global::WinStatusBar.Services.Localization.F("Codex — percentual {0}{1}\n", new object?[] {mode,(codex?.PlanType is null ? string.Empty : $" · plano {codex.PlanType}")})
-              + QuotaLine("5h", codex?.Primary, remaining, now) + "\n" + QuotaLine("7d", codex?.Secondary, remaining, now)
+            : global::WinStatusBar.Services.Localization.F("Codex — percentual {0}{1}\n", new object?[] {mode,(codex.PlanType is null ? string.Empty : $" · plano {codex.PlanType}")})
+              + Periods(codex)
               + global::WinStatusBar.Services.Localization.F("\nFonte: {0} · {1:HH:mm}", new object?[] {codex?.Primary?.Source ?? codex?.Secondary?.Source,codex?.ObservedAt.ToLocalTime()}));
-        ClaudeQuotaTooltip = claude?.Primary is null && claude?.Secondary is null
+        ClaudeQuotaTooltip = claude is not { HasWindows: true }
             ? global::WinStatusBar.Services.Localization.T("Claude: ") + (claudeError ?? global::WinStatusBar.Services.Localization.T("Aguardando a consulta automática da conta."))
-            : global::WinStatusBar.Services.Localization.F("Claude — percentual {0}\n", new object?[] {mode}) + QuotaLine("5h", claude?.Primary, remaining, now) + "\n" + QuotaLine("7d", claude?.Secondary, remaining, now)
+            : global::WinStatusBar.Services.Localization.F("Claude — percentual {0}\n", new object?[] {mode}) + Periods(claude)
               + global::WinStatusBar.Services.Localization.F("\nÚltimo dado: {0:dd/MM HH:mm} · {1}", new object?[] {claude?.ObservedAt.ToLocalTime(),claude?.Primary?.Source ?? claude?.Secondary?.Source})
               + (claudeError is null ? "" : global::WinStatusBar.Services.Localization.F("\nAtualização pendente: {0}", new object?[] {claudeError}));
         CodexQuotaVisible = settings.CodexEnabled ? Visibility.Visible : Visibility.Collapsed;

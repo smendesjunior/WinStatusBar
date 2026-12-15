@@ -28,6 +28,10 @@ public static class CodexParsers
         }
         var primary = Window("primary", "5h");
         var secondary = Window("secondary", "7d");
+        // O Codex pode enviar a semana como "primary". Na barra, Primary é sempre o período curto.
+        if (primary?.WindowMinutes == 10080 && (secondary is null || secondary.WindowMinutes == 300)
+            || primary is null && secondary?.WindowMinutes == 300)
+            (primary, secondary) = (secondary, primary);
         var access = AccessOf(outer, rl, official, now);
         if (primary is null && secondary is null && access is null) return null;
         string? plan = Str(rl, "planType") ?? Str(rl, "plan_type");
