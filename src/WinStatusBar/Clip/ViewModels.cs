@@ -53,12 +53,7 @@ public class Category
         ("program", global::WinStatusBar.Services.Localization.T("Programas e atalhos"),"", 0xD13438, null),
     };
 
-    public static bool InFilter(ClipItem it, string key) => key switch
-    {
-        "all" => true,
-        "pinned" => it.Pinned,
-        _ => Of(it).Key == key,
-    };
+    public static string Section(ClipItem it) => it.Pinned ? ClipSections.Pinned : Of(it).Key;
 
     static readonly Dictionary<string, Category> cache = new();
     static readonly Regex ReEmail = new(@"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$");

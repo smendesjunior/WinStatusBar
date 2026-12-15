@@ -31,6 +31,8 @@ public sealed partial class ClipWindow : Window
     readonly Native.SUBCLASSPROC subclass;
     readonly DispatcherQueueTimer clipDebounce, searchDebounce, emojiDebounce;
     readonly Dictionary<string, ClipVM> vms = new();
+    readonly ClipWheel clipWheel = new();
+    long focusRequest;
     bool panelVisible, suppressHide;
     IntPtr prevHwnd;
     string tab = "clip";
@@ -52,7 +54,6 @@ public sealed partial class ClipWindow : Window
         appWin.IsShownInSwitchers = false;
         appWin.Title = global::WinStatusBar.Services.Localization.T("Área de transferência · WinStatusBar");
         if (File.Exists(ClipHost.IconPath)) appWin.SetIcon(ClipHost.IconPath);
-        SystemBackdrop = new TintBackdrop();
         appWin.Closing += (_, e) => { e.Cancel = true; HidePanel(); };
         Activated += OnActivated;
 
@@ -63,6 +64,7 @@ public sealed partial class ClipWindow : Window
         subclass = SubclassProc;
         Native.SetWindowSubclass(hwnd, subclass, (UIntPtr)1, UIntPtr.Zero);
         Interop.Win32.EnforceChromeless(hwnd);
+        InitializeShelf();
         if (!Native.AddClipboardFormatListener(hwnd)) Log.Write("AddClipboardFormatListener falhou");
         clip.Changed += () => { if (panelVisible && tab == "clip") RefreshClip(false); else clipDirty = true; };
 
@@ -81,7 +83,13 @@ public sealed partial class ClipWindow : Window
             if (e.NewSize.Width != e.PreviousSize.Width) ArrangeHeader();
         };
         ClipCategoryBar.SizeChanged += (_, _) => AlignFilterPill();
-        ClipList.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(Bar_Wheel), true);
+        // O painel trata a roda antes do ScrollViewer. Nas margens, só tratar o que ele não consumiu.
+        ClipList.PointerWheelChanged += Bar_Wheel;
+        ClipList.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        {
+            ++focusRequest;
+            clipWheel.Reset();
+        }), true);
         Label(OtherFilters, Localization.T("Mais opções"));
         Label(FindButton, Localization.T("Pesquisar no histórico") + " (Ctrl+F)");
         Label(ClearButton, Localization.T("Limpar tudo"));
@@ -145,9 +153,7 @@ public sealed partial class ClipWindow : Window
     Native.POINT monitorPoint;
     uint monitorDpi = 96;
     int lastHeight, gripStartY, gripStartHeight;
-    string activeSource;
     DateTime lastTimeUpdate;
-    bool trackingTarget;
     ClipVM previewItem, keyboardCard;
 
     public string TogglePanel(string which, PointInt32? anchor = null)
@@ -172,7 +178,6 @@ public sealed partial class ClipWindow : Window
         if (opening)
         {
             foreach (var id in vms.Where(kv => kv.Value.Item.Kind == "files").Select(kv => kv.Key).ToList()) vms.Remove(id);
-            activeSource = null;
             clipDirty = true;
             clipFilter = "all";
             SetSearch(false);
@@ -181,15 +186,10 @@ public sealed partial class ClipWindow : Window
         SelectTab(which);
         panelVisible = true;
         Shelf.IsHitTestVisible = true;
-        if (opening)
-        {
-            ClipMotion.Slide(Shelf, 0, (float)(lastHeight * 96d / monitorDpi), 280, resume: appWin.IsVisible);
-            appWin.Show(true);
-        }
+        if (opening) RevealShelf();
         Activate();
         Native.ForceForeground(hwnd);
         EnsureShown(current);
-        UpdateSource(prevHwnd);
         visibleTimer.Start();
         FocusFirst(anchor == null);
     }
@@ -210,17 +210,12 @@ public sealed partial class ClipWindow : Window
         if (!panelVisible) return;
         panelVisible = false;
         SetKeyboardCard(null);
-        long current = ++presentation;
+        ++presentation;
         visibleTimer.Stop();
         searchDebounce.Stop();
         emojiDebounce.Stop();
         Shelf.IsHitTestVisible = false;
-        ClipMotion.Slide(Shelf, 0, (float)(lastHeight * 96d / monitorDpi), 165, onHidden: () =>
-        {
-            if (panelVisible || presentation != current) return;
-            appWin.Hide();
-            ClosePreview();
-        });
+        AnimateShelf(false);
     }
 
     void OnActivated(object sender, WindowActivatedEventArgs e)
@@ -255,21 +250,6 @@ public sealed partial class ClipWindow : Window
         target = PasteTarget(target);
         if (target == hwnd || target == IntPtr.Zero || target == prevHwnd || Native.GetAncestor(target, 3) == hwnd) return;
         prevHwnd = target;
-        UpdateSource(target);
-    }
-
-    async void UpdateSource(IntPtr target)
-    {
-        if (trackingTarget || tab != "clip") return;
-        trackingTarget = true;
-        string source = await Task.Run(() => ClipSourceIcons.NameForWindow(target));
-        trackingTarget = false;
-        if (!panelVisible || tab != "clip") return;
-        if (target != prevHwnd) { UpdateSource(prevHwnd); return; }
-        if (source == activeSource) return;
-        activeSource = source;
-        if (clipFilter == "source") { clipFilter = "all"; RefreshClip(true); }
-        else BuildClipCategoryBar();
     }
 
     void Visible_Tick(DispatcherQueueTimer sender, object args)
@@ -291,7 +271,7 @@ public sealed partial class ClipWindow : Window
         var work = mi.rcWork;
         var rect = ClipBarLayout.Fit(work.Left, work.Top, work.Right, work.Bottom, monitorDpi, preferredHeight);
         lastHeight = rect.Height;
-        appWin.MoveAndResize(new RectInt32(rect.X, rect.Y, rect.Width, rect.Height));
+        PositionShelf(rect, work.Bottom - rect.Y - rect.Height);
     }
 
     void Grip_Started(object sender, DragStartedEventArgs e)
@@ -310,11 +290,14 @@ public sealed partial class ClipWindow : Window
 
     void FocusFirst(bool keyboard = false)
     {
+        long request = ++focusRequest, session = presentation;
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
+            // Uma interação já ocorrida após abrir o painel tem precedência sobre o foco inicial.
+            if (request != focusRequest || session != presentation) return;
             if (!panelVisible || previewItem != null || Native.GetForegroundWindow() != hwnd) return;
             if (tab == "emoji") { EmojiSearch.Focus(FocusState.Programmatic); return; }
-            FocusFirstCard(keyboard);
+            if (!searching) FocusFirstCard(keyboard);
         });
     }
 
@@ -356,7 +339,6 @@ public sealed partial class ClipWindow : Window
     void Mode_Click(object sender, RoutedEventArgs e)
     {
         SelectTab(tab == "clip" ? "emoji" : "clip");
-        if (tab == "clip") UpdateSource(prevHwnd);
         FocusFirst();
     }
 
@@ -409,6 +391,8 @@ public sealed partial class ClipWindow : Window
     void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (suppressHide || !panelVisible) return;
+        ++focusRequest;
+        EndWheelGesture();
         bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
         if (e.Key == VirtualKey.Escape)
         {
@@ -457,7 +441,12 @@ public sealed partial class ClipWindow : Window
 
     void FocusFirstCard(bool keyboard)
     {
-        if (ClipList.Items.Count == 0) { if (!searching) FindButton.Focus(FocusState.Programmatic); return; }
+        if (ClipList.Items.Count == 0)
+        {
+            if (searching) ClipSearch.Focus(FocusState.Programmatic);
+            else FindButton.Focus(FocusState.Programmatic);
+            return;
+        }
         ClipList.ScrollIntoView(ClipList.Items[0], ScrollIntoViewAlignment.Leading);
         ClipList.UpdateLayout();
         if (ClipList.ContainerFromIndex(0) is ListViewItem li) li.Focus(keyboard ? FocusState.Keyboard : FocusState.Programmatic);
@@ -502,22 +491,13 @@ public sealed partial class ClipWindow : Window
     }
 
     Dictionary<string, int> lastCounts;
-    string lastSource;
     void BuildClipCategoryBar()
     {
-        var counts = new Dictionary<string, int>();
-        foreach (var it in store.Items)
-        {
-            string k = Category.Of(it).Key;
-            counts[k] = counts.GetValueOrDefault(k) + 1;
-            if (it.Pinned) counts["pinned"] = counts.GetValueOrDefault("pinned") + 1;
-            if (activeSource != null && activeSource == it.Source) counts["source"] = counts.GetValueOrDefault("source") + 1;
-        }
-        counts["all"] = store.Items.Count;
+        var counts = ClipSections.Count(store.Items.Select(Category.Section));
         string[] primary = ["all", "link", "text", "file", "image", "pinned"];
         if (!primary.Contains(clipFilter) && counts.GetValueOrDefault(clipFilter) == 0) clipFilter = "all";
         // Os mesmos filtros continuam montados ao digitar e em cópias do mesmo tipo.
-        if (activeFilter != null && (string)activeFilter.Tag == clipFilter && activeSource == lastSource &&
+        if (activeFilter != null && (string)activeFilter.Tag == clipFilter &&
             lastCounts.Count == counts.Count && lastCounts.Keys.All(counts.ContainsKey))
         {
             foreach (var button in ClipCategoryBar.Children.OfType<Button>())
@@ -531,11 +511,8 @@ public sealed partial class ClipWindow : Window
             return;
         }
         lastCounts = counts;
-        lastSource = activeSource;
         activeFilter = null;
         ClipCategoryBar.Children.Clear();
-        if (counts.GetValueOrDefault("source") > 0)
-            AddFilter("source", activeSource, "\uECAA", 0, counts["source"]);
         foreach (var key in primary)
         {
             var item = Category.Filters.First(f => f.Key == key);
@@ -621,7 +598,6 @@ public sealed partial class ClipWindow : Window
         {
             var icon = new FontIcon { Glyph = glyph, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(icon);
-            if (key == "source") LoadFilterIcon(name, row, icon);
         }
         row.Children.Add(new TextBlock { Text = name, FontSize = 12, MaxWidth = 164, TextTrimming = TextTrimming.CharacterEllipsis });
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
@@ -641,13 +617,6 @@ public sealed partial class ClipWindow : Window
         Label(b, $"{name} ({count:N0})");
         b.Click += (_, _) => SelectFilter(key);
         ClipCategoryBar.Children.Add(b);
-    }
-
-    static async void LoadFilterIcon(string name, StackPanel row, FontIcon icon)
-    {
-        var source = await ClipSourceIcons.GetAsync(name);
-        if (source != null && row.Children.Contains(icon))
-            row.Children[0] = new Image { Source = source, Width = 14, Height = 14 };
     }
 
     /// <summary>
@@ -704,13 +673,14 @@ public sealed partial class ClipWindow : Window
 
     void RefreshClip(bool resetScroll)
     {
+        if (resetScroll) { ++focusRequest; EndWheelGesture(); }
         clipDirty = false;
         BuildClipCategoryBar();
         string q = ClipSearch.Text.Trim();
         var list = new List<ClipVM>();
         foreach (var it in store.Items)
         {
-            if (!(clipFilter == "source" ? it.Source == activeSource : Category.InFilter(it, clipFilter)) || !Match(it, q)) continue;
+            if (!ClipSections.Includes(clipFilter, Category.Section(it)) || !Match(it, q)) continue;
             if (!vms.TryGetValue(it.Id, out var vm)) vms[it.Id] = vm = new ClipVM(it);
             list.Add(vm);
         }
@@ -720,10 +690,6 @@ public sealed partial class ClipWindow : Window
         if (!resetScroll && panelVisible && ClipList.IsLoaded && Views.AnimationGate.Allowed)
             foreach (var card in RealizedCards())
                 old[(ClipVM)card.Content] = card.ActualOffset.X;
-        var focused = Root.XamlRoot != null && Native.GetForegroundWindow() == hwnd
-            ? FocusManager.GetFocusedElement(Root.XamlRoot) as ListViewItem : null;
-        var previous = focused?.Content as ClipVM;
-        bool keyboard = focused?.FocusState == FocusState.Keyboard;
         var scroll = FindChild<ScrollViewer>(ClipList);
         double offset = resetScroll ? 0 : scroll?.HorizontalOffset ?? 0;
         if (resetScroll || (keyboardCard != null && !list.Contains(keyboardCard))) SetKeyboardCard(null);
@@ -742,7 +708,7 @@ public sealed partial class ClipWindow : Window
                 {
                     var vm = (ClipVM)card.Content;
                     vm.RefreshMetadata();
-                    if (vm == previous) card.Focus(keyboard ? FocusState.Keyboard : FocusState.Programmatic);
+                    // Não refocar cartões reciclados: o foco traria o cartão antigo de volta à tela.
                     if (old.Count == 0) continue;
                     if (old.TryGetValue(vm, out double from))
                     {
@@ -782,14 +748,30 @@ public sealed partial class ClipWindow : Window
         return true;
     }
 
+    ScrollViewer wheelViewer;
+    void EndWheelGesture()
+    {
+        clipWheel.Reset();
+        if (wheelViewer == null) return;
+        wheelViewer.BringIntoViewOnFocusChange = true;
+        wheelViewer = null;
+    }
+
     void Bar_Wheel(object sender, PointerRoutedEventArgs e)
     {
+        if (e.Handled) return;
         var pointer = e.GetCurrentPoint(Root).Properties;
-        if (pointer.IsHorizontalMouseWheel || pointer.MouseWheelDelta == 0) return;
+        if (pointer.MouseWheelDelta == 0) return;
+        ++focusRequest;
         var scroll = FindChild<ScrollViewer>(ClipList);
         if (scroll == null || scroll.ScrollableWidth <= 0) return;
+        // A reativação da janela não deve revelar o primeiro cartão que recebeu o foco ao abrir.
+        wheelViewer = scroll;
+        scroll.BringIntoViewOnFocusChange = false;
+        if (pointer.IsHorizontalMouseWheel) { clipWheel.Reset(); return; }
         double step = Math.Max(60, ClipList.ActualHeight - 10);
-        double x = ClipBarLayout.Scroll(scroll.HorizontalOffset, scroll.ScrollableWidth, step, pointer.MouseWheelDelta);
+        double x = clipWheel.Advance(scroll.HorizontalOffset, scroll.ScrollableWidth, step,
+            pointer.MouseWheelDelta, Environment.TickCount64);
         scroll.ChangeView(x, null, null, !Views.AnimationGate.Allowed);
         e.Handled = true;
     }
@@ -937,21 +919,27 @@ public sealed partial class ClipWindow : Window
 
     public void TogglePin(ClipVM vm)
     {
+        int index = vm.Focused ? ClipList.Items.IndexOf(vm) : -1;
         vm.Item.Pinned = !vm.Item.Pinned;
         store.Save(vm.Item);
         store.Sort();
         vm.RaisePin();
         RefreshClip(false);
+        FocusAfterRemoval(index);
     }
 
     void DeleteItem(ClipItem it)
     {
-        int index = vms.TryGetValue(it.Id, out var vm) ? ClipList.Items.IndexOf(vm) : -1;
-        bool keyboard = vm?.Focused == true;
+        int index = vms.TryGetValue(it.Id, out var vm) && vm.Focused ? ClipList.Items.IndexOf(vm) : -1;
         store.Delete(it);
         vms.Remove(it.Id);
         RefreshClip(false);
-        if (!keyboard || index < 0) return;
+        FocusAfterRemoval(index);
+    }
+
+    void FocusAfterRemoval(int index)
+    {
+        if (index < 0) return;
         if (ClipList.Items.Count == 0) { FocusFirstCard(true); return; }
         index = Math.Min(index, ClipList.Items.Count - 1);
         ClipList.ScrollIntoView(ClipList.Items[index]);

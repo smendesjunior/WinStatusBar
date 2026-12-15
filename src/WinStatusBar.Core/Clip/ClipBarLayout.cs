@@ -5,6 +5,8 @@ public readonly record struct ClipBarLayout(int X, int Y, int Width, int Height)
 {
     public const double DefaultHeight = 288;
     public const double ChromeHeight = 88;
+    public const double CornerRadius = 26;
+    public const double Inset = 24;
 
     public static ClipBarLayout Fit(int left, int top, int right, int bottom, uint dpi, double heightDip = DefaultHeight)
     {
@@ -14,8 +16,16 @@ public readonly record struct ClipBarLayout(int X, int Y, int Width, int Height)
         int min = Math.Min(available, (int)Math.Round(216 * scale));
         int max = Math.Clamp(available / 2, min, (int)Math.Round(416 * scale));
         int height = Math.Clamp((int)Math.Round(heightDip * scale), min, max);
-        return new(left, bottom - height, Math.Max(1, right - left), height);
+        int width = Math.Max(1, right - left);
+        int gap = (int)Math.Round(Inset * scale);
+        // Reduzir a margem antes de sacrificar os botões em monitores estreitos ou de escala alta.
+        int side = Math.Clamp((width - (int)Math.Round(380 * scale)) / 2, 0, gap);
+        int below = Math.Min(gap, (available - height) / 2);
+        return new(left + side, bottom - height - below, width - 2 * side, height);
     }
+
+    public int Radius(uint dpi) => Math.Min(Math.Min(Width, Height) / 2,
+        (int)Math.Round(CornerRadius * (dpi == 0 ? 1 : dpi / 96d)));
 
     /// <summary>A roda vertical também percorre os cartões na horizontal, inclusive em touchpads.</summary>
     public static double Scroll(double current, double limit, double step, int wheelDelta)

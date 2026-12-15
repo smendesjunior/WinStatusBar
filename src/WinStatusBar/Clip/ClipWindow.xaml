@@ -10,21 +10,24 @@
             <ResourceDictionary>
                 <ResourceDictionary.ThemeDictionaries>
                     <ResourceDictionary x:Key="Light">
-                        <SolidColorBrush x:Key="ShelfFill" Color="#FCF9F9FA" />
-                        <SolidColorBrush x:Key="CardFill" Color="#EFEFF2" />
+                        <SolidColorBrush x:Key="ShelfFill" Color="#10FFFFFF" />
+                        <SolidColorBrush x:Key="ShelfEdge" Color="#A6FFFFFF" />
+                        <SolidColorBrush x:Key="CardFill" Color="#DCFFFFFF" />
                         <SolidColorBrush x:Key="ToolsFill" Color="#F8FAFAFB" />
                         <SolidColorBrush x:Key="FilterFill" Color="#4649BC" />
                         <SolidColorBrush x:Key="FilterText" Color="White" />
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Default">
-                        <SolidColorBrush x:Key="ShelfFill" Color="#FC202025" />
-                        <SolidColorBrush x:Key="CardFill" Color="#303036" />
+                        <SolidColorBrush x:Key="ShelfFill" Color="#12101419" />
+                        <SolidColorBrush x:Key="ShelfEdge" Color="#38FFFFFF" />
+                        <SolidColorBrush x:Key="CardFill" Color="#DB38383F" />
                         <SolidColorBrush x:Key="ToolsFill" Color="#F839393F" />
                         <SolidColorBrush x:Key="FilterFill" Color="#575BCB" />
                         <SolidColorBrush x:Key="FilterText" Color="White" />
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="HighContrast">
                         <SolidColorBrush x:Key="ShelfFill" Color="{ThemeResource SystemColorWindowColor}" />
+                        <SolidColorBrush x:Key="ShelfEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
                         <SolidColorBrush x:Key="CardFill" Color="{ThemeResource SystemColorWindowColor}" />
                         <SolidColorBrush x:Key="ToolsFill" Color="{ThemeResource SystemColorWindowColor}" />
                         <SolidColorBrush x:Key="FilterFill" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -132,7 +135,7 @@
             </ResourceDictionary>
         </Grid.Resources>
 
-        <Grid x:Name="Shelf" Background="{ThemeResource ShelfFill}" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+        <Grid x:Name="Shelf" Background="{ThemeResource ShelfFill}" BorderThickness="1" BorderBrush="{ThemeResource ShelfEdge}">
             <Grid.RowDefinitions><RowDefinition Height="65" /><RowDefinition /></Grid.RowDefinitions>
             <Grid x:Name="Header" Margin="16,5,16,0">
                 <Grid.ColumnDefinitions>
@@ -201,7 +204,10 @@
                           ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollMode="Disabled"
                           ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.ZoomMode="Disabled">
                     <ListView.ItemsPanel>
-                        <ItemsPanelTemplate><ItemsStackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                        <ItemsPanelTemplate>
+                            <ItemsStackPanel Orientation="Horizontal" ItemsUpdatingScrollMode="KeepScrollOffset"
+                                             PointerWheelChanged="Bar_Wheel" />
+                        </ItemsPanelTemplate>
                     </ListView.ItemsPanel>
                     <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
                     <ListView.ItemContainerStyle>

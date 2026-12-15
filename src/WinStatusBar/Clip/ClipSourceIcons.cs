@@ -17,14 +17,6 @@ internal static class ClipSourceIcons
     static Task? scan;
     static long nextScan;
 
-    // Chamado em segundo plano, tanto na captura quanto no filtro do app em foco.
-    public static string? NameForWindow(IntPtr hwnd)
-    {
-        if (hwnd == IntPtr.Zero || Native.IsShellWindow(hwnd)) return null;
-        Native.GetWindowThreadProcessId(hwnd, out uint pid);
-        return pid == 0 || pid == Environment.ProcessId ? null : Register(pid);
-    }
-
     public static string? Register(uint pid, string? processName = null)
     {
         try

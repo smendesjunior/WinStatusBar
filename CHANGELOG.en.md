@@ -7,6 +7,18 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.6.0] - 2026-12-15 · build BUILD
+
+### Changed
+
+- The clipboard bar floats above the taskbar with an acrylic background, larger rounded corners and a more prominent shadow.
+- Pinned items appear only in **Pinned**. Unpinning an item returns it to clipboard history and its original category.
+- The filter bar stays in place when you switch apps. Type an app name in search to find items copied from it.
+
+### Fixed
+
+- Rapid wheel scrolling and incoming copies preserve the current scroll position. An offscreen card can no longer pull the list back to the beginning when it regains focus.
+
 ## [2.5.0] - 2026-12-15 · build 20261215033725
 
 ### Added

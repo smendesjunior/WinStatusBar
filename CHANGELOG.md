@@ -7,6 +7,18 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.6.0] - 2026-12-15 · compilação BUILD
+
+### Alterações
+
+- A barra da área de transferência agora flutua acima da barra de tarefas, com fundo acrílico, cantos mais arredondados e sombra externa mais visível.
+- Os itens fixados aparecem somente em **Fixados**. Ao desafixar, eles voltam ao histórico geral e à categoria correspondente.
+- A barra de filtros permanece estável quando você troca de aplicativo. Para localizar cópias de um aplicativo, digite o nome dele na busca.
+
+### Correções
+
+- A rolagem mantém a posição ao girar a roda rapidamente ou receber novas cópias. O foco de um cartão fora da tela não puxa mais a lista de volta para o início.
+
 ## [2.5.0] - 2026-12-15 · compilação 20261215033725
 
 ### Novidades
