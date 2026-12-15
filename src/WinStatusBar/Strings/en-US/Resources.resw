@@ -4800,4 +4800,49 @@ Source: {0} · {1:HH:mm}</value>
   <data name="S452021DA0FC46056" xml:space="preserve">
     <value>Adjust height</value>
   </data>
+  <data name="S0135008C216C4382" xml:space="preserve">
+    <value>Use AI to name new clipboard items on this PC</value>
+  </data>
+  <data name="S6F55318A85A6DD62" xml:space="preserve">
+    <value>A lightweight model from Choose for me may receive the source app and up to 160 filtered characters, the domain or the file name. Images and files stay on this PC. Filtering may miss sensitive data. This may use your quota or API credits.</value>
+  </data>
+  <data name="S4AD2122D7B1AE8DB" xml:space="preserve">
+    <value>Name item</value>
+  </data>
+  <data name="SB6E8B8CB9C84020E" xml:space="preserve">
+    <value>Item name</value>
+  </data>
+  <data name="SAEF7CD5B2081351D" xml:space="preserve">
+    <value>Save</value>
+  </data>
+  <data name="S609F8D0841C0C3EB" xml:space="preserve">
+    <value>Ask AI</value>
+  </data>
+  <data name="S9679AE8231D1CA98" xml:space="preserve">
+    <value>AI receives only the source app and a filtered excerpt, domain, file name or dimensions.</value>
+  </data>
+  <data name="S10D9F5C57FE2FE61" xml:space="preserve">
+    <value>Couldn’t save the name. Try again.</value>
+  </data>
+  <data name="S8E89DF4533AC7CB8" xml:space="preserve">
+    <value>This item is protected or lacks context. No data was sent.</value>
+  </data>
+  <data name="SF00D42CBB4323E1C" xml:space="preserve">
+    <value>AI is already naming this item. You can type a name instead.</value>
+  </data>
+  <data name="S749FD902CFCD2AB8" xml:space="preserve">
+    <value>Generating a suggestion…</value>
+  </data>
+  <data name="SC41028F13ED31543" xml:space="preserve">
+    <value>AI is busy or unavailable. Try again or type a name.</value>
+  </data>
+  <data name="S9DAEE0AD509EBA54" xml:space="preserve">
+    <value>Suggestion</value>
+  </data>
+  <data name="SE1A41AF14EE525AD" xml:space="preserve">
+    <value>Review the suggestion before saving. The copied content stays the same.</value>
+  </data>
+  <data name="SAD781C188EE89792" xml:space="preserve">
+    <value>You can edit this automatic name.</value>
+  </data>
 </root>

@@ -28,6 +28,7 @@
     <Compile Include="../../src/WinStatusBar/Services/ContextAttachmentPolicy.cs" Link="ContextAttachmentPolicy.cs" />
     <Compile Include="../../src/WinStatusBar/Services/ContextCache.cs" Link="ContextCache.cs" />
     <Compile Include="../../src/WinStatusBar/Clip/ClipStorageLimit.cs" Link="ClipStorageLimit.cs" />
+    <Compile Include="../../src/WinStatusBar/Clip/Store.cs" Link="Store.cs" />
     <Compile Include="../../src/WinStatusBar/Services/AdaptiveLogic.cs" Link="AdaptiveLogic.cs" />
     <Compile Include="../../src/WinStatusBar/Services/OpenAiDashboardSession.cs" Link="OpenAiDashboardSession.cs" />
     <Compile Include="../../src/WinStatusBar/Views/GlowSlice.cs" Link="GlowSlice.cs" />

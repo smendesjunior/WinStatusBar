@@ -4800,4 +4800,49 @@ Source : {0} · {1:HH:mm}</value>
   <data name="S452021DA0FC46056" xml:space="preserve">
     <value>Ajuster la hauteur</value>
   </data>
+  <data name="S0135008C216C4382" xml:space="preserve">
+    <value>Nommer les nouvelles copies avec l’IA sur ce PC</value>
+  </data>
+  <data name="S6F55318A85A6DD62" xml:space="preserve">
+    <value>Un modèle léger de « Choisir pour moi » peut recevoir l’application source et jusqu’à 160 caractères filtrés, le domaine ou le nom du fichier. Les images et fichiers restent sur ce PC. Le filtre peut laisser passer des données sensibles. Cette option peut utiliser votre quota ou vos crédits d’API.</value>
+  </data>
+  <data name="S4AD2122D7B1AE8DB" xml:space="preserve">
+    <value>Nommer l’élément</value>
+  </data>
+  <data name="SB6E8B8CB9C84020E" xml:space="preserve">
+    <value>Nom de l’élément</value>
+  </data>
+  <data name="SAEF7CD5B2081351D" xml:space="preserve">
+    <value>Enregistrer</value>
+  </data>
+  <data name="S609F8D0841C0C3EB" xml:space="preserve">
+    <value>Suggestion IA</value>
+  </data>
+  <data name="S9679AE8231D1CA98" xml:space="preserve">
+    <value>L’IA reçoit uniquement l’application source et un extrait filtré, le domaine, le nom du fichier ou les dimensions.</value>
+  </data>
+  <data name="S10D9F5C57FE2FE61" xml:space="preserve">
+    <value>Impossible d’enregistrer le nom. Réessayez.</value>
+  </data>
+  <data name="S8E89DF4533AC7CB8" xml:space="preserve">
+    <value>Élément protégé ou contexte insuffisant. Aucune donnée envoyée.</value>
+  </data>
+  <data name="SF00D42CBB4323E1C" xml:space="preserve">
+    <value>L’IA cherche déjà un nom pour cet élément. Vous pouvez en saisir un.</value>
+  </data>
+  <data name="S749FD902CFCD2AB8" xml:space="preserve">
+    <value>Création d’une suggestion…</value>
+  </data>
+  <data name="SC41028F13ED31543" xml:space="preserve">
+    <value>L’IA est occupée ou indisponible. Réessayez ou saisissez un nom.</value>
+  </data>
+  <data name="S9DAEE0AD509EBA54" xml:space="preserve">
+    <value>Suggestion</value>
+  </data>
+  <data name="SE1A41AF14EE525AD" xml:space="preserve">
+    <value>Vérifiez la suggestion avant d’enregistrer. Le contenu copié reste intact.</value>
+  </data>
+  <data name="SAD781C188EE89792" xml:space="preserve">
+    <value>Vous pouvez modifier ce nom automatique.</value>
+  </data>
 </root>

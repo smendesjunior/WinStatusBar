@@ -23,6 +23,13 @@ public class ClipItem
     [DataMember] public DateTime Created;
     [DataMember] public DateTime LastUsed;
     [DataMember] public string Source;
+
+    // Metadados opcionais do cartão. O nome escolhido pode ser removido sem perder a sugestão.
+    // Registros e índices antigos não trazem esses campos. O conteúdo e o hash continuam intactos.
+    [DataMember(Name = nameof(Name), EmitDefaultValue = false)] string name;
+    [DataMember(Name = nameof(AutoName), EmitDefaultValue = false)] string autoName;
+    public string Name { get => name ?? ""; set => name = string.IsNullOrWhiteSpace(value) ? null : value.Trim(); }
+    public string AutoName { get => autoName ?? ""; set => autoName = string.IsNullOrWhiteSpace(value) ? null : value.Trim(); }
 }
 
 /// <summary>Historico salvo em disco: um JSON por item em %APPDATA%\Windows Clipmanager\items. Sem limite.</summary>
@@ -40,10 +47,11 @@ public class Store
 
     /// <param name="load">false: só prepara as pastas; os itens vêm depois por <see cref="ReadItems"/> (em segundo plano)
     /// e <see cref="Adopt"/> (na thread da interface). Assim o painel abre na hora, mesmo com o histórico ainda carregando.</param>
-    public Store(bool load = true)
+    public Store(bool load = true) : this(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), load) { }
+
+    internal Store(string appData, bool load = true)
     {
-        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        Dir = Path.Combine(appData, global::WinStatusBar.Services.Localization.T("Windows Clipmanager"));
+        Dir = Path.Combine(appData, global::WinStatusBar.Core.LocalizedText.T("Windows Clipmanager"));
         oldDir = Path.Combine(appData, "ClipEterno");
         if (!Directory.Exists(Dir) && Directory.Exists(oldDir))
         {

@@ -4800,4 +4800,49 @@ Claude 5h {4} · 7d {5}</value>
   <data name="S452021DA0FC46056" xml:space="preserve">
     <value>高さを調整</value>
   </data>
+  <data name="S0135008C216C4382" xml:space="preserve">
+    <value>この PC で新しくコピーした項目に AI で名前を付ける</value>
+  </data>
+  <data name="S6F55318A85A6DD62" xml:space="preserve">
+    <value>「おまかせ」の軽量モデルに、コピー元のアプリ名と、フィルター処理した最大 160 文字のテキスト、ドメイン名、ファイル名のいずれかが送信される場合があります。画像やファイルは PC に残ります。フィルターですべての機密情報を検出できるとは限りません。利用枠や API クレジットを消費する場合があります。</value>
+  </data>
+  <data name="S4AD2122D7B1AE8DB" xml:space="preserve">
+    <value>項目に名前を付ける</value>
+  </data>
+  <data name="SB6E8B8CB9C84020E" xml:space="preserve">
+    <value>項目名</value>
+  </data>
+  <data name="SAEF7CD5B2081351D" xml:space="preserve">
+    <value>保存</value>
+  </data>
+  <data name="S609F8D0841C0C3EB" xml:space="preserve">
+    <value>AI に提案を依頼</value>
+  </data>
+  <data name="S9679AE8231D1CA98" xml:space="preserve">
+    <value>AI に送るのはコピー元のアプリ名と、フィルター済みの抜粋、ドメイン名、ファイル名、画像サイズのいずれかだけです。</value>
+  </data>
+  <data name="S10D9F5C57FE2FE61" xml:space="preserve">
+    <value>名前を保存できませんでした。もう一度お試しください。</value>
+  </data>
+  <data name="S8E89DF4533AC7CB8" xml:space="preserve">
+    <value>保護された項目か、情報が不足しています。データは送信されていません。</value>
+  </data>
+  <data name="SF00D42CBB4323E1C" xml:space="preserve">
+    <value>AI がこの項目の名前を作成中です。自分で入力することもできます。</value>
+  </data>
+  <data name="S749FD902CFCD2AB8" xml:space="preserve">
+    <value>候補を作成しています…</value>
+  </data>
+  <data name="SC41028F13ED31543" xml:space="preserve">
+    <value>AI が処理中か利用できません。再試行するか、名前を入力してください。</value>
+  </data>
+  <data name="S9DAEE0AD509EBA54" xml:space="preserve">
+    <value>候補</value>
+  </data>
+  <data name="SE1A41AF14EE525AD" xml:space="preserve">
+    <value>保存前に候補を確認してください。コピーした内容は変わりません。</value>
+  </data>
+  <data name="SAD781C188EE89792" xml:space="preserve">
+    <value>自動生成された名前は編集できます。</value>
+  </data>
 </root>

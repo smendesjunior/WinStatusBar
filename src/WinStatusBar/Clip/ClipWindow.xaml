@@ -11,7 +11,7 @@
                 <ResourceDictionary.ThemeDictionaries>
                     <ResourceDictionary x:Key="Light">
                         <SolidColorBrush x:Key="ShelfFill" Color="#10FFFFFF" />
-                        <SolidColorBrush x:Key="ShelfEdge" Color="#A6FFFFFF" />
+                        <SolidColorBrush x:Key="ShelfEdge" Color="Transparent" />
                         <SolidColorBrush x:Key="CardFill" Color="#DCFFFFFF" />
                         <SolidColorBrush x:Key="ToolsFill" Color="#F8FAFAFB" />
                         <SolidColorBrush x:Key="FilterFill" Color="#4649BC" />
@@ -19,7 +19,7 @@
                     </ResourceDictionary>
                     <ResourceDictionary x:Key="Default">
                         <SolidColorBrush x:Key="ShelfFill" Color="#12101419" />
-                        <SolidColorBrush x:Key="ShelfEdge" Color="#38FFFFFF" />
+                        <SolidColorBrush x:Key="ShelfEdge" Color="Transparent" />
                         <SolidColorBrush x:Key="CardFill" Color="#DB38383F" />
                         <SolidColorBrush x:Key="ToolsFill" Color="#F839393F" />
                         <SolidColorBrush x:Key="FilterFill" Color="#575BCB" />
@@ -48,27 +48,34 @@
                     <Setter Property="IsTabStop" Value="False" />
                 </Style>
                 <DataTemplate x:Key="CardTemplate" x:DataType="local:ClipVM">
-                    <Viewbox Stretch="Uniform" AutomationProperties.Name="{x:Bind CategoryName}"
+                    <Viewbox Stretch="Uniform" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}"
                              ContextRequested="Card_ContextRequested" PointerEntered="Card_Entered"
                              PointerExited="Card_Exited" PointerCanceled="Card_Exited" Unloaded="Card_Unloaded"
                              PointerPressed="Card_Pressed" PointerReleased="Card_Entered">
                         <Grid Width="200" Height="200" CornerRadius="16" Background="{ThemeResource CardFill}">
-                            <TextBlock Text="{x:Bind PreviewText}" Visibility="{x:Bind TextVisibility}"
-                                       Margin="15,42,15,12" FontSize="13" LineHeight="16" MaxLines="9"
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="36" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="1" Margin="15,1,15,6" Text="{x:Bind DisplayName, Mode=OneWay}"
+                                       Visibility="{x:Bind NameVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                       ToolTipService.ToolTip="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" />
+                            <TextBlock Grid.Row="2" Text="{x:Bind PreviewText}" Visibility="{x:Bind TextVisibility}"
+                                       Margin="15,3,15,12" FontSize="13" LineHeight="16" MaxLines="9"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
-                            <Grid Visibility="{x:Bind ImageVisibility}">
+                            <Grid Grid.Row="2" Visibility="{x:Bind ImageVisibility}">
                                 <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" />
-                                <Border Background="{ThemeResource ToolsFill}" Height="32" VerticalAlignment="Top" />
                             </Grid>
-                            <Grid Visibility="{x:Bind LinkVisibility}">
-                                <Border Background="{x:Bind LinkTint}" />
-                                <Grid Height="90" VerticalAlignment="Top" Background="{x:Bind LinkTint}">
-                                    <Border Width="54" Height="54" CornerRadius="16" Background="{ThemeResource ToolsFill}">
-                                        <TextBlock Text="{x:Bind LinkLetter}" FontSize="28" FontWeight="SemiBold"
+                            <Grid Grid.Row="2" Visibility="{x:Bind LinkVisibility}">
+                                <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <Grid Background="{x:Bind LinkTint}">
+                                    <Border Width="42" Height="42" CornerRadius="13" Background="{ThemeResource ToolsFill}">
+                                        <TextBlock Text="{x:Bind LinkLetter}" FontSize="22" FontWeight="SemiBold"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
                                 </Grid>
-                                <StackPanel Margin="14,121,14,10" Spacing="2">
+                                <StackPanel Grid.Row="1" Margin="14,6,14,10" Spacing="2">
                                     <TextBlock Text="{x:Bind LinkTitle}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Text="{x:Bind LinkHost}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                                     <Border Margin="0,6,0,0" CornerRadius="12" Padding="8,4" Background="{ThemeResource ControlFillColorDefaultBrush}">
@@ -80,8 +87,8 @@
                                     </Border>
                                 </StackPanel>
                             </Grid>
-                            <ItemsControl ItemsSource="{x:Bind FileRows}" Visibility="{x:Bind FilesVisibility}"
-                                          VerticalAlignment="Center" Margin="12,24,12,0">
+                            <ItemsControl Grid.Row="2" ItemsSource="{x:Bind FileRows}" Visibility="{x:Bind FilesVisibility}"
+                                          VerticalAlignment="Center" Margin="12,0,12,5">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="local:FileRow">
                                         <Grid ColumnSpacing="8" Margin="0,2">
@@ -96,11 +103,11 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <Border Visibility="{x:Bind ImageFileVisibility}" Background="{ThemeResource ToolsFill}"
+                            <Border Grid.Row="2" Visibility="{x:Bind ImageFileVisibility}" Background="{ThemeResource ToolsFill}"
                                     VerticalAlignment="Bottom" Padding="14,6">
                                 <TextBlock Text="{x:Bind ImageFileName}" FontSize="12" TextTrimming="CharacterEllipsis" />
                             </Border>
-                            <Grid VerticalAlignment="Top" Margin="{x:Bind MetadataMargin}" Height="20">
+                            <Grid VerticalAlignment="Top" Margin="15,10,15,0" Height="20">
                                 <FontIcon Glyph="&#xE840;" FontSize="13" Visibility="{x:Bind PinnedVisibility, Mode=OneWay}"
                                           HorizontalAlignment="Left" Foreground="{ThemeResource FilterFill}" />
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="7"
@@ -114,13 +121,16 @@
                                     </Grid>
                                 </StackPanel>
                             </Grid>
-                            <Border CornerRadius="16" BorderThickness="2" IsHitTestVisible="False"
+                            <Border Grid.RowSpan="3" CornerRadius="16" BorderThickness="2" IsHitTestVisible="False"
                                     BorderBrush="{ThemeResource FilterFill}" Visibility="{x:Bind FocusVisibility, Mode=OneWay}" />
-                            <StackPanel x:Name="QuickTools" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
+                            <StackPanel x:Name="QuickTools" Grid.RowSpan="3" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
                                         Margin="6" Padding="3" Spacing="2" CornerRadius="12" Background="{ThemeResource ToolsFill}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Opacity="0" Translation="0,-6,0" IsHitTestVisible="False">
                                 <Button Style="{StaticResource QuickAction}" Click="Copy_Click" ToolTipService.ToolTip="{x:Bind CopyTip}" AutomationProperties.Name="{x:Bind CopyTip}">
                                     <FontIcon Glyph="&#xE8C8;" FontSize="13" />
+                                </Button>
+                                <Button Style="{StaticResource QuickAction}" Click="Name_Click" ToolTipService.ToolTip="{x:Bind NameTip}" AutomationProperties.Name="{x:Bind NameTip}">
+                                    <FontIcon Glyph="&#xE70F;" FontSize="13" />
                                 </Button>
                                 <Button Style="{StaticResource QuickAction}" Click="Pin_Click" ToolTipService.ToolTip="{x:Bind PinTip, Mode=OneWay}" AutomationProperties.Name="{x:Bind PinTip, Mode=OneWay}">
                                     <FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" FontSize="13" />
@@ -243,10 +253,14 @@
                 <Button x:Name="BackButton" Style="{StaticResource RoundAction}" Click="Back_Click">
                     <FontIcon Glyph="&#xE72B;" FontSize="14" />
                 </Button>
-                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                  <Grid Grid.Column="1" RowSpacing="4">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition /></Grid.RowDefinitions>
+                    <TextBlock x:Name="PreviewTitle" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                     <TextBlock x:Name="PreviewContent" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                 </ScrollViewer>
-                <Image x:Name="PreviewPicture" Grid.Column="1" Stretch="Uniform" />
+                  <Image x:Name="PreviewPicture" Grid.Row="1" Stretch="Uniform" />
+                  </Grid>
                 <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
                     <Button x:Name="PreviewPaste" HorizontalAlignment="Stretch" Click="PreviewPaste_Click" Style="{StaticResource AccentButtonStyle}" />
                     <Button x:Name="PreviewCopy" HorizontalAlignment="Stretch" Click="PreviewCopy_Click" />
@@ -295,6 +309,27 @@
                         </GroupStyle>
                     </GridView.GroupStyle>
                 </GridView>
+            </Grid>
+            <Grid x:Name="NameEditor" Grid.RowSpan="2" Visibility="Collapsed" Background="{ThemeResource CardFill}"
+                  TabFocusNavigation="Cycle" CornerRadius="24">
+                <StackPanel MaxWidth="540" Margin="14,0" VerticalAlignment="Center" Spacing="8">
+                    <TextBlock x:Name="NameHeading" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBox x:Name="NameBox" MaxLength="80" CornerRadius="8" IsSpellCheckEnabled="False" />
+                    <TextBlock x:Name="NameStatus" FontSize="12" TextWrapping="Wrap" MaxLines="2"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
+                    <Grid ColumnSpacing="6" Margin="0,4,0,0">
+                        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <Button x:Name="SuggestName" HorizontalAlignment="Left" Click="SuggestName_Click" Padding="10,5">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon Glyph="&#xE945;" FontSize="14" />
+                                <TextBlock x:Name="SuggestLabel" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="CancelName" Grid.Column="1" Click="CancelName_Click" Padding="12,5" />
+                        <Button x:Name="SaveName" Grid.Column="2" Background="{ThemeResource FilterFill}"
+                                Foreground="{ThemeResource FilterText}" Click="SaveName_Click" Padding="16,5" />
+                    </Grid>
+                </StackPanel>
             </Grid>
         </Grid>
     </Grid>

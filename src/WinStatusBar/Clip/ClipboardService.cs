@@ -17,6 +17,8 @@ public class ClipboardService
     DateTime ignoreUntil;
     public bool Paused;
     public event Action Changed;
+    // Recópia, reordenação, fixação e leitura do histórico não geram uma nova captura.
+    public event Action<ClipItem> Captured;
 
     public ClipboardService(Store s) { store = s; }
 
@@ -217,6 +219,7 @@ public class ClipboardService
         if (it.Kind == "files") BackupFiles(it);
         ClipHost.Prune(); // aplica os limites (quantidade, idade, espaço) a cada novo item
         Changed?.Invoke();
+        if (store.Items.Contains(it)) Captured?.Invoke(it);
     }
 
     public void Bump(ClipItem it, bool notify = true)

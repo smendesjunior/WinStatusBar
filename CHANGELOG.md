@@ -7,6 +7,17 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.7.0] - 2026-12-15 · compilação 20261215114227
+
+### Novidades
+
+- Use o lápis ou F2 para nomear qualquer cartão, fixado ou não. Você pode pesquisar pelo nome, editar ou apagar o título. O conteúdo colado continua igual.
+- Em Área de transferência, ative os nomes automáticos para novas cópias neste PC. O seletor do Escolha por mim usa um modelo leve. O provedor pode receber o aplicativo de origem e um trecho filtrado de até 160 caracteres, domínio, nome de arquivo ou dimensões da imagem. O filtro pode deixar passar dados privados. A opção vem desligada. Para itens antigos, peça uma sugestão no próprio cartão.
+
+### Correções
+
+- A barra flutuante ganhou cantos suavizados e uma sombra mais ampla e discreta. A entrada e a saída acompanham os quadros da tela e movem a janela e a sombra juntas.
+
 ## [2.6.0] - 2026-12-15 · compilação 20261215110451
 
 ### Alterações

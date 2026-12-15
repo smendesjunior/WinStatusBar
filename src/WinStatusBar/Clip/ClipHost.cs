@@ -20,7 +20,28 @@ public static class ClipHost
 
     public static string DataDir => store?.Dir;
     public static int Count => store?.Items.Count ?? 0;
-    public static bool Paused { get => clip?.Paused == true; set { if (clip is not null) clip.Paused = value; Options.ClipboardPaused = value; } }
+    public static bool Paused
+    {
+        get => clip?.Paused == true;
+        set
+        {
+            if (clip is not null) clip.Paused = value;
+            Options.ClipboardPaused = value;
+            if (value) window?.StopNaming();
+        }
+    }
+
+    // Consentimento local. As preferências gerais podem chegar de outro PC via OneDrive.
+    static string NamingFile => Path.Combine(Core.Settings.SettingsService.DataDir, "clipboard-naming.enabled");
+    public static bool AutoNames { get; private set; } = File.Exists(NamingFile);
+    public static void SetAutoNames(bool enabled)
+    {
+        if (enabled == AutoNames) return;
+        if (enabled) File.WriteAllText(NamingFile, "new-captures-only");
+        else File.Delete(NamingFile);
+        AutoNames = enabled;
+        if (!enabled) window?.StopNaming();
+    }
 
     /// <summary>Inicia na thread de UI da barra. Falhas não derrubam a barra: ficam no log da área de transferência.</summary>
     public static void Start()
@@ -108,6 +129,7 @@ public static class ClipHost
         Log.Init(store.Dir);
         if (preloaded is null) EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), store.Dir);
         clip = new ClipboardService(store);
+        Core.Ai.ClipNameAgent.ActiveApiKey = Services.AdditionalAiAccounts.ActiveKey;
         ClipVM.Store = store;
         window = new ClipWindow(store, clip);
         hook = new KeyboardHook();
@@ -189,6 +211,7 @@ public static class ClipHost
         if (!start) return;
         if (s.ClipboardEnabled && !Started && !_loading) Start();
         if (clip is not null) clip.Paused = s.ClipboardPaused || !s.ClipboardEnabled;
+        if (!s.ClipboardEnabled || s.ClipboardPaused) window?.StopNaming();
         if (!s.ClipboardEnabled) window?.HidePanel();
         Prune();
     }

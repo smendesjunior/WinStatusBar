@@ -336,7 +336,7 @@ public static class AgentPrompt
         catch { return true; }
     }
 
-    private static async Task<Catalog> ApiCatalogAsync(ApiConfig? api, CancellationToken ct, bool includeRefused = false)
+    internal static async Task<Catalog> ApiCatalogAsync(ApiConfig? api, CancellationToken ct, bool includeRefused = false, bool forTitles = false)
     {
         if (api is null || string.IsNullOrWhiteSpace(api.BaseUrl) || string.IsNullOrEmpty(api.Key))
             return new([], null, null, LocalizedText.T("Configure a API em Configurações › IAs e contas"));
@@ -352,7 +352,13 @@ public static class AgentPrompt
             .Select(m => (Id: m?["id"]?.GetValue<string>(), Name: m?["display_name"]?.GetValue<string>()))
             .Where(m => m.Id is not null).Select(m => new ModelOption(m.Id!, m.Name ?? m.Id!, [], null))
             .OrderBy(m => m.Label, StringComparer.OrdinalIgnoreCase).ToList() ?? [];
-        if (Uri.TryCreate(api.BaseUrl, UriKind.Absolute, out var endpoint) && endpoint.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase))
+        if (forTitles)
+        {
+            // Sem iniciar o Codex para descobrir níveis. Uma geração anterior ainda pode oferecer o modelo nano.
+            models = models.Where(ClipNameAgent.IsLightTextModel)
+                .Select(m => m with { Efforts = ApiModelCatalog.Efforts(m.Id) }).ToList();
+        }
+        else if (Uri.TryCreate(api.BaseUrl, UriKind.Absolute, out var endpoint) && endpoint.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase))
         {
             // Níveis de modelos novos: lista do Codex instalado (se falhar, só os da tabela).
             try { await Codex.CodexModelLevels.EnsureAsync(ct); } catch { }
@@ -429,6 +435,8 @@ public static class AgentPrompt
         public IReadOnlyList<string> AllowedTools { get; init; } = [];
         /// <summary>Codex: troca as instruções-base do CLI (chamadas auxiliares curtas, como o roteiro do acompanhamento).</summary>
         public string? BaseInstructions { get; init; }
+        /// <summary>Uma chamada curta de classificação, sem acesso às ferramentas nativas do CLI.</summary>
+        internal bool TitleOnly { get; init; }
         public static readonly Options None = new([], false, false, null, []);
     }
 
@@ -510,6 +518,8 @@ public static class AgentPrompt
         string? lastMessageFile = null;
         var args = new List<string>();
         bool viaCmd = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase);
+        // O cmd pode reinterpretar tanto o JSON de configuração quanto o argumento vazio de --tools.
+        if (o.TitleOnly && viaCmd) return new("", null, "O auxiliar requer o executável do Claude.");
         // Pedido do Claude pela entrada padrão (só via cmd.exe ou quando é longo demais para a linha de comando).
         string? stdinPrompt = null;
         // Sessão nova no meio de uma conversa da barra (veio de outra IA): a conversa vai como contexto.
@@ -548,6 +558,14 @@ public static class AgentPrompt
         foreach (var a in args) psi.ArgumentList.Add(a);
         // PATH de agora (programas instalados com a barra aberta ficam visíveis para o agente).
         FreshPath.Apply(psi);
+        if (o.TitleOnly)
+        {
+            // Usar só o login do aplicativo, sem herdar redirecionamentos nem chaves pagas do terminal.
+            foreach (string key in psi.Environment.Keys.Where(k => k.StartsWith("ANTHROPIC_", StringComparison.OrdinalIgnoreCase)
+                || k.StartsWith("CLAUDE_CODE_USE_", StringComparison.OrdinalIgnoreCase)
+                || k.StartsWith("CLAUDE_CODE_OAUTH_TOKEN", StringComparison.OrdinalIgnoreCase)).ToArray())
+                psi.Environment.Remove(key);
+        }
 
         var text = new StringBuilder();
         var blocked = new List<string>();
@@ -651,7 +669,7 @@ public static class AgentPrompt
     {
         var args = new List<string>();
         args.AddRange(["-p", prompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
-        if (o.SystemPrompt is { Length: > 0 } system) args.AddRange(["--append-system-prompt", system]);
+        if (o.SystemPrompt is { Length: > 0 } system) args.AddRange([o.TitleOnly ? "--system-prompt" : "--append-system-prompt", system]);
         if (o.ResumeSession is { } sid) args.AddRange(["--resume", sid]);
         if (!string.IsNullOrEmpty(model)) args.AddRange(["--model", model]);
         if (!string.IsNullOrEmpty(effort)) args.AddRange(["--effort", effort]);
@@ -663,6 +681,13 @@ public static class AgentPrompt
         // Não grava sessão nem carrega MCPs; sem hooks, a chamada auxiliar (resumo, roteiro do acompanhamento)
         // não aparece na barra como tarefa nem substitui a tarefa principal em destaque.
         if (o.Ephemeral) args.AddRange(["--no-session-persistence", "--strict-mcp-config", "--settings", "{\"disableAllHooks\":true}"]);
+        if (o.TitleOnly)
+        {
+            args.AddRange(["--safe-mode", "--restricted", "--tools", "", "--disable-slash-commands",
+                "--permission-mode", "dontAsk", "--system-prompt-snapshot", "off", "--max-turns", "1"]);
+            args.RemoveAt(1); // Texto da área de transferência somente no stdin, nunca na linha de comando.
+            return (args, prompt);
+        }
         // +3 por argumento: o espaço e as aspas que a linha de comando acrescenta.
         if (!viaCmd && args.Sum(a => a.Length + 3) <= ClaudeArgumentLimit) return (args, null);
         args.RemoveAt(1);
@@ -841,6 +866,7 @@ public static class AgentPrompt
             ? new() { ["model"] = model, ["max_tokens"] = 8192, ["stream"] = true, ["messages"] = messages }
             : new() { ["model"] = model, ["stream"] = true, ["messages"] = messages };
         if (api.Kind != "anthropic" && effort is not null && ApiModelCatalog.Efforts(model).Contains(effort)) body["reasoning_effort"] = effort;
+        if (o.TitleOnly) body[ClipNameAgent.OutputLimitField(api, model)] = ClipNameAgent.OutputLimit;
         if (o.SystemPrompt is { Length: > 0 } system)
         {
             if (api.Kind == "anthropic") body["system"] = system;
@@ -851,7 +877,7 @@ public static class AgentPrompt
         Authorize(req, api);
         var result = await StreamAsync(req, onText, ct, line => ApiStreamPiece(api.Kind, line));
         // Recusa do modelo pelo serviço (aposentado, sem acesso): ele sai dos seletores da barra, do Codex e do Office.
-        if (string.IsNullOrEmpty(result.Text) && ApiModelAvailability.RecordRunError(api.BaseUrl, model, result.Error) is { } refused)
+        if (!o.TitleOnly && string.IsNullOrEmpty(result.Text) && ApiModelAvailability.RecordRunError(api.BaseUrl, model, result.Error) is { } refused)
             return result with { Error = result.Error + " — " + refused + ". O modelo saiu da lista; escolha outro." };
         return result;
     }

@@ -7,6 +7,17 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.7.0] - 2026-12-15 · build 20261215114227
+
+### Added
+
+- Name any clipboard card with the pencil or F2. Search by name, edit it later or clear it. Copy and paste still use the original content.
+- Enable automatic names for new copies on this PC in Clipboard settings. The same lightweight model selector used by Choose for me can send a filtered excerpt of up to 160 characters, a domain, a filename or image dimensions and the source app to a provider. Filtering can miss private data. This setting is off by default. Existing cards are processed only when you request a suggestion.
+
+### Fixed
+
+- Smoothed the floating bar's corners and softened the wider shadow. Opening and closing follow Windows composition frames, moving the bar and shadow together.
+
 ## [2.6.0] - 2026-12-15 · build 20261215110451
 
 ### Changed

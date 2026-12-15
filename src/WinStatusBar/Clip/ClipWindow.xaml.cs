@@ -67,6 +67,8 @@ public sealed partial class ClipWindow : Window
         InitializeShelf();
         if (!Native.AddClipboardFormatListener(hwnd)) Log.Write("AddClipboardFormatListener falhou");
         clip.Changed += () => { if (panelVisible && tab == "clip") RefreshClip(false); else clipDirty = true; };
+        clip.Captured += QueueName;
+        Closed += (_, _) => { clip.Captured -= QueueName; StopNaming(); };
 
         searchDebounce = DispatcherQueue.CreateTimer();
         searchDebounce.Interval = TimeSpan.FromMilliseconds(140); searchDebounce.IsRepeating = false;
@@ -208,6 +210,7 @@ public sealed partial class ClipWindow : Window
     public void HidePanel()
     {
         if (!panelVisible) return;
+        CloseName(false);
         panelVisible = false;
         SetKeyboardCard(null);
         ++presentation;
@@ -295,7 +298,7 @@ public sealed partial class ClipWindow : Window
         {
             // Uma interação já ocorrida após abrir o painel tem precedência sobre o foco inicial.
             if (request != focusRequest || session != presentation) return;
-            if (!panelVisible || previewItem != null || Native.GetForegroundWindow() != hwnd) return;
+            if (!panelVisible || previewItem != null || editing != null || Native.GetForegroundWindow() != hwnd) return;
             if (tab == "emoji") { EmojiSearch.Focus(FocusState.Programmatic); return; }
             if (!searching) FocusFirstCard(keyboard);
         });
@@ -303,6 +306,7 @@ public sealed partial class ClipWindow : Window
 
     void SelectTab(string which)
     {
+        CloseName(false);
         bool emoji = which == "emoji";
         bool switched = tab != which && panelVisible;
         tab = which;
@@ -325,6 +329,7 @@ public sealed partial class ClipWindow : Window
         var ids = store.Items.Select(i => i.Id).ToHashSet();
         foreach (var id in vms.Keys.Where(k => !ids.Contains(k)).ToList()) vms.Remove(id);
         if (previewItem != null && !ids.Contains(previewItem.Item.Id)) ClosePreview();
+        if (editing != null && !ids.Contains(editing.Item.Id)) CloseName(false);
         clipDirty = true;
         if (panelVisible && tab == "clip") RefreshClip(false);
     }
@@ -390,6 +395,13 @@ public sealed partial class ClipWindow : Window
 
     void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (editing != null)
+        {
+            if (e.Key == VirtualKey.Escape) { e.Handled = true; CloseName(); }
+            else if (e.Key == VirtualKey.Enter && FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox)
+            { e.Handled = true; SaveName_Click(null, null); }
+            return;
+        }
         if (suppressHide || !panelVisible) return;
         ++focusRequest;
         EndWheelGesture();
@@ -406,6 +418,7 @@ public sealed partial class ClipWindow : Window
         if (ctrl && e.Key == VirtualKey.F) { SetSearch(true); e.Handled = true; return; }
         if (FocusManager.GetFocusedElement(Content.XamlRoot) is not ListViewItem { Content: ClipVM vm } li) return;
         if (ctrl && e.Key == VirtualKey.P) TogglePin(vm);
+        else if (e.Key == VirtualKey.F2) EditName(vm);
         else if (ctrl && e.Key == VirtualKey.C) _ = Choose(vm.Item, false, false);
         else if (e.Key == VirtualKey.Delete) DeleteItem(vm.Item);
         else if (e.Key == VirtualKey.Space) ShowPreview(vm);
@@ -416,7 +429,7 @@ public sealed partial class ClipWindow : Window
 
     void Root_CharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs e)
     {
-        if (suppressHide || !panelVisible || previewItem != null || char.IsControl(e.Character) || e.Character == ' ') return;
+        if (editing != null || suppressHide || !panelVisible || previewItem != null || char.IsControl(e.Character) || e.Character == ' ') return;
         if (FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox) return;
         if (tab == "clip") SetSearch(true);
         var box = tab == "emoji" ? EmojiSearch : ClipSearch;
@@ -741,6 +754,7 @@ public sealed partial class ClipWindow : Window
                         (tl == "arquivo" && it.Kind == "files") || (tl.StartsWith("fixad") && it.Pinned);
             bool cat = tl.Length >= 3 && EmojiCatalog.Normalize(Category.Of(it).Name).StartsWith(tl);
             bool hit = kind || cat
+                || ((it.Name.Length > 0 || it.AutoName.Length > 0) && EmojiCatalog.Normalize(it.Name.Length > 0 ? it.Name : it.AutoName).Contains(tl))
                 || (it.Text?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
                 || (it.Source?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false);
             if (!hit) return false;
@@ -802,6 +816,8 @@ public sealed partial class ClipWindow : Window
     async void ShowPreview(ClipVM vm)
     {
         previewItem = vm;
+        PreviewTitle.Text = vm.DisplayName;
+        PreviewTitle.Visibility = vm.NameVisibility;
         PreviewPicture.Source = null;
         PreviewOpen.Visibility = vm.Item.Kind == "link" ? Visibility.Visible : Visibility.Collapsed;
         var text = vm.Item.Text ?? "";
@@ -832,6 +848,7 @@ public sealed partial class ClipWindow : Window
     void ClosePreview()
     {
         previewItem = null;
+        PreviewTitle.Text = "";
         Preview.Visibility = Visibility.Collapsed;
         PreviewContent.Text = "";
         PreviewPicture.Source = null;
@@ -1010,6 +1027,7 @@ public sealed partial class ClipWindow : Window
         });
         mf.Items.Add(new MenuFlyoutSeparator());
         mf.Items.Add(Item(Localization.T("Prévia"), "\uE8A7", () => ShowPreview(vm)));
+        mf.Items.Add(Item(vm.NameTip, "\uE70F", () => EditName(vm)));
         mf.Items.Add(Item(global::WinStatusBar.Services.Localization.T("Colar"), "", () => _ = Choose(it, false, true)));
         if (it.Kind != "image") mf.Items.Add(Item(global::WinStatusBar.Services.Localization.T("Colar como texto sem formatação"), "", () => _ = Choose(it, true, true)));
         mf.Items.Add(Item(global::WinStatusBar.Services.Localization.T("Copiar"), "", () => _ = Choose(it, false, false)));

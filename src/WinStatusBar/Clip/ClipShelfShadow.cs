@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Windows.UI.ViewManagement;
+using WinStatusBar.Core.Clip;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Clip;
@@ -15,8 +16,8 @@ internal sealed class ClipShelfShadow : IDisposable
     private readonly IntPtr _owner;
     private readonly AccessibilitySettings _accessibility = new();
     private IntPtr _hwnd;
-    private (int Width, int Height, int Radius, uint Dpi) _texture;
-    private int _x, _y;
+    private (int Width, int Height, int Radius, uint Dpi, bool Dark) _texture;
+    private int _x, _y, _margin;
     private bool _shown, _disposed;
 
     public ClipShelfShadow(IntPtr owner) => _owner = owner;
@@ -39,14 +40,16 @@ internal sealed class ClipShelfShadow : IDisposable
 
         dpi = Math.Clamp(dpi == 0 ? 96u : dpi, 48u, 960u);
         double scale = dpi / 96d;
-        int margin = (int)Math.Ceiling(24 * scale);
+        int margin = (int)Math.Ceiling(ClipShelfContour.Spread * scale);
         int radius = Math.Clamp(cornerPx, 0, Math.Min(width, height) / 2);
         int left = x - margin, top = y - margin;
-        var texture = (width, height, radius, dpi);
+        bool dark = App.IsDarkTheme;
+        var texture = (width, height, radius, dpi, dark);
         if (_texture != texture)
         {
-            if (!Upload(left, top, width, height, radius, margin, scale)) { Hide(); return; }
+            if (!Upload(left, top, width, height, radius, margin, scale, dark)) { Hide(); return; }
             _texture = texture;
+            _margin = margin;
             _x = left; _y = top;
         }
         // SWP_NOZORDER preserva a relação com o dono, inclusive se o dono for topmost.
@@ -58,6 +61,23 @@ internal sealed class ClipShelfShadow : IDisposable
             return;
         }
         _x = left; _y = top; _shown = true;
+    }
+
+    // O DWM recebe as duas janelas na mesma atualização, sem recalcular o contorno nem reenviar o bitmap.
+    public bool TryMoveWithOwner(int x, int y)
+    {
+        if (!_shown || _disposed) return false;
+        const uint flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOACTIVATE;
+        int left = x - _margin, top = y - _margin;
+        IntPtr batch = BeginDeferWindowPos(2);
+        if (batch == IntPtr.Zero) return false;
+        batch = DeferWindowPos(batch, _owner, IntPtr.Zero, x, y, 0, 0, flags);
+        if (batch == IntPtr.Zero) return false;
+        batch = DeferWindowPos(batch, _hwnd, IntPtr.Zero, left, top, 0, 0, flags);
+        if (batch == IntPtr.Zero || !EndDeferWindowPos(batch)) return false;
+        _x = left;
+        _y = top;
+        return true;
     }
 
     public void Hide()
@@ -76,7 +96,7 @@ internal sealed class ClipShelfShadow : IDisposable
         _shown = false;
     }
 
-    private unsafe bool Upload(int x, int y, int width, int height, int radius, int margin, double scale)
+    private unsafe bool Upload(int x, int y, int width, int height, int radius, int margin, double scale, bool dark)
     {
         // Limite de 256 MiB para a superfície de uma janela, inclusive em monitores ultralargos.
         if ((width + 2L * margin) * (height + 2L * margin) > 64L * 1024 * 1024) return false;
@@ -93,7 +113,7 @@ internal sealed class ClipShelfShadow : IDisposable
         {
             bitmap = CreateDIBSection(dc, ref info, 0, out IntPtr bits, IntPtr.Zero, 0);
             if (bitmap == IntPtr.Zero || bits == IntPtr.Zero) return false;
-            Draw(new Span<uint>(bits.ToPointer(), size.cx * size.cy), width, height, radius, margin, scale);
+            ClipShelfContour.Draw(new Span<uint>(bits.ToPointer(), size.cx * size.cy), width, height, radius, margin, scale, dark);
             previous = SelectObject(dc, bitmap);
             if (previous == IntPtr.Zero || previous == new IntPtr(-1)) return false;
             var target = new Native.POINT { X = x, Y = y };
@@ -110,55 +130,6 @@ internal sealed class ClipShelfShadow : IDisposable
         }
     }
 
-    // Distância ao retângulo arredondado para duas camadas: ambiente e luz deslocada para baixo.
-    // Preto pré-multiplicado tem RGB zero. A parte coberta pela barra também tem alfa zero.
-    private static void Draw(Span<uint> pixels, int width, int height, int radius, int pad, double scale)
-    {
-        int stride = width + 2 * pad, edge = radius + pad;
-        double center = height / 2d, straight = center - radius, offset = 4 * scale;
-        pixels.Clear();
-        int sample = -1;
-        for (int row = 0; row < height + 2 * pad; row++)
-        {
-            var line = pixels.Slice(row * stride, stride);
-            double y = row + .5 - pad - center;
-            double dy = Math.Max(0, Math.Abs(y) - straight);
-            double castY = Math.Max(0, Math.Abs(y - offset) - straight);
-            if (dy == 0 && castY == 0)
-            {
-                // As duas laterais retas repetem a mesma faixa. Nenhum cálculo no centro.
-                if (sample >= 0)
-                {
-                    pixels.Slice(sample, pad).CopyTo(line);
-                    pixels.Slice(sample + stride - pad, pad).CopyTo(line[^pad..]);
-                    continue;
-                }
-                sample = row * stride;
-            }
-
-            int limit = dy == 0 ? pad : edge;
-            for (int col = 0; col < limit; col++)
-            {
-                double dx = edge - col - .5;
-                double distance = Math.Sqrt(dx * dx + dy * dy) - radius;
-                if (distance <= 0) break;
-                double cast = Math.Sqrt(dx * dx + castY * castY) - radius;
-                line[col] = line[stride - 1 - col] = Alpha(distance, cast, scale);
-            }
-            if (dy > radius)
-                line.Slice(edge, width - 2 * radius).Fill(Alpha(dy - radius, castY - radius, scale));
-        }
-    }
-
-    private static uint Alpha(double distance, double cast, double scale)
-    {
-        double d = distance / scale, k = Math.Max(0, cast / scale);
-        double fade = Math.Clamp((24 - d) / 5, 0, 1);
-        double opacity = 45 * Math.Exp(-d * d / 154) + 54 * Math.Exp(-k * k / 80)
-                        + 24 * Math.Exp(-d * d / 10);
-        return (uint)Math.Round(opacity * fade) << 24;
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct BlendFunction
     {
@@ -170,6 +141,10 @@ internal sealed class ClipShelfShadow : IDisposable
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER info,
         uint usage, out IntPtr bits, IntPtr section, uint offset);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+    [DllImport("user32.dll")] private static extern IntPtr BeginDeferWindowPos(int count);
+    [DllImport("user32.dll")] private static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr window, IntPtr after,
+        int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool EndDeferWindowPos(IntPtr batch);
     [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr destination,
         ref Native.POINT position, ref SIZE size, IntPtr source, ref Native.POINT origin,
         uint colorKey, ref BlendFunction blend, uint flags);

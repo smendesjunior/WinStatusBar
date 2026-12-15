@@ -137,6 +137,16 @@ public class ClipVM : INotifyPropertyChanged
     public Visibility FocusVisibility => focused ? Visibility.Visible : Visibility.Collapsed;
 
     public string CopyTip => Localization.T("Copiar");
+    public string DisplayName => string.IsNullOrWhiteSpace(Item.Name) ? Item.AutoName : Item.Name;
+    public string AccessibleName => DisplayName.Length == 0 ? Cat.Name : $"{DisplayName} · {Cat.Name}";
+    public string NameTip => Localization.T("Nomear item") + " (F2)";
+    public Visibility NameVisibility => DisplayName.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    public void RaiseName()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(DisplayName)));
+        PropertyChanged?.Invoke(this, new(nameof(AccessibleName)));
+        PropertyChanged?.Invoke(this, new(nameof(NameVisibility)));
+    }
     public string DeleteTip => Localization.T("Excluir");
     public Visibility PinnedVisibility => Item.Pinned ? Visibility.Visible : Visibility.Collapsed;
     public string SourceTip => string.IsNullOrEmpty(Item.Source) ? Cat.Name : $"{Item.Source} · {Cat.Name}";
@@ -200,8 +210,6 @@ public class ClipVM : INotifyPropertyChanged
             return new SolidColorBrush(Color.FromArgb(52, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
         }
     }
-
-    public Thickness MetadataMargin => new(15, Item.Kind == "link" ? 96 : 10, 15, 0);
 
     public string PreviewText
     {

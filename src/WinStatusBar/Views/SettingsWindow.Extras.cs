@@ -412,7 +412,23 @@ public sealed partial class SettingsWindow
                 s => s.ClipboardEmojiKeys, (s, v) => s.ClipboardEmojiKeys = v)));
 
         ClipPage.Children.Add(GroupTitle(Localization.T("Privacidade")));
+        var autoNames = new ToggleSwitch
+        {
+            IsOn = ClipHost.AutoNames, OnContent = Localization.T("Ativado"), OffContent = Localization.T("Desativado"),
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        autoNames.Toggled += (_, _) =>
+        {
+            try { ClipHost.SetAutoNames(autoNames.IsOn); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                autoNames.IsOn = ClipHost.AutoNames;
+                App.Log("Não foi possível salvar a preferência de nomes automáticos.");
+            }
+        };
         ClipPage.Children.Add(Group(
+            Row(Localization.T("Nomear novas cópias com IA neste PC"),
+                Localization.T("Um modelo leve do Escolha por mim pode receber o app de origem e até 160 caracteres filtrados, o domínio ou o nome do arquivo. Imagens e arquivos ficam no PC. A filtragem não detecta todo dado sensível. Pode consumir cota ou créditos da API."), autoNames),
             Toggle(global::WinStatusBar.Services.Localization.T("Pausar captura"), global::WinStatusBar.Services.Localization.T("Enquanto pausado, nada do que você copiar entra no histórico."), s => s.ClipboardPaused, (s, v) => s.ClipboardPaused = v),
             Text(global::WinStatusBar.Services.Localization.T("Aplicativos ignorados"), global::WinStatusBar.Services.Localization.T("Nomes dos processos, separados por vírgula. Nada copiado neles entra no histórico. Conteúdo marcado como sensível pelo próprio app já é ignorado sempre."),
                 "ex.: KeePass, Bitwarden", s => s.ClipboardIgnoredApps, (s, v) => s.ClipboardIgnoredApps = v)));

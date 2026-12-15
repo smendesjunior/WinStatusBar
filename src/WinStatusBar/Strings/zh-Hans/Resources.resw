@@ -4800,4 +4800,49 @@ Claude 5h {4} · 7d {5}</value>
   <data name="S452021DA0FC46056" xml:space="preserve">
     <value>调整高度</value>
   </data>
+  <data name="S0135008C216C4382" xml:space="preserve">
+    <value>在此电脑上使用 AI 为新复制的项目命名</value>
+  </data>
+  <data name="S6F55318A85A6DD62" xml:space="preserve">
+    <value>“帮我选”的轻量模型可能会收到来源应用名称，以及最多 160 个经过筛选的字符、域名或文件名。图片和文件保留在此电脑上。筛选可能会遗漏敏感信息。此功能可能会消耗配额或 API 点数。</value>
+  </data>
+  <data name="S4AD2122D7B1AE8DB" xml:space="preserve">
+    <value>为项目命名</value>
+  </data>
+  <data name="SB6E8B8CB9C84020E" xml:space="preserve">
+    <value>项目名称</value>
+  </data>
+  <data name="SAEF7CD5B2081351D" xml:space="preserve">
+    <value>保存</value>
+  </data>
+  <data name="S609F8D0841C0C3EB" xml:space="preserve">
+    <value>AI 建议</value>
+  </data>
+  <data name="S9679AE8231D1CA98" xml:space="preserve">
+    <value>AI 仅接收来源应用名称，以及经过筛选的片段、域名、文件名或图片尺寸。</value>
+  </data>
+  <data name="S10D9F5C57FE2FE61" xml:space="preserve">
+    <value>无法保存名称，请重试。</value>
+  </data>
+  <data name="S8E89DF4533AC7CB8" xml:space="preserve">
+    <value>项目受保护或上下文不足。未发送任何数据。</value>
+  </data>
+  <data name="SF00D42CBB4323E1C" xml:space="preserve">
+    <value>AI 正在为此项目命名。你也可以自行输入名称。</value>
+  </data>
+  <data name="S749FD902CFCD2AB8" xml:space="preserve">
+    <value>正在生成建议…</value>
+  </data>
+  <data name="SC41028F13ED31543" xml:space="preserve">
+    <value>AI 正忙或不可用。请重试或自行输入名称。</value>
+  </data>
+  <data name="S9DAEE0AD509EBA54" xml:space="preserve">
+    <value>建议</value>
+  </data>
+  <data name="SE1A41AF14EE525AD" xml:space="preserve">
+    <value>请在保存前检查建议。复制的内容不会改变。</value>
+  </data>
+  <data name="SAD781C188EE89792" xml:space="preserve">
+    <value>你可以修改自动生成的名称。</value>
+  </data>
 </root>

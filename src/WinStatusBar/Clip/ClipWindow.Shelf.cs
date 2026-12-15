@@ -3,12 +3,13 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Windows.Graphics;
 using WinRT;
 using WinStatusBar.Core.Clip;
 using WinStatusBar.Services;
+using XamlFrames = Microsoft.UI.Xaml.Media.CompositionTarget;
 
 namespace WinStatusBar.Clip;
 
@@ -19,19 +20,21 @@ public sealed partial class ClipWindow
     ClipShelfShadow shelfShadow;
     ClipBarLayout bounds;
     int radiusPx, travelPx, offsetPx;
-    DispatcherQueueTimer shelfTimer;
-    int fromPx, toPx, durationMs;
-    long startedMs;
+    DispatcherQueueTimer shelfDeadline;
+    ClipShelfMotion shelfMotion;
+    long firstShelfFrame;
+    bool shelfRendering;
 
     void InitializeShelf()
     {
         shelfShadow = new ClipShelfShadow(hwnd);
-        shelfTimer = DispatcherQueue.CreateTimer();
-        shelfTimer.Interval = TimeSpan.FromMilliseconds(15);
-        shelfTimer.Tick += ShelfTick;
+        // Este disparo único só conclui a transição se a composição deixar de produzir quadros.
+        shelfDeadline = DispatcherQueue.CreateTimer();
+        shelfDeadline.IsRepeating = false;
+        shelfDeadline.Tick += (_, _) => { if (shelfRendering) FinishShelfMotion(); };
         Closed += (_, _) =>
         {
-            shelfTimer.Stop();
+            StopShelfFrames();
             shelfShadow.Dispose();
             acrylic?.Dispose();
         };
@@ -75,8 +78,11 @@ public sealed partial class ClipWindow
     void PositionShelf(ClipBarLayout next, int gap)
     {
         ApplyShelfTheme();
-        travelPx = Math.Min(gap, (int)Math.Round(16 * monitorDpi / 96d));
-        offsetPx = Math.Min(offsetPx, travelPx);
+        travelPx = Math.Min(gap, (int)Math.Round(24 * monitorDpi / 96d));
+        if (!appWin.IsVisible)
+            offsetPx = Views.AnimationGate.Allowed ? travelPx : 0;
+        else
+            offsetPx = Math.Min(offsetPx, travelPx);
         int nextRadius = next.Radius(monitorDpi);
         bool reshape = bounds.Width != next.Width || bounds.Height != next.Height || radiusPx != nextRadius;
         bounds = next;
@@ -84,9 +90,9 @@ public sealed partial class ClipWindow
         appWin.MoveAndResize(new RectInt32(next.X, next.Y + offsetPx, next.Width, next.Height));
         if (reshape)
         {
-            // Recortar o HWND também recorta o material do sistema e libera os cantos para cliques.
+            // O recorte binário do HWND termina antes do filete suavizado pela superfície com alfa.
             Shelf.CornerRadius = new CornerRadius(radiusPx * 96d / monitorDpi);
-            var region = CreateRoundRectRgn(0, 0, next.Width + 1, next.Height + 1, radiusPx * 2, radiusPx * 2);
+            var region = ShelfRegion(next.Width, next.Height, radiusPx);
             if (region != IntPtr.Zero && SetWindowRgn(hwnd, region, true) == 0)
                 Interop.Win32.DeleteObject(region); // Em caso de sucesso, o Windows assume a região.
         }
@@ -97,12 +103,7 @@ public sealed partial class ClipWindow
 
     void RevealShelf()
     {
-        if (!appWin.IsVisible)
-        {
-            offsetPx = Views.AnimationGate.Allowed ? travelPx : 0;
-            appWin.Move(new PointInt32(bounds.X, bounds.Y + offsetPx));
-            appWin.Show(true);
-        }
+        if (!appWin.IsVisible) appWin.Show(true);
         PositionShadow();
         AnimateShelf(true);
     }
@@ -111,34 +112,47 @@ public sealed partial class ClipWindow
     // Uma reabertura durante a saída aproveita a posição corrente.
     void AnimateShelf(bool opening)
     {
-        shelfTimer.Stop();
-        fromPx = offsetPx;
-        toPx = opening ? 0 : travelPx;
-        durationMs = opening ? 180 : 115;
-        startedMs = Environment.TickCount64;
-        if (fromPx != toPx && Views.AnimationGate.Allowed) shelfTimer.Start();
-        else FinishShelfMotion();
+        StopShelfFrames();
+        shelfMotion = ClipShelfMotion.Start(offsetPx, travelPx, opening);
+        if (shelfMotion.DurationMs == 0 || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
+        firstShelfFrame = 0;
+        shelfRendering = true;
+        XamlFrames.Rendering += ShelfFrame;
+        shelfDeadline.Interval = TimeSpan.FromMilliseconds(shelfMotion.DurationMs + 100);
+        shelfDeadline.Start();
     }
 
-    void ShelfTick(DispatcherQueueTimer sender, object args)
+    void ShelfFrame(object sender, object args)
     {
-        double t = (Environment.TickCount64 - startedMs) / (double)durationMs;
-        if (t >= 1) { FinishShelfMotion(); return; }
-        double k = panelVisible ? 1 - Math.Pow(1 - t, 3) : t * t;
-        MoveShelf((int)Math.Round(fromPx + (toPx - fromPx) * k));
+        if (!shelfRendering) return;
+        // O primeiro layout pode demorar. Iniciar o relógio ao apresentar o primeiro quadro.
+        long now = Stopwatch.GetTimestamp();
+        if (firstShelfFrame == 0) firstShelfFrame = now;
+        double elapsed = Stopwatch.GetElapsedTime(firstShelfFrame, now).TotalMilliseconds;
+        if (elapsed >= shelfMotion.DurationMs || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
+        MoveShelf(Math.Min(travelPx, shelfMotion.OffsetAfter(elapsed)));
+    }
+
+    void StopShelfFrames()
+    {
+        if (!shelfRendering) return;
+        shelfRendering = false;
+        XamlFrames.Rendering -= ShelfFrame;
+        shelfDeadline.Stop();
     }
 
     void MoveShelf(int offset)
     {
         if (offset == offsetPx) return;
         offsetPx = offset;
+        if (shelfShadow.TryMoveWithOwner(bounds.X, bounds.Y + offset)) return;
         appWin.Move(new PointInt32(bounds.X, bounds.Y + offset));
         PositionShadow();
     }
 
     void FinishShelfMotion()
     {
-        shelfTimer.Stop();
+        StopShelfFrames();
         if (panelVisible) MoveShelf(0);
         else
         {
@@ -149,6 +163,36 @@ public sealed partial class ClipWindow
         }
     }
 
+    static IntPtr ShelfRegion(int width, int height, int radius)
+    {
+        // RGNDATAHEADER seguido de RECTs em ordem vertical. A faixa central é um único RECT.
+        // CreateRoundRectRgn arredonda a seu critério e deixa degraus além dos pixels com cobertura parcial.
+        const int header = 8, rectangle = 4;
+        var data = new int[header + (2 * radius + 1) * rectangle];
+        int index = header;
+        void Add(int top, int bottom, int inset)
+        {
+            if (bottom <= top || width <= 2 * inset) return;
+            data[index++] = inset;
+            data[index++] = top;
+            data[index++] = width - inset;
+            data[index++] = bottom;
+        }
+        for (int y = 0; y < radius; y++) Add(y, y + 1, ClipShelfContour.Inset(y, radius));
+        Add(radius, height - radius, 0);
+        for (int y = radius - 1; y >= 0; y--) Add(height - y - 1, height - y, ClipShelfContour.Inset(y, radius));
+        data[0] = header * sizeof(int);
+        data[1] = 1; // RDH_RECTANGLES
+        data[2] = (index - header) / rectangle;
+        data[3] = (index - header) * sizeof(int);
+        data[6] = width;
+        data[7] = height;
+        IntPtr region = ExtCreateRegion(IntPtr.Zero, (uint)(index * sizeof(int)), data);
+        return region != IntPtr.Zero ? region :
+            CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+    }
+
+    [DllImport("gdi32.dll")] static extern IntPtr ExtCreateRegion(IntPtr transform, uint size, [In] int[] data);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int x, int y, int right, int bottom, int ellipseWidth, int ellipseHeight);
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 }
