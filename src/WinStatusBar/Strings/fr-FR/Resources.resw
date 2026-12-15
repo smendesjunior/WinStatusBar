@@ -823,7 +823,7 @@ Progrès numérique non signalé par l'agent</value>
     <value>Courir</value>
   </data>
   <data name="S60302D612641A31E" xml:space="preserve">
-    <value>Épingle</value>
+    <value>Épingler</value>
   </data>
   <data name="S606782BF6DF26D2D" xml:space="preserve">
     <value>Écrans et plein écran</value>
@@ -1087,7 +1087,7 @@ Progrès numérique non signalé par l'agent</value>
     <value>Image ignorée : Mo {0:0.0} (limite {1} Mo)</value>
   </data>
   <data name="S83229F4FB36B8A55" xml:space="preserve">
-    <value>Collier</value>
+    <value>Coller</value>
   </data>
   <data name="S832AB1872CDF0D3E" xml:space="preserve">
     <value>Nombre maximum d'articles</value>
@@ -1425,8 +1425,8 @@ Mise à jour en attente : {0}</value>
   <data name="SB5A1961EDC76BB54" xml:space="preserve">
     <value>Températures cachées</value>
   </data>
-  <data name="SB5BDA3FA39CBF7AA" xml:space="preserve">
-    <value>À la place de l’historique natif de Windows. Le panneau s'ouvre à côté du curseur de texte ou de la souris.</value>
+  <data name="S1477AFE1B2B71DFA" xml:space="preserve">
+    <value>Remplace l’historique du presse-papiers de Windows par une barre en bas de l’écran actif.</value>
   </data>
   <data name="SB5FF5CE47E2487F2" xml:space="preserve">
     <value>—ClaudeCode</value>
@@ -4784,5 +4784,20 @@ Source : {0} · {1:HH:mm}</value>
   </data>
   <data name="S5362C8D323355509" xml:space="preserve">
     <value>Échec du nettoyage. Rouvrez l’historique.</value>
+  </data>
+  <data name="S8CDFB31FF9CC1360" xml:space="preserve">
+    <value>Garder la barre ouverte</value>
+  </data>
+  <data name="S794EA76716BDBF55" xml:space="preserve">
+    <value>Fermer en cliquant en dehors de la barre</value>
+  </data>
+  <data name="S7CF015B6B2CB7158" xml:space="preserve">
+    <value>Aperçu</value>
+  </data>
+  <data name="S96A573E33F27D13E" xml:space="preserve">
+    <value>{0} j</value>
+  </data>
+  <data name="S452021DA0FC46056" xml:space="preserve">
+    <value>Ajuster la hauteur</value>
   </data>
 </root>

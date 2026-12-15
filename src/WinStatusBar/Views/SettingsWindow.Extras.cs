@@ -406,7 +406,7 @@ public sealed partial class SettingsWindow
                 s => s.ClipboardEnabled, (s, v) => s.ClipboardEnabled = v),
             Toggle(global::WinStatusBar.Services.Localization.T("Colar ao escolher um item"), global::WinStatusBar.Services.Localization.T("Cola direto no aplicativo que estava em uso. Desligado, o item só vai para a área de transferência (cole com Ctrl+V)."),
                 s => s.ClipboardAutoPaste, (s, v) => s.ClipboardAutoPaste = v),
-            Toggle(global::WinStatusBar.Services.Localization.T("Win+V abre este histórico"), global::WinStatusBar.Services.Localization.T("No lugar do histórico nativo do Windows. O painel abre junto ao cursor de texto ou ao mouse."),
+            Toggle(global::WinStatusBar.Services.Localization.T("Win+V abre este histórico"), global::WinStatusBar.Services.Localization.T("Substitui o histórico do Windows por uma barra na parte inferior do monitor ativo."),
                 s => s.ClipboardWinV, (s, v) => s.ClipboardWinV = v),
             Toggle("Win+. e Win+; abrem os emojis", global::WinStatusBar.Services.Localization.T("No lugar do painel de emojis do Windows, com nomes em português e tons de pele."),
                 s => s.ClipboardEmojiKeys, (s, v) => s.ClipboardEmojiKeys = v)));

@@ -61,7 +61,7 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO mi);
     [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr mon, int type, out uint dpiX, out uint dpiY);
 
-    /// <summary>Ponto (em pixels fisicos) onde abrir o painel: abaixo do cursor de texto, ou no ponteiro do mouse.</summary>
+    /// <summary>Ponto em pixels físicos para escolher o monitor pelo cursor de texto ou pelo mouse.</summary>
     public static POINT CaretOrCursor(IntPtr fg)
     {
         GetCursorPos(out var pt);
@@ -184,13 +184,7 @@ internal static class Native
         {
             using var p = Process.GetProcessById((int)pid);
             processName = p.ProcessName;
-            try
-            {
-                string d = p.MainModule?.FileVersionInfo.FileDescription;
-                if (!string.IsNullOrWhiteSpace(d)) return d.Trim();
-            }
-            catch { }
-            return p.ProcessName;
+            return ClipSourceIcons.Register(pid, processName);
         }
         catch { return null; }
     }

@@ -7,6 +7,14 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.5.0] - 2026-12-15 · build 20261215033725
+
+### Added
+
+- Win+V and the clipboard button now open a full-width bar at the bottom of the current monitor. Drag the handle to resize it and use the mouse wheel or arrow keys to browse cards. Existing history, pins and emoji shortcuts are preserved.
+- The bar slides in and out, and cards move aside for new copies. Hover over a card to copy, pin or delete it. Press Space for an inline preview. Animations follow the Windows motion setting.
+- Keep copying from other apps while the bar stays open. Use the pin button to dismiss it on focus loss, filter by type or source app, or type to search.
+
 ## [2.4.2] - 2026-12-14 · build 20261215024622
 
 ### Fixed

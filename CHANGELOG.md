@@ -7,6 +7,14 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.5.0] - 2026-12-15 · compilação 20261215033725
+
+### Novidades
+
+- O Win+V e o botão da área de transferência abrem uma barra na parte inferior do monitor. Arraste a alça para ajustar a altura e use a roda do mouse ou as setas para percorrer os cartões. O histórico, os itens fixados e os atalhos de emojis são mantidos.
+- A barra desliza ao abrir e fechar. Os cartões se deslocam para receber novas cópias. Passe o mouse sobre um cartão para copiar, fixar ou excluir e pressione Espaço para ver a prévia. As animações respeitam a preferência do Windows.
+- A barra continua aberta enquanto você copia em outros aplicativos. O alfinete permite voltar a fechar ao clicar fora. Use os filtros de tipo ou de aplicativo e digite para pesquisar.
+
 ## [2.4.2] - 2026-12-14 · compilação 20261215024622
 
 ### Correções

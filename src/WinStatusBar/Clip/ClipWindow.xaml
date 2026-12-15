@@ -5,227 +5,291 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:WinStatusBar.Clip"
     Title="Windows Clipmanager">
-
-    <!-- Margem horizontal unica (16) para todos os elementos: abas, pesquisa, filtros e cards ficam alinhados -->
     <Grid x:Name="Root">
         <Grid.Resources>
-            <!-- Botao discreto (sem fundo, com realce arredondado ao passar o mouse) -->
-            <Style x:Key="SubtleButton" TargetType="Button">
-                <Setter Property="Background" Value="Transparent" />
-                <Setter Property="BorderBrush" Value="Transparent" />
-                <Setter Property="Width" Value="36" />
-                <Setter Property="Height" Value="32" />
-                <Setter Property="Padding" Value="0" />
-                <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
-            </Style>
-
-            <!-- Cabecalho de secao: Fixados / Recentes -->
-            <DataTemplate x:Key="HeaderTemplate" x:DataType="local:SectionHeader">
-                <StackPanel Orientation="Horizontal" Spacing="8" Margin="2,4,0,0">
-                    <FontIcon Glyph="{x:Bind Glyph}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
-            </DataTemplate>
-
-            <!-- Card de um item do historico -->
-            <DataTemplate x:Key="CardTemplate" x:DataType="local:ClipVM">
-                <Grid MinHeight="84" CornerRadius="8"
-                      Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                      BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                      PointerEntered="{x:Bind PointerIn}" PointerExited="{x:Bind PointerOut}" PointerCanceled="{x:Bind PointerOut}"
-                      PointerPressed="{x:Bind PointerDown}" PointerReleased="{x:Bind PointerUp}"
-                      AutomationProperties.Name="{x:Bind CategoryName}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="10" />
-                        <ColumnDefinition Width="28" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="46" />
-                    </Grid.ColumnDefinitions>
-                    <!-- Realce ao passar o mouse / pressionar (com transicao suave, como nos controles do WinUI) -->
-                    <Border Grid.ColumnSpan="4" CornerRadius="7" IsHitTestVisible="False"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}" Opacity="{x:Bind HoverOpacity, Mode=OneWay}">
-                        <Border.OpacityTransition>
-                            <ScalarTransition Duration="0:0:0.167" />
-                        </Border.OpacityTransition>
-                    </Border>
-                    <!-- Faixa lateral e icone da categoria -->
-                    <Rectangle Width="3" RadiusX="1.5" RadiusY="1.5" Margin="5,12,0,12" HorizontalAlignment="Left"
-                               Fill="{x:Bind CategoryBrush}" />
-                    <FontIcon Grid.Column="1" Glyph="{x:Bind CategoryGlyph}" FontFamily="{x:Bind CategoryFont}" FontSize="16"
-                              Foreground="{x:Bind CategoryBrush}" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,13,0,0"
-                              ToolTipService.ToolTip="{x:Bind CategoryName}" />
-                    <!-- Conteudo -->
-                    <StackPanel Grid.Column="2" Margin="0,12,4,12" Spacing="6">
-                        <TextBlock Text="{x:Bind PreviewText}" Visibility="{x:Bind TextVisibility}"
-                                   TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis" />
-                        <Border Visibility="{x:Bind ImageVisibility}" CornerRadius="4" HorizontalAlignment="Left">
-                            <Image Source="{x:Bind Thumbnail, Mode=OneWay}" MaxHeight="150" Stretch="Uniform" />
-                        </Border>
-                        <ItemsControl ItemsSource="{x:Bind FileRows}" Visibility="{x:Bind FilesVisibility}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="local:FileRow">
-                                    <Grid ColumnSpacing="8" Margin="0,2">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="20" />
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <Image Width="20" Height="20" Source="{x:Bind Icon, Mode=OneWay}" />
-                                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"
-                                                   Opacity="{x:Bind NameOpacity}" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="2" Text="{x:Bind Status}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+            <ResourceDictionary>
+                <ResourceDictionary.ThemeDictionaries>
+                    <ResourceDictionary x:Key="Light">
+                        <SolidColorBrush x:Key="ShelfFill" Color="#FCF9F9FA" />
+                        <SolidColorBrush x:Key="CardFill" Color="#EFEFF2" />
+                        <SolidColorBrush x:Key="ToolsFill" Color="#F8FAFAFB" />
+                        <SolidColorBrush x:Key="FilterFill" Color="#4649BC" />
+                        <SolidColorBrush x:Key="FilterText" Color="White" />
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="Default">
+                        <SolidColorBrush x:Key="ShelfFill" Color="#FC202025" />
+                        <SolidColorBrush x:Key="CardFill" Color="#303036" />
+                        <SolidColorBrush x:Key="ToolsFill" Color="#F839393F" />
+                        <SolidColorBrush x:Key="FilterFill" Color="#575BCB" />
+                        <SolidColorBrush x:Key="FilterText" Color="White" />
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="HighContrast">
+                        <SolidColorBrush x:Key="ShelfFill" Color="{ThemeResource SystemColorWindowColor}" />
+                        <SolidColorBrush x:Key="CardFill" Color="{ThemeResource SystemColorWindowColor}" />
+                        <SolidColorBrush x:Key="ToolsFill" Color="{ThemeResource SystemColorWindowColor}" />
+                        <SolidColorBrush x:Key="FilterFill" Color="{ThemeResource SystemColorHighlightColor}" />
+                        <SolidColorBrush x:Key="FilterText" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    </ResourceDictionary>
+                </ResourceDictionary.ThemeDictionaries>
+                <Style x:Key="RoundAction" TargetType="Button">
+                    <Setter Property="Width" Value="32" />
+                    <Setter Property="Height" Value="32" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="CornerRadius" Value="16" />
+                    <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                </Style>
+                <Style x:Key="QuickAction" TargetType="Button" BasedOn="{StaticResource RoundAction}">
+                    <Setter Property="Height" Value="28" />
+                    <Setter Property="Width" Value="36" />
+                    <Setter Property="CornerRadius" Value="9" />
+                    <Setter Property="IsTabStop" Value="False" />
+                </Style>
+                <DataTemplate x:Key="CardTemplate" x:DataType="local:ClipVM">
+                    <Viewbox Stretch="Uniform" AutomationProperties.Name="{x:Bind CategoryName}"
+                             ContextRequested="Card_ContextRequested" PointerEntered="Card_Entered"
+                             PointerExited="Card_Exited" PointerCanceled="Card_Exited" Unloaded="Card_Unloaded"
+                             PointerPressed="Card_Pressed" PointerReleased="Card_Entered">
+                        <Grid Width="200" Height="200" CornerRadius="16" Background="{ThemeResource CardFill}">
+                            <TextBlock Text="{x:Bind PreviewText}" Visibility="{x:Bind TextVisibility}"
+                                       Margin="15,42,15,12" FontSize="13" LineHeight="16" MaxLines="9"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
+                            <Grid Visibility="{x:Bind ImageVisibility}">
+                                <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" />
+                                <Border Background="{ThemeResource ToolsFill}" Height="32" VerticalAlignment="Top" />
+                            </Grid>
+                            <Grid Visibility="{x:Bind LinkVisibility}">
+                                <Border Background="{x:Bind LinkTint}" />
+                                <Grid Height="90" VerticalAlignment="Top" Background="{x:Bind LinkTint}">
+                                    <Border Width="54" Height="54" CornerRadius="16" Background="{ThemeResource ToolsFill}">
+                                        <TextBlock Text="{x:Bind LinkLetter}" FontSize="28" FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                </Grid>
+                                <StackPanel Margin="14,121,14,10" Spacing="2">
+                                    <TextBlock Text="{x:Bind LinkTitle}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind LinkHost}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    <Border Margin="0,6,0,0" CornerRadius="12" Padding="8,4" Background="{ThemeResource ControlFillColorDefaultBrush}">
+                                        <Grid ColumnSpacing="5">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                            <FontIcon Glyph="&#xE71B;" FontSize="11" />
+                                            <TextBlock Grid.Column="1" FontSize="11" Text="{x:Bind LinkAddress}" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Grid>
+                            <ItemsControl ItemsSource="{x:Bind FileRows}" Visibility="{x:Bind FilesVisibility}"
+                                          VerticalAlignment="Center" Margin="12,24,12,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="local:FileRow">
+                                        <Grid ColumnSpacing="8" Margin="0,2">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                            <Image Width="24" Height="24" Source="{x:Bind Icon, Mode=OneWay}" />
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" FontSize="13" Opacity="{x:Bind NameOpacity}" />
+                                                <TextBlock Text="{x:Bind Status}" FontSize="11" TextTrimming="CharacterEllipsis"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Border Visibility="{x:Bind ImageFileVisibility}" Background="{ThemeResource ToolsFill}"
+                                    VerticalAlignment="Bottom" Padding="14,6">
+                                <TextBlock Text="{x:Bind ImageFileName}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                            </Border>
+                            <Grid VerticalAlignment="Top" Margin="{x:Bind MetadataMargin}" Height="20">
+                                <FontIcon Glyph="&#xE840;" FontSize="13" Visibility="{x:Bind PinnedVisibility, Mode=OneWay}"
+                                          HorizontalAlignment="Left" Foreground="{ThemeResource FilterFill}" />
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="7"
+                                            ToolTipService.ToolTip="{x:Bind SourceTip, Mode=OneWay}">
+                                    <TextBlock Text="{x:Bind Age, Mode=OneWay}" FontSize="11" VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Grid Width="16" Height="16">
+                                        <FontIcon Glyph="{x:Bind CategoryGlyph}" FontSize="14" FontFamily="{x:Bind CategoryFont}"
+                                                  Foreground="{x:Bind CategoryBrush}" Visibility="{x:Bind IconFallback, Mode=OneWay}" />
+                                        <Image Source="{x:Bind SourceIcon, Mode=OneWay}" />
                                     </Grid>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                    <!-- "..." e alfinete, como no painel nativo -->
-                    <Button x:Uid="U925e339da38d10" Grid.Column="3" Style="{StaticResource SubtleButton}" VerticalAlignment="Top" Margin="0,6,6,0"
-                            Click="{x:Bind MoreClick}" ToolTipService.ToolTip="Mais opções" AutomationProperties.Name="Mais opções">
-                        <FontIcon Glyph="&#xE712;" FontSize="14" />
-                    </Button>
-                    <Button Grid.Column="3" Style="{StaticResource SubtleButton}" VerticalAlignment="Bottom" Margin="0,0,6,6"
-                            Click="{x:Bind PinClick}" ToolTipService.ToolTip="{x:Bind PinTip, Mode=OneWay}">
-                        <FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" FontSize="14" />
-                    </Button>
-                    <!-- Borda de foco com o mesmo arredondamento do card (a do contêiner da lista e quadrada) -->
-                    <Border Grid.ColumnSpan="4" Margin="-1" CornerRadius="8" BorderThickness="2" IsHitTestVisible="False"
-                            BorderBrush="{ThemeResource FocusStrokeColorOuterBrush}" Visibility="{x:Bind FocusVisibility, Mode=OneWay}" />
-                </Grid>
-            </DataTemplate>
-
-            <local:ClipTemplateSelector x:Key="ClipSelector" Card="{StaticResource CardTemplate}" Header="{StaticResource HeaderTemplate}" />
+                                </StackPanel>
+                            </Grid>
+                            <Border CornerRadius="16" BorderThickness="2" IsHitTestVisible="False"
+                                    BorderBrush="{ThemeResource FilterFill}" Visibility="{x:Bind FocusVisibility, Mode=OneWay}" />
+                            <StackPanel x:Name="QuickTools" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                        Margin="6" Padding="3" Spacing="2" CornerRadius="12" Background="{ThemeResource ToolsFill}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Opacity="0" Translation="0,-6,0" IsHitTestVisible="False">
+                                <Button Style="{StaticResource QuickAction}" Click="Copy_Click" ToolTipService.ToolTip="{x:Bind CopyTip}" AutomationProperties.Name="{x:Bind CopyTip}">
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="13" />
+                                </Button>
+                                <Button Style="{StaticResource QuickAction}" Click="Pin_Click" ToolTipService.ToolTip="{x:Bind PinTip, Mode=OneWay}" AutomationProperties.Name="{x:Bind PinTip, Mode=OneWay}">
+                                    <FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" FontSize="13" />
+                                </Button>
+                                <Button Style="{StaticResource QuickAction}" Click="Delete_Click" ToolTipService.ToolTip="{x:Bind DeleteTip}" AutomationProperties.Name="{x:Bind DeleteTip}">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="13" />
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Viewbox>
+                </DataTemplate>
+            </ResourceDictionary>
         </Grid.Resources>
 
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <!-- Topo: abas (SelectorBar do WinUI 3) + fechar -->
-        <Grid Grid.Row="0" Padding="12,8,8,0">
-            <SelectorBar x:Name="TabBar" SelectionChanged="TabBar_SelectionChanged">
-                <SelectorBarItem x:Uid="U46e1e473b91d07" x:Name="TabEmoji" Text="Emoji" ToolTipService.ToolTip="Emoji (Win+.)">
-                    <SelectorBarItem.Icon><FontIcon Glyph="&#xE76E;" /></SelectorBarItem.Icon>
-                </SelectorBarItem>
-                <SelectorBarItem x:Uid="Uc9043c2875f4ea" x:Name="TabClip" Text="Área de transferência" ToolTipService.ToolTip="Área de transferência (Win+V)">
-                    <SelectorBarItem.Icon><FontIcon Glyph="&#xE77F;" /></SelectorBarItem.Icon>
-                </SelectorBarItem>
-            </SelectorBar>
-            <Button x:Uid="U7ec6662b3e53fd" HorizontalAlignment="Right" VerticalAlignment="Top" Style="{StaticResource SubtleButton}" Width="36" Height="32"
-                    Click="Close_Click" ToolTipService.ToolTip="Fechar" AutomationProperties.Name="Fechar">
-                <FontIcon Glyph="&#xE8BB;" FontSize="11" />
-            </Button>
-        </Grid>
-
-        <!-- ============================ Area de transferencia ============================ -->
-        <Grid x:Name="ClipView" Grid.Row="1" Padding="16,10,16,0" RowSpacing="8">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-            <Grid ColumnSpacing="8">
+        <Grid x:Name="Shelf" Background="{ThemeResource ShelfFill}" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+            <Grid.RowDefinitions><RowDefinition Height="65" /><RowDefinition /></Grid.RowDefinitions>
+            <Grid x:Name="Header" Margin="16,5,16,0">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="LeftSlot" Width="168" />
+                    <ColumnDefinition />
+                    <ColumnDefinition x:Name="RightSlot" Width="168" />
                 </Grid.ColumnDefinitions>
+                <Button x:Name="FindButton" Style="{StaticResource RoundAction}" Background="Transparent" BorderThickness="0"
+                        HorizontalAlignment="Left" Click="Find_Click"><FontIcon Glyph="&#xE721;" FontSize="13" /></Button>
                 <AutoSuggestBox x:Uid="U9ec3e25e442733" x:Name="ClipSearch" PlaceholderText="Pesquisar" QueryIcon="Find"
+                                Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,6,0" CornerRadius="16"
                                 TextChanged="ClipSearch_TextChanged" KeyDown="ClipSearch_KeyDown" AutomationProperties.Name="Pesquisar no histórico" />
-                <Button x:Uid="U6bc257076878c4" Grid.Column="1" Content="Limpar tudo" Click="ClearAll_Click" VerticalAlignment="Stretch"
-                        ToolTipService.ToolTip="Excluir os itens não fixados" />
+                <Grid x:Name="EmojiTools" Visibility="Collapsed" ColumnSpacing="6" Margin="0,0,6,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <AutoSuggestBox x:Uid="Udcba6c997eb06d" x:Name="EmojiSearch" PlaceholderText="Pesquisar emojis" QueryIcon="Find"
+                                    VerticalAlignment="Center" CornerRadius="16" TextChanged="EmojiSearch_TextChanged" AutomationProperties.Name="Pesquisar emojis" />
+                    <Button x:Uid="U6615e5f2fbe3ec" x:Name="ToneButton" Grid.Column="1" Style="{StaticResource RoundAction}"
+                            ToolTipService.ToolTip="Tom de pele" AutomationProperties.Name="Tom de pele">
+                        <TextBlock x:Name="ToneButtonText" FontFamily="Segoe UI Emoji" FontSize="16" Text="✋" />
+                        <Button.Flyout>
+                            <Flyout x:Name="ToneFlyout"><StackPanel x:Name="TonePanel" Orientation="Horizontal" Spacing="4" /></Flyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
+                <Grid x:Name="Filters" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <Canvas Height="28" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <Border x:Name="FilterPill" CornerRadius="14" Height="28" Background="{ThemeResource FilterFill}" />
+                    </Canvas>
+                    <StackPanel x:Name="ClipCategoryBar" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" />
+                    <Button x:Name="OtherFilters" Grid.Column="1" Style="{StaticResource RoundAction}" Visibility="Collapsed"
+                            Background="Transparent" BorderThickness="0" Click="OtherFilters_Click">
+                        <FontIcon Glyph="&#xE712;" FontSize="14" />
+                    </Button>
+                </Grid>
+                <Grid x:Name="EmojiCategoryBar" Grid.Column="1" MaxWidth="660" ColumnSpacing="2" Visibility="Collapsed" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+                    <Button x:Name="ModeButton" Style="{StaticResource RoundAction}" Click="Mode_Click">
+                        <FontIcon x:Name="ModeIcon" Glyph="&#xE76E;" FontSize="15" />
+                    </Button>
+                    <Button x:Name="ClearButton" Style="{StaticResource RoundAction}" Click="ClearAll_Click">
+                        <FontIcon Glyph="&#xE74D;" FontSize="13" />
+                    </Button>
+                    <Button x:Name="KeepButton" Style="{StaticResource RoundAction}" Click="Keep_Click">
+                        <FontIcon x:Name="KeepIcon" FontSize="14" />
+                    </Button>
+                    <Button x:Uid="U7ec6662b3e53fd" Style="{StaticResource RoundAction}" Click="Close_Click" ToolTipService.ToolTip="Fechar" AutomationProperties.Name="Fechar">
+                        <FontIcon Glyph="&#xE8BB;" FontSize="11" />
+                    </Button>
+                </StackPanel>
             </Grid>
-            <!-- Filtros por categoria (so as categorias presentes no historico) -->
-            <Grid x:Name="ClipCategoryBar" Grid.Row="1" Margin="-4,0,-4,0" ColumnSpacing="2" />
-            <!-- O controle usa a margem direita para a rolagem. Os itens ficam recuados pelo Padding interno. -->
-            <ListView x:Name="ClipList" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipList_ItemClick"
-                      ItemTemplateSelector="{StaticResource ClipSelector}" Padding="0,2,16,12" Margin="-4,0,-16,0">
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem">
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="Margin" Value="4,0,4,8" />
-                        <Setter Property="MinHeight" Value="0" />
-                        <Setter Property="CornerRadius" Value="8" />
-                        <Setter Property="UseSystemFocusVisuals" Value="False" />
-                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                    </Style>
-                </ListView.ItemContainerStyle>
-            </ListView>
-            <StackPanel x:Name="ClipEmpty" Grid.Row="2" VerticalAlignment="Center" Spacing="6" Visibility="Collapsed">
-                <FontIcon Glyph="&#xE77F;" FontSize="32" Foreground="{ThemeResource TextFillColorTertiaryBrush}" Margin="0,0,0,6" />
-                <TextBlock x:Name="ClipEmptyTitle" HorizontalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                <TextBlock x:Name="ClipEmptyText" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            </StackPanel>
-        </Grid>
-
-        <!-- ============================ Emojis ============================ -->
-        <Grid x:Name="EmojiView" Grid.Row="1" Padding="16,10,16,8" RowSpacing="8" Visibility="Collapsed">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-            <Grid ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <AutoSuggestBox x:Uid="Udcba6c997eb06d" x:Name="EmojiSearch" PlaceholderText="Pesquisar emojis" QueryIcon="Find"
-                                TextChanged="EmojiSearch_TextChanged" AutomationProperties.Name="Pesquisar emojis" />
-                <Button x:Uid="U6615e5f2fbe3ec" x:Name="ToneButton" Grid.Column="1" Width="40" Padding="0" VerticalAlignment="Stretch"
-                        ToolTipService.ToolTip="Tom de pele" AutomationProperties.Name="Tom de pele">
-                    <TextBlock x:Name="ToneButtonText" FontFamily="Segoe UI Emoji" FontSize="16" Text="✋" />
-                    <Button.Flyout>
-                        <Flyout x:Name="ToneFlyout">
-                            <StackPanel x:Name="TonePanel" Orientation="Horizontal" Spacing="4" />
-                        </Flyout>
-                    </Button.Flyout>
-                </Button>
-            </Grid>
-            <!-- Emojis vêm da folha pré-desenhada (EmojiAtlas): rolar só move imagens prontas. O texto fica como reserva
-                 até a folha existir. Sem placeholders de rolagem (nada de células brancas). -->
-            <GridView x:Name="EmojiGrid" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="True" ItemClick="EmojiGrid_ItemClick"
-                      Padding="0,0,20,0" Margin="-4,0,-16,0" ShowsScrollingPlaceholders="False">
-                <GridView.ItemContainerTransitions><TransitionCollection /></GridView.ItemContainerTransitions>
-                <GridView.ItemTemplate>
-                    <DataTemplate x:DataType="local:EmojiVM">
-                        <Grid Width="30" Height="30" ToolTipService.ToolTip="{x:Bind Name}" AutomationProperties.Name="{x:Bind Name}">
-                            <Rectangle Fill="{x:Bind Sprite, Mode=OneWay}" />
-                            <TextBlock Text="{x:Bind Display, Mode=OneWay}" FontFamily="Segoe UI Emoji" FontSize="22"
-                                       Visibility="{x:Bind TextVisibility, Mode=OneWay}"
-                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Thumb x:Name="ResizeGrip" Width="84" Height="12" VerticalAlignment="Top" DragStarted="Grip_Started" DragDelta="Grip_Delta">
+                <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                        <Grid Background="Transparent">
+                            <Border Width="36" Height="4" CornerRadius="2" Opacity="0.42" Background="{ThemeResource TextFillColorTertiaryBrush}" />
                         </Grid>
-                    </DataTemplate>
-                </GridView.ItemTemplate>
-                <GridView.ItemContainerStyle>
-                    <Style TargetType="GridViewItem">
-                        <Setter Property="Margin" Value="1" />
-                        <Setter Property="Padding" Value="0" />
-                        <Setter Property="MinWidth" Value="40" />
-                        <Setter Property="MinHeight" Value="40" />
-                        <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
-                    </Style>
-                </GridView.ItemContainerStyle>
-                <GridView.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ItemsWrapGrid Orientation="Horizontal" ItemWidth="42" ItemHeight="42" AreStickyGroupHeadersEnabled="True"
-                                       HorizontalAlignment="Center" />
-                    </ItemsPanelTemplate>
-                </GridView.ItemsPanel>
-                <GridView.GroupStyle>
-                    <GroupStyle HidesIfEmpty="True">
-                        <GroupStyle.HeaderTemplate>
-                            <DataTemplate x:DataType="local:EmojiGroup">
-                                <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            </DataTemplate>
-                        </GroupStyle.HeaderTemplate>
-                    </GroupStyle>
-                </GridView.GroupStyle>
-            </GridView>
-            <!-- Categorias de emoji -->
-            <Grid x:Name="EmojiCategoryBar" Grid.Row="2" Margin="-4,0,-4,0" ColumnSpacing="2" />
+                    </ControlTemplate>
+                </Thumb.Template>
+            </Thumb>
+
+            <Grid x:Name="ClipView" Grid.Row="1">
+                <ListView x:Name="ClipList" SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipList_ItemClick"
+                          ItemTemplate="{StaticResource CardTemplate}" Padding="10,0,10,10"
+                          ShowsScrollingPlaceholders="False" ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                          ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.VerticalScrollMode="Disabled"
+                          ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.ZoomMode="Disabled">
+                    <ListView.ItemsPanel>
+                        <ItemsPanelTemplate><ItemsStackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
+                    <ListView.ItemContainerTransitions><TransitionCollection /></ListView.ItemContainerTransitions>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="Padding" Value="6" />
+                            <Setter Property="Margin" Value="0" />
+                            <Setter Property="MinHeight" Value="0" />
+                            <Setter Property="CornerRadius" Value="20" />
+                            <Setter Property="UseSystemFocusVisuals" Value="False" />
+                            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListViewItem">
+                                        <ContentPresenter Padding="{TemplateBinding Padding}" Content="{TemplateBinding Content}"
+                                                          ContentTemplate="{TemplateBinding ContentTemplate}" />
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
+                <StackPanel x:Name="ClipEmpty" VerticalAlignment="Center" Spacing="6" Visibility="Collapsed" Margin="16,0,16,16">
+                    <FontIcon Glyph="&#xE77F;" FontSize="30" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <TextBlock x:Name="ClipEmptyTitle" HorizontalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBlock x:Name="ClipEmptyText" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Grid>
+            <Grid x:Name="Preview" Grid.Row="1" Visibility="Collapsed" Margin="16,0,16,16" Padding="14"
+                  Background="{ThemeResource CardFill}" CornerRadius="16" ColumnSpacing="14">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <Button x:Name="BackButton" Style="{StaticResource RoundAction}" Click="Back_Click">
+                    <FontIcon Glyph="&#xE72B;" FontSize="14" />
+                </Button>
+                <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="PreviewContent" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                </ScrollViewer>
+                <Image x:Name="PreviewPicture" Grid.Column="1" Stretch="Uniform" />
+                <StackPanel Grid.Column="2" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="PreviewPaste" HorizontalAlignment="Stretch" Click="PreviewPaste_Click" Style="{StaticResource AccentButtonStyle}" />
+                    <Button x:Name="PreviewCopy" HorizontalAlignment="Stretch" Click="PreviewCopy_Click" />
+                    <Button x:Name="PreviewOpen" HorizontalAlignment="Stretch" Click="PreviewOpen_Click" />
+                </StackPanel>
+            </Grid>
+
+            <Grid x:Name="EmojiView" Grid.Row="1" Padding="16,0,16,8" Visibility="Collapsed">
+                <!-- Emojis vêm da folha pré-desenhada (EmojiAtlas): rolar só move imagens prontas. O texto fica como reserva
+                     até a folha existir. Sem placeholders de rolagem (nada de células brancas). -->
+                <GridView x:Name="EmojiGrid" SelectionMode="None" IsItemClickEnabled="True" ItemClick="EmojiGrid_ItemClick"
+                          Padding="0,0,20,0" Margin="-4,0,-16,0" ShowsScrollingPlaceholders="False">
+                    <GridView.ItemContainerTransitions><TransitionCollection /></GridView.ItemContainerTransitions>
+                    <GridView.ItemTemplate>
+                        <DataTemplate x:DataType="local:EmojiVM">
+                            <Grid Width="30" Height="30" ToolTipService.ToolTip="{x:Bind Name}" AutomationProperties.Name="{x:Bind Name}">
+                                <Rectangle Fill="{x:Bind Sprite, Mode=OneWay}" />
+                                <TextBlock Text="{x:Bind Display, Mode=OneWay}" FontFamily="Segoe UI Emoji" FontSize="22"
+                                           Visibility="{x:Bind TextVisibility, Mode=OneWay}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Grid>
+                        </DataTemplate>
+                    </GridView.ItemTemplate>
+                    <GridView.ItemContainerStyle>
+                        <Style TargetType="GridViewItem">
+                            <Setter Property="Margin" Value="1" />
+                            <Setter Property="Padding" Value="0" />
+                            <Setter Property="MinWidth" Value="40" />
+                            <Setter Property="MinHeight" Value="40" />
+                            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
+                        </Style>
+                    </GridView.ItemContainerStyle>
+                    <GridView.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <ItemsWrapGrid Orientation="Horizontal" ItemWidth="42" ItemHeight="42" AreStickyGroupHeadersEnabled="True"
+                                           HorizontalAlignment="Center" />
+                        </ItemsPanelTemplate>
+                    </GridView.ItemsPanel>
+                    <GridView.GroupStyle>
+                        <GroupStyle HidesIfEmpty="True">
+                            <GroupStyle.HeaderTemplate>
+                                <DataTemplate x:DataType="local:EmojiGroup">
+                                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                </DataTemplate>
+                            </GroupStyle.HeaderTemplate>
+                        </GroupStyle>
+                    </GridView.GroupStyle>
+                </GridView>
+            </Grid>
         </Grid>
     </Grid>
 </Window>

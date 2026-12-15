@@ -620,7 +620,7 @@ public sealed partial class BarWindow : Window
 
     // ------------------------------------------------------------------ área de transferência
 
-    /// <summary>Abre o painel logo abaixo do botão, com a borda direita alinhada a ele (como os demais painéis da barra).</summary>
+    /// <summary>Abre a área de transferência na borda inferior do monitor deste botão.</summary>
     private void OnClipboard(object sender, RoutedEventArgs e)
     {
         var anchor = ClipboardButton.Visibility == Visibility.Visible ? ClipboardButton : MoreButton;

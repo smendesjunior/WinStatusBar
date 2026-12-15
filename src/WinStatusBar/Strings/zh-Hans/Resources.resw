@@ -823,7 +823,7 @@ GPU 使用情况：{0}</value>
     <value>跑步</value>
   </data>
   <data name="S60302D612641A31E" xml:space="preserve">
-    <value>销</value>
+    <value>固定</value>
   </data>
   <data name="S606782BF6DF26D2D" xml:space="preserve">
     <value>屏幕和全屏</value>
@@ -1087,7 +1087,7 @@ GPU 使用情况：{0}</value>
     <value>忽略图像：{0:0.0} MB（限制{1} MB）</value>
   </data>
   <data name="S83229F4FB36B8A55" xml:space="preserve">
-    <value>项链</value>
+    <value>粘贴</value>
   </data>
   <data name="S832AB1872CDF0D3E" xml:space="preserve">
     <value>最大物品数量</value>
@@ -1425,8 +1425,8 @@ Claude 5h {4} · 7d {5}</value>
   <data name="SB5A1961EDC76BB54" xml:space="preserve">
     <value>隐藏温度</value>
   </data>
-  <data name="SB5BDA3FA39CBF7AA" xml:space="preserve">
-    <value>代替本机 Windows 历史。该面板在文本光标或鼠标旁边打开。</value>
+  <data name="S1477AFE1B2B71DFA" xml:space="preserve">
+    <value>在当前显示器底部显示剪贴板栏，取代 Windows 剪贴板历史记录。</value>
   </data>
   <data name="SB5FF5CE47E2487F2" xml:space="preserve">
     <value>——Claude Code</value>
@@ -4784,5 +4784,20 @@ Claude 5h {4} · 7d {5}</value>
   </data>
   <data name="S5362C8D323355509" xml:space="preserve">
     <value>清理失败。请重新打开历史记录。</value>
+  </data>
+  <data name="S8CDFB31FF9CC1360" xml:space="preserve">
+    <value>保持剪贴板栏打开</value>
+  </data>
+  <data name="S794EA76716BDBF55" xml:space="preserve">
+    <value>点击栏外时关闭</value>
+  </data>
+  <data name="S7CF015B6B2CB7158" xml:space="preserve">
+    <value>预览</value>
+  </data>
+  <data name="S96A573E33F27D13E" xml:space="preserve">
+    <value>{0} 天</value>
+  </data>
+  <data name="S452021DA0FC46056" xml:space="preserve">
+    <value>调整高度</value>
   </data>
 </root>

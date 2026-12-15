@@ -219,12 +219,12 @@ public class ClipboardService
         Changed?.Invoke();
     }
 
-    public void Bump(ClipItem it)
+    public void Bump(ClipItem it, bool notify = true)
     {
         it.LastUsed = DateTime.Now;
         store.Save(it);
         store.Sort();
-        Changed?.Invoke();
+        if (notify) Changed?.Invoke();
     }
 
     /// <summary>Coloca o item na area de transferencia. plain = so texto, sem formatacao.</summary>

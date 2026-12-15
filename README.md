@@ -118,7 +118,7 @@ Click any metric for a live panel in the style of Task Manager: usage history, t
 
 ## And more
 
-- **Clipboard history and emoji picker**, Windows shortcuts and a light/dark look that follows Windows.
+- **Clipboard history and emoji picker** in a resizable bar at the bottom of the screen. Press Win+V, scroll through cards, type to search or filter by app. Hover for quick actions and press Space to preview an item.
 - **Settings › Updates** shows the installed version, a **Check for updates** button and what changed in each version.
 
 ## Updates

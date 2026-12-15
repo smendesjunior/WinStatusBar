@@ -8,11 +8,13 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Storage;
 using Windows.Storage.FileProperties;
 using Windows.UI;
+using WinStatusBar.Core.Clip;
+using WinStatusBar.Services;
 
 namespace WinStatusBar.Clip;
 
 // ====================================================================== categorias
-/// <summary>Categoria automatica do item: nome, cor (faixa lateral) e icone (Segoe Fluent Icons).</summary>
+/// <summary>Categoria automatica do item: nome, cor e icone (Segoe Fluent Icons).</summary>
 public class Category
 {
     public string Name, Glyph, Key, Font; public Color Color;   // Font = null -> Segoe Fluent Icons
@@ -113,23 +115,8 @@ public class Category
 }
 
 // ====================================================================== lista do historico
-public interface IClipActions
-{
-    void ShowItemMenu(ClipVM vm, FrameworkElement anchor);
-    void TogglePin(ClipVM vm);
-}
-
-/// <summary>Cabecalho de secao ("Fixados" / "Recentes").</summary>
-public class SectionHeader
-{
-    public string Title { get; }
-    public string Glyph { get; }
-    public SectionHeader(string title, string glyph) { Title = title; Glyph = glyph; }
-}
-
 public class ClipVM : INotifyPropertyChanged
 {
-    public static IClipActions Actions;
     public static Store Store;
     public event PropertyChangedEventHandler PropertyChanged;
     public ClipItem Item { get; }
@@ -137,7 +124,6 @@ public class ClipVM : INotifyPropertyChanged
 
     public ClipVM(ClipItem it) { Item = it; Cat = Category.Of(it); }
 
-    /// <summary>Mesma linguagem visual da barra: ícone e faixa na cor de destaque; só a categoria "Cor" mostra a própria cor.</summary>
     public Brush CategoryBrush => Cat.Key == "color" ? Cat.Brush : WinStatusBar.Services.ThemeBrushes.Get("AccentTextFillColorPrimaryBrush");
     public string CategoryGlyph => Cat.Glyph;
     public string CategoryName => Cat.Name;
@@ -155,20 +141,78 @@ public class ClipVM : INotifyPropertyChanged
     }
     public Visibility FocusVisibility => focused ? Visibility.Visible : Visibility.Collapsed;
 
-    // Realce do mouse: 0 = normal, 1 = mouse em cima, 0.6 = pressionado
-    double hover;
-    public double HoverOpacity => hover;
-    void SetHover(double v) { if (hover == v) return; hover = v; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HoverOpacity))); }
-    public void PointerIn(object s, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => SetHover(1);
-    public void PointerOut(object s, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => SetHover(0);
-    public void PointerDown(object s, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => SetHover(0.6);
-    public void PointerUp(object s, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => SetHover(1);
+    public string CopyTip => Localization.T("Copiar");
+    public string DeleteTip => Localization.T("Excluir");
+    public Visibility PinnedVisibility => Item.Pinned ? Visibility.Visible : Visibility.Collapsed;
+    public string SourceTip => string.IsNullOrEmpty(Item.Source) ? Cat.Name : $"{Item.Source} · {Cat.Name}";
+    public string Age
+    {
+        get
+        {
+            var age = DateTime.Now - Item.LastUsed;
+            if (age.TotalMinutes < 1) return Localization.T("agora");
+            if (age.TotalHours < 1) return Localization.F("{0} min", (int)age.TotalMinutes);
+            if (age.TotalDays < 1) return Localization.F("{0} h", (int)age.TotalHours);
+            return Localization.F("{0} d", (int)age.TotalDays);
+        }
+    }
+
+    string iconSource;
+    ImageSource sourceIcon;
+    public Visibility IconFallback => sourceIcon is null ? Visibility.Visible : Visibility.Collapsed;
+    public ImageSource SourceIcon
+    {
+        get
+        {
+            if (iconSource != Item.Source) LoadIcon(Item.Source);
+            return sourceIcon;
+        }
+    }
+
+    async void LoadIcon(string source)
+    {
+        iconSource = source;
+        var icon = await ClipSourceIcons.GetAsync(source);
+        if (iconSource != source) return;
+        sourceIcon = icon;
+        PropertyChanged?.Invoke(this, new(nameof(SourceIcon)));
+        PropertyChanged?.Invoke(this, new(nameof(IconFallback)));
+    }
+
+    public void RefreshMetadata()
+    {
+        PropertyChanged?.Invoke(this, new(nameof(Age)));
+        if (iconSource == Item.Source) return;
+        PropertyChanged?.Invoke(this, new(nameof(SourceTip)));
+        PropertyChanged?.Invoke(this, new(nameof(SourceIcon)));
+    }
+
+    ClipLink link;
+    ClipLink Link => Item.Kind == "link" ? link ??= ClipLink.From(Item.Text, Item.Html) : null;
+    public string LinkTitle => Link?.Title;
+    public string LinkHost => Link?.Host;
+    public string LinkLetter => Link?.Host[..1].ToUpperInvariant();
+    public string LinkAddress => Link?.Address;
+    public Brush LinkTint
+    {
+        get
+        {
+            if (Link is null) return null;
+            uint hash = 0;
+            foreach (char c in Link.Host) hash = unchecked(hash * 31 + c);
+            uint[] colors = [0x8962CB, 0xD66758, 0x458CC5, 0x319657, 0xD18742];
+            uint rgb = colors[hash % colors.Length];
+            return new SolidColorBrush(Color.FromArgb(52, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+        }
+    }
+
+    public Thickness MetadataMargin => new(15, Item.Kind == "link" ? 96 : 10, 15, 0);
 
     public string PreviewText
     {
         get
         {
-            if (Item.Kind is "image" or "files") return "";
+            if (Item.Kind is "image" or "files" or "link") return "";
             string t = Item.Text ?? "";
             if (t.Length > 1000) t = t[..1000];
             // Chaves e tokens aparecem mascarados; colar continua entregando o texto inteiro.
@@ -177,9 +221,12 @@ public class ClipVM : INotifyPropertyChanged
     }
 
     bool SingleImageFile => Item.Kind == "files" && Item.Files?.Count == 1 && Category.IsImagePath(Item.Files[0]);
-    public Visibility TextVisibility => Item.Kind is "image" or "files" ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility LinkVisibility => Item.Kind == "link" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ImageFileVisibility => SingleImageFile ? Visibility.Visible : Visibility.Collapsed;
+    public string ImageFileName => SingleImageFile ? Path.GetFileName(Item.Files[0]) : "";
+    public Visibility TextVisibility => Item.Kind is "image" or "files" or "link" ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ImageVisibility => Item.Kind == "image" || SingleImageFile ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility FilesVisibility => Item.Kind == "files" ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FilesVisibility => Item.Kind == "files" && !SingleImageFile ? Visibility.Visible : Visibility.Collapsed;
 
     // Miniatura (carregada sob demanda, so quando o card aparece na tela)
     BitmapImage thumb; bool thumbLoading;
@@ -212,7 +259,7 @@ public class ClipVM : INotifyPropertyChanged
     {
         get
         {
-            if (rows != null || Item.Kind != "files") return rows ??= new();
+            if (rows != null || FilesVisibility != Visibility.Visible) return rows;
             rows = new();
             int n = Item.Files.Count;
             for (int i = 0; i < Math.Min(n, 3); i++) rows.Add(new FileRow(Item, i));
@@ -225,12 +272,11 @@ public class ClipVM : INotifyPropertyChanged
     public string PinTip => Item.Pinned ? global::WinStatusBar.Services.Localization.T("Desafixar") : global::WinStatusBar.Services.Localization.T("Fixar");
     public void RaisePin()
     {
+        PropertyChanged?.Invoke(this, new(nameof(PinnedVisibility)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PinGlyph)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PinTip)));
     }
 
-    public void MoreClick(object sender, RoutedEventArgs e) => Actions?.ShowItemMenu(this, (FrameworkElement)sender);
-    public void PinClick(object sender, RoutedEventArgs e) => Actions?.TogglePin(this);
 }
 
 /// <summary>Uma linha da lista de arquivos de um card (icone real do Windows + nome + estado).</summary>
@@ -274,12 +320,4 @@ public class FileRow : INotifyPropertyChanged
         }
         catch { }
     }
-}
-
-public partial class ClipTemplateSelector : DataTemplateSelector
-{
-    public DataTemplate Card { get; set; }
-    public DataTemplate Header { get; set; }
-    protected override DataTemplate SelectTemplateCore(object item) => item is SectionHeader ? Header : Card;
-    protected override DataTemplate SelectTemplateCore(object item, DependencyObject container) => SelectTemplateCore(item);
 }

@@ -1425,8 +1425,8 @@ Atualização pendente: {0}</value>
   <data name="SB5A1961EDC76BB54" xml:space="preserve">
     <value>Temperaturas ocultas</value>
   </data>
-  <data name="SB5BDA3FA39CBF7AA" xml:space="preserve">
-    <value>No lugar do histórico nativo do Windows. O painel abre junto ao cursor de texto ou ao mouse.</value>
+  <data name="S1477AFE1B2B71DFA" xml:space="preserve">
+    <value>Substitui o histórico do Windows por uma barra na parte inferior do monitor ativo.</value>
   </data>
   <data name="SB5FF5CE47E2487F2" xml:space="preserve">
     <value>— Claude Code</value>
@@ -4793,5 +4793,20 @@ Fonte: {0} · {1:HH:mm}</value>
   </data>
   <data name="S5362C8D323355509" xml:space="preserve">
     <value>Falha na limpeza. Reabra o histórico.</value>
+  </data>
+  <data name="S8CDFB31FF9CC1360" xml:space="preserve">
+    <value>Manter a barra aberta</value>
+  </data>
+  <data name="S794EA76716BDBF55" xml:space="preserve">
+    <value>Fechar ao clicar fora</value>
+  </data>
+  <data name="S7CF015B6B2CB7158" xml:space="preserve">
+    <value>Prévia</value>
+  </data>
+  <data name="S96A573E33F27D13E" xml:space="preserve">
+    <value>{0} d</value>
+  </data>
+  <data name="S452021DA0FC46056" xml:space="preserve">
+    <value>Ajustar altura</value>
   </data>
 </root>

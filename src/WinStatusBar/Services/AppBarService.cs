@@ -25,6 +25,7 @@ public sealed class AppBarService : IDisposable
     public RECT CurrentRect { get; private set; }
     public uint CurrentDpi { get; private set; } = 96;
     public string? LastError { get; private set; }
+    internal IntPtr PreviousWindow { get; private set; }
     public int ExplorerRestarts { get; private set; }
 
     public event EventHandler? Positioned;
@@ -169,6 +170,7 @@ public sealed class AppBarService : IDisposable
                     return result;
                 }
             case WM_ACTIVATE:
+                if (((int)wParam & 0xFFFF) != 0) PreviousWindow = lParam;
                 if (_registered) { var abd = NewData(); SHAppBarMessage(ABM_ACTIVATE, ref abd); }
                 break;
             case WM_WINDOWPOSCHANGED:

@@ -145,7 +145,7 @@ public static class ClipHost
     static string pendingTab;
     static Windows.Graphics.PointInt32? pendingAnchor;
 
-    /// <summary>Abre (ou fecha, se já estiver aberta) a aba pedida; com <paramref name="anchor"/> o painel abre sob o botão da barra.</summary>
+    /// <summary>Abre (ou fecha, se já estiver aberta) a aba pedida; <paramref name="anchor"/> identifica o monitor do botão.</summary>
     public static void Toggle(string tab = "clip", Windows.Graphics.PointInt32? anchor = null)
     {
         if (!Started)
