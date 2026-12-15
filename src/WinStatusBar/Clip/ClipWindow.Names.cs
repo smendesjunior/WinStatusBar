@@ -94,16 +94,19 @@ public sealed partial class ClipWindow
         return true;
     }
 
-    static ClipNameHint Hint(ClipItem it) => ClipNameText.Prepare(it.Kind, it.Source, it.Text, it.Files, it.ImgW, it.ImgH);
+    ClipNameHint Hint(ClipItem it)
+    {
+        try
+        {
+            var data = it.Kind is "text" or "link" ? store.ReadFull(it) : it;
+            return ClipNameText.Prepare(data.Kind, data.Source, data.Text, data.Files, data.ImgW, data.ImgH);
+        }
+        catch { return null; } // apagado enquanto aguardava a geração
+    }
 
     async void SuggestName_Click(object sender, RoutedEventArgs e)
     {
         if (editing is not { } vm || suggesting != null || !store.Items.Contains(vm.Item)) return;
-        if (Hint(vm.Item) is not { } hint)
-        {
-            NameStatus.Text = Localization.T("Item protegido ou sem contexto suficiente. Nenhum dado enviado.");
-            return;
-        }
         if (NamePending(vm.Item))
         {
             NameStatus.Text = Localization.T("A IA já está nomeando este item. Você pode digitar seu próprio nome.");
@@ -115,8 +118,12 @@ public sealed partial class ClipWindow
         NameStatus.Text = Localization.T("Criando uma sugestão…");
         string before = NameBox.Text;
         string title = null;
+        bool insufficient = false;
         try
         {
+            var hint = await Task.Run(() => Hint(vm.Item), request.Token);
+            if (hint == null) { insufficient = true; return; }
+            if (editing != vm || !store.Items.Contains(vm.Item)) return;
             var response = await ClipNameAgent.RunAsync(ClipNameText.Prompt([hint]), ClipHost.Options, request.Token);
             title = ClipNameText.Parse(response, 1)[0];
         }
@@ -127,7 +134,8 @@ public sealed partial class ClipWindow
             {
                 suggesting = null;
                 SuggestName.IsEnabled = true;
-                if (title == null) NameStatus.Text = Localization.T("IA indisponível ou ocupada. Tente de novo ou escreva um nome.");
+                if (insufficient) NameStatus.Text = Localization.T("Item protegido ou sem contexto suficiente. Nenhum dado enviado.");
+                else if (title == null) NameStatus.Text = Localization.T("IA indisponível ou ocupada. Tente de novo ou escreva um nome.");
                 else if (NameBox.Text != before) NameStatus.Text = Localization.T("Sugestão") + " · " + title;
                 else
                 {

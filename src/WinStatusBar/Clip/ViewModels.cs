@@ -1,12 +1,14 @@
 ﻿#nullable disable
 using System.ComponentModel;
-using System.Text.RegularExpressions;
+using System.Runtime.CompilerServices;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.FileProperties;
+using Windows.Storage.Streams;
 using Windows.UI;
 using WinStatusBar.Core.Clip;
 using WinStatusBar.Services;
@@ -55,19 +57,16 @@ public class Category
 
     public static string Section(ClipItem it) => it.Pinned ? ClipSections.Pinned : Of(it).Key;
 
-    static readonly Dictionary<string, Category> cache = new();
-    static readonly Regex ReEmail = new(@"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$");
-    static readonly Regex ReHex = new(@"^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})$");
-    static readonly Regex ReNumber = new(@"^[+\-]?[\d\s.,/()\-:%R$€]+$");
+    static readonly ConditionalWeakTable<ClipItem, Category> cache = new();
     static readonly string[] ProgramExts = { ".exe", ".lnk", ".url", ".msi", ".bat", ".cmd", ".ps1", ".appref-ms" };
     public static readonly string[] ImageExts = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".tif", ".tiff", ".ico", ".heic", ".heif" };
 
-    public static bool IsImagePath(string p) => ImageExts.Contains(Path.GetExtension(p).ToLowerInvariant());
+    public static bool IsImagePath(string p) => ImageExts.Contains(Path.GetExtension(p), StringComparer.OrdinalIgnoreCase);
 
     public static Category Of(ClipItem it)
     {
-        if (cache.TryGetValue(it.Id, out var c)) return c;
-        return cache[it.Id] = Classify(it);
+        // Uma recópia pode completar o tipo de itens antigos. O cache não retém itens removidos.
+        return it.Kind == "files" ? Classify(it) : cache.GetValue(it, static item => Classify(item));
     }
 
     static Category Classify(ClipItem it)
@@ -78,34 +77,63 @@ public class Category
             if (it.Files == null || it.Files.Count == 0) return File;
             if (it.Files.Count > 1) return Files;
             string p = it.Files[0];
-            string ext = Path.GetExtension(p).ToLowerInvariant();
-            if (ProgramExts.Contains(ext)) return Program;
+            if (string.IsNullOrEmpty(p)) return File;
+            if (it.IsFolder == true) return Folder;
+            string ext = Path.GetExtension(p);
+            if (ProgramExts.Contains(ext, StringComparer.OrdinalIgnoreCase)) return Program;
             if (IsImagePath(p)) return ImgFile;
-            if (Directory.Exists(p) || (ext == "" && !System.IO.File.Exists(p))) return Folder;
+            // Itens antigos não guardavam o tipo. Não sondar cada caminho (até compartilhamentos
+            // indisponíveis) para calcular os contadores ou filtrar o histórico.
+            if (!it.IsFolder.HasValue && ext.Length == 0 && it.Backups?.FirstOrDefault() == null) return Folder;
             return File;
         }
         if (it.Kind == "link") return Link;
-        string s = (it.Text ?? "").Trim();
-        if (ReHex.IsMatch(s))
+        string type = it.CardType ?? ClipTextKind.Classify(it.Text, it.Html != null || it.Rtf != null);
+        if (type is { Length: 7 } && type[0] == '#' &&
+            uint.TryParse(type.AsSpan(1), System.Globalization.NumberStyles.HexNumber, null, out var rgb))
+            return new Category(Localization.T("Cor ") + type.ToUpperInvariant(), rgb, "", "color");
+        return type switch
         {
-            string h = s[1..];
-            if (h.Length == 3) h = $"{h[0]}{h[0]}{h[1]}{h[1]}{h[2]}{h[2]}";
-            return new Category(global::WinStatusBar.Services.Localization.T("Cor ") + s.ToUpperInvariant(), Convert.ToUInt32(h, 16), "", "color");
-        }
-        if (ReEmail.IsMatch(s)) return Email;
-        if (s.Length <= 40 && s.Any(char.IsDigit) && ReNumber.IsMatch(s)) return Number;
-        if (LooksLikeCode(s)) return Code;
-        if (it.Html != null || it.Rtf != null) return Rich;
-        return Text;
+            "email" => Email, "number" => Number, "code" => Code, "rich" => Rich, _ => Text
+        };
+    }
+}
+
+/// <summary>O painel só agenda leituras a partir de cartões realizados. Um caminho remoto
+/// lento não bloqueia as prévias de texto nem abre uma thread por cartão ao rolar.</summary>
+static class CardJobs
+{
+    public static readonly SemaphoreSlim Text = new(4);
+    public static readonly SemaphoreSlim Images = new(2);
+    public static readonly SemaphoreSlim Files = new(3);
+
+    public static bool Later(Action work)
+        => DispatcherQueue.GetForCurrentThread()?.TryEnqueue(DispatcherQueuePriority.Low, () => work()) == true;
+
+    public static bool Schedule(Func<Task> work, Action finish, SemaphoreSlim slots = null)
+    {
+        // Até um acerto no cache de ícones precisa sair do getter antes de avisar o XAML.
+        return Later(async () =>
+        {
+            if (slots != null) await slots.WaitAsync();
+            try { await work(); }
+            catch { } // A origem pode ter desaparecido enquanto o cartão estava na fila.
+            finally { slots?.Release(); finish(); }
+        });
     }
 
-    static bool LooksLikeCode(string s)
+    // Abrir, ler e reduzir a imagem na thread de trabalho. O WinUI só recebe pixels em memória.
+    public static async Task<SoftwareBitmap> DecodeAsync(IRandomAccessStream stream, uint limit)
     {
-        if (!s.Contains('\n') && s.Length < 30) return false;
-        int sig = s.Count(ch => ch is '{' or '}' or ';' or '=' or '<' or '>');
-        string l = s.TrimStart().ToLowerInvariant();
-        bool kw = new[] { "function", "def ", "select ", "import ", "using ", "<?xml", "<!doctype", "$", "const ", "var ", "public ", "#include" }.Any(l.StartsWith);
-        return kw || sig >= Math.Max(4, s.Length / 25);
+        var decoder = await BitmapDecoder.CreateAsync(stream);
+        double ratio = Math.Min(1d, (double)limit / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
+        var transform = new BitmapTransform
+        {
+            ScaledWidth = Math.Max(1u, (uint)Math.Round(decoder.PixelWidth * ratio)),
+            ScaledHeight = Math.Max(1u, (uint)Math.Round(decoder.PixelHeight * ratio))
+        };
+        return await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+            transform, ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb);
     }
 }
 
@@ -115,9 +143,21 @@ public class ClipVM : INotifyPropertyChanged
     public static Store Store;
     public event PropertyChangedEventHandler PropertyChanged;
     public ClipItem Item { get; }
-    public Category Cat { get; }
+    public Category Cat => Category.Of(Item);
 
-    public ClipVM(ClipItem it) { Item = it; Cat = Category.Of(it); }
+    public ClipVM(ClipItem it) => Item = it;
+
+    void Notify(params string[] names)
+    {
+        if (PropertyChanged == null) return;
+        CardJobs.Later(() => NotifyReady(names));
+    }
+
+    // Chamado somente depois que o getter e o layout já terminaram.
+    void NotifyReady(params string[] names)
+    {
+        foreach (string name in names) PropertyChanged?.Invoke(this, new(name));
+    }
 
     public Brush CategoryBrush => Cat.Key == "color" ? Cat.Brush : WinStatusBar.Services.ThemeBrushes.Get("AccentTextFillColorPrimaryBrush");
     public string CategoryGlyph => Cat.Glyph;
@@ -132,7 +172,7 @@ public class ClipVM : INotifyPropertyChanged
     public bool Focused
     {
         get => focused;
-        set { if (focused == value) return; focused = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FocusVisibility))); }
+        set { if (focused == value) return; focused = value; Notify(nameof(FocusVisibility)); }
     }
     public Visibility FocusVisibility => focused ? Visibility.Visible : Visibility.Collapsed;
 
@@ -141,12 +181,7 @@ public class ClipVM : INotifyPropertyChanged
     public string AccessibleName => DisplayName.Length == 0 ? Cat.Name : $"{DisplayName} · {Cat.Name}";
     public string NameTip => Localization.T("Nomear item") + " (F2)";
     public Visibility NameVisibility => DisplayName.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-    public void RaiseName()
-    {
-        PropertyChanged?.Invoke(this, new(nameof(DisplayName)));
-        PropertyChanged?.Invoke(this, new(nameof(AccessibleName)));
-        PropertyChanged?.Invoke(this, new(nameof(NameVisibility)));
-    }
+    public void RaiseName() => Notify(nameof(DisplayName), nameof(AccessibleName), nameof(NameVisibility));
     public string DeleteTip => Localization.T("Excluir");
     public Visibility PinnedVisibility => Item.Pinned ? Visibility.Visible : Visibility.Collapsed;
     public string SourceTip => string.IsNullOrEmpty(Item.Source) ? Cat.Name : $"{Item.Source} · {Cat.Name}";
@@ -164,36 +199,77 @@ public class ClipVM : INotifyPropertyChanged
 
     string iconSource;
     ImageSource sourceIcon;
-    public Visibility IconFallback => sourceIcon is null ? Visibility.Visible : Visibility.Collapsed;
+    bool iconLoading;
+    public Visibility IconFallback => sourceIcon is null || iconSource != Item.Source ? Visibility.Visible : Visibility.Collapsed;
     public ImageSource SourceIcon
     {
         get
         {
-            if (iconSource != Item.Source) LoadIcon(Item.Source);
-            return sourceIcon;
+            if (iconSource == Item.Source) return sourceIcon;
+            if (!iconLoading) iconLoading = CardJobs.Schedule(LoadIcon, () => iconLoading = false);
+            return null;
         }
     }
 
-    async void LoadIcon(string source)
+    async Task LoadIcon()
     {
-        iconSource = source;
+        if (PropertyChanged == null) return;
+        string source = Item.Source;
         var icon = await ClipSourceIcons.GetAsync(source);
-        if (iconSource != source) return;
-        sourceIcon = icon;
-        PropertyChanged?.Invoke(this, new(nameof(SourceIcon)));
-        PropertyChanged?.Invoke(this, new(nameof(IconFallback)));
+        // A recópia pode vir de outro programa enquanto o ícone anterior ainda está carregando.
+        if (source == Item.Source)
+        {
+            iconSource = source;
+            sourceIcon = icon;
+        }
+        Notify(nameof(SourceIcon), nameof(IconFallback));
     }
 
     public void RefreshMetadata()
     {
-        PropertyChanged?.Invoke(this, new(nameof(Age)));
-        if (iconSource == Item.Source) return;
-        PropertyChanged?.Invoke(this, new(nameof(SourceTip)));
-        PropertyChanged?.Invoke(this, new(nameof(SourceIcon)));
+        if (iconSource == Item.Source) Notify(nameof(Age));
+        else Notify(nameof(Age), nameof(SourceTip), nameof(SourceIcon), nameof(IconFallback));
+        if (rows != null) foreach (var row in rows) row.Refresh();
     }
 
-    ClipLink link;
-    ClipLink Link => Item.Kind == "link" ? link ??= ClipLink.From(Item.Text, Item.Html) : null;
+    // Cache limitado, sem reter cartões já excluídos. A leitura só começa para o template
+    // realizado e ainda ligado ao VM quando a fila volta à thread da interface.
+    static readonly Queue<WeakReference<ClipVM>> recent = new();
+    sealed record Preview(string Text, ClipLink Link);
+    Preview preview;
+    bool previewLoading;
+    Preview GetPreview()
+    {
+        if (preview == null && !previewLoading)
+            previewLoading = CardJobs.Schedule(LoadPreview, () => previewLoading = false, CardJobs.Text);
+        return preview;
+    }
+
+    async Task LoadPreview()
+    {
+        if (PropertyChanged == null) return;
+        var store = Store;
+        var value = await Task.Run(() =>
+        {
+            if (Item.Kind == "link")
+            {
+                var full = store.ReadFull(Item);
+                return new Preview(null, ClipLink.From(full?.Text, full?.Html));
+            }
+            var text = store.Preview(Item) ?? "";
+            // Chaves e tokens aparecem mascarados; colar continua entregando o texto inteiro.
+            return new Preview(SecretMask.Mask(text.Replace("\t", "    ").TrimStart()), null);
+        });
+        if (PropertyChanged == null || store != Store) return;
+        preview = value;
+        recent.Enqueue(new(this));
+        if (recent.Count > 24 && recent.Dequeue().TryGetTarget(out var previous)) previous.preview = null;
+        if (Item.Kind == "link")
+            NotifyReady(nameof(LinkTitle), nameof(LinkHost), nameof(LinkLetter), nameof(LinkAddress), nameof(LinkTint));
+        else NotifyReady(nameof(PreviewText));
+    }
+
+    ClipLink Link => Item.Kind == "link" ? GetPreview()?.Link : null;
     public string LinkTitle => Link?.Title;
     public string LinkHost => Link?.Host;
     public string LinkLetter => Link?.Host[..1].ToUpperInvariant();
@@ -216,14 +292,11 @@ public class ClipVM : INotifyPropertyChanged
         get
         {
             if (Item.Kind is "image" or "files" or "link") return "";
-            string t = Item.Text ?? "";
-            if (t.Length > 1000) t = t[..1000];
-            // Chaves e tokens aparecem mascarados; colar continua entregando o texto inteiro.
-            return global::WinStatusBar.Core.Clip.SecretMask.Mask(t.Replace("\t", "    ").TrimStart());
+            return GetPreview()?.Text ?? "";
         }
     }
 
-    bool SingleImageFile => Item.Kind == "files" && Item.Files?.Count == 1 && Category.IsImagePath(Item.Files[0]);
+    bool SingleImageFile => Item.Kind == "files" && Cat == Category.ImgFile;
     public Visibility LinkVisibility => Item.Kind == "link" ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ImageFileVisibility => SingleImageFile ? Visibility.Visible : Visibility.Collapsed;
     public string ImageFileName => SingleImageFile ? Path.GetFileName(Item.Files[0]) : "";
@@ -232,29 +305,37 @@ public class ClipVM : INotifyPropertyChanged
     public Visibility FilesVisibility => Item.Kind == "files" && !SingleImageFile ? Visibility.Visible : Visibility.Collapsed;
 
     // Miniatura (carregada sob demanda, so quando o card aparece na tela)
-    BitmapImage thumb; bool thumbLoading;
-    public BitmapImage Thumbnail
+    WeakReference<SoftwareBitmapSource> thumb;
+    bool thumbLoading;
+    public ImageSource Thumbnail
     {
         get
         {
-            if (thumb == null && !thumbLoading && ImageVisibility == Visibility.Visible) LoadThumb();
-            return thumb;
+            if (thumb != null && thumb.TryGetTarget(out var image)) return image;
+            if (!thumbLoading && ImageVisibility == Visibility.Visible)
+                thumbLoading = CardJobs.Schedule(LoadThumb, () => thumbLoading = false,
+                    Item.Kind == "image" ? CardJobs.Images : CardJobs.Files);
+            return null;
         }
     }
-    async void LoadThumb()
+
+    async Task LoadThumb()
     {
-        thumbLoading = true;
-        try
+        if (PropertyChanged == null) return;
+        var store = Store;
+        using var pixels = await Task.Run(async () =>
         {
-            string path = Item.Kind == "image" ? Store.ImagePath(Item) : Store.ResolveFile(Item, 0);
-            if (path == null) return;
-            var bmp = new BitmapImage { DecodePixelWidth = 280 };
-            using var fs = System.IO.File.OpenRead(path);
-            await bmp.SetSourceAsync(fs.AsRandomAccessStream());
-            thumb = bmp;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Thumbnail)));
-        }
-        catch { }
+            string path = Item.Kind == "image" ? store.ImagePath(Item) : Store.ResolveFile(Item, 0);
+            if (path == null) return null;
+            using var input = await (await StorageFile.GetFileFromPathAsync(path)).OpenReadAsync();
+            return await CardJobs.DecodeAsync(input, 320);
+        });
+        if (pixels == null || PropertyChanged == null || store != Store) return;
+        var image = new SoftwareBitmapSource();
+        await image.SetBitmapAsync(pixels);
+        thumb = new(image);
+        NotifyReady(nameof(Thumbnail));
+        GC.KeepAlive(image);
     }
 
     List<FileRow> rows;
@@ -264,7 +345,7 @@ public class ClipVM : INotifyPropertyChanged
         {
             if (rows != null || FilesVisibility != Visibility.Visible) return rows;
             rows = new();
-            int n = Item.Files.Count;
+            int n = Item.Files?.Count ?? 0;
             for (int i = 0; i < Math.Min(n, 3); i++) rows.Add(new FileRow(Item, i));
             if (n > 3) rows.Add(new FileRow($"+ {n - 3} itens"));
             return rows;
@@ -273,12 +354,7 @@ public class ClipVM : INotifyPropertyChanged
 
     public string PinGlyph => Item.Pinned ? "" : "";
     public string PinTip => Item.Pinned ? global::WinStatusBar.Services.Localization.T("Desafixar") : global::WinStatusBar.Services.Localization.T("Fixar");
-    public void RaisePin()
-    {
-        PropertyChanged?.Invoke(this, new(nameof(PinnedVisibility)));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PinGlyph)));
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(PinTip)));
-    }
+    public void RaisePin() => Notify(nameof(PinnedVisibility), nameof(PinGlyph), nameof(PinTip));
 
 }
 
@@ -286,41 +362,90 @@ public class ClipVM : INotifyPropertyChanged
 public class FileRow : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler PropertyChanged;
-    readonly string path;
+    readonly ClipItem item;
+    readonly int index;
     public string Name { get; }
-    public string Status { get; } = "";
-    public double NameOpacity { get; } = 1;
+    public string Status { get; private set; } = "";
+    public double NameOpacity { get; private set; } = 1;
 
     public FileRow(string moreText) { Name = moreText; NameOpacity = 0.7; }
 
     public FileRow(ClipItem it, int i)
     {
-        string orig = it.Files[i];
-        Name = Path.GetFileName(orig.TrimEnd('\\'));
+        item = it;
+        index = i;
+        string orig = it.Files[i] ?? "";
+        Name = Path.GetFileName(orig.TrimEnd('\\', '/'));
         if (string.IsNullOrEmpty(Name)) Name = orig;
-        path = Store.ResolveFile(it, i);
-        if (path == null) { Status = global::WinStatusBar.Services.Localization.T("não encontrado"); NameOpacity = 0.6; }
-        else if (!string.Equals(path, orig, StringComparison.OrdinalIgnoreCase)) Status = global::WinStatusBar.Services.Localization.T("cópia salva");
     }
 
-    BitmapImage icon; bool loading;
-    public BitmapImage Icon
+    WeakReference<SoftwareBitmapSource> icon;
+    bool loading;
+    long recheck;
+    List<string> knownBackups;
+    public ImageSource Icon
     {
-        get { if (icon == null && !loading && path != null) Load(); return icon; }
-    }
-    async void Load()
-    {
-        loading = true;
-        try
+        get
         {
-            StorageItemThumbnail t = Directory.Exists(path)
+            if (icon != null && icon.TryGetTarget(out var value)) return value;
+            if (icon != null) recheck = 0; // O XAML já liberou os pixels.
+            Refresh();
+            return null;
+        }
+    }
+
+    internal void Refresh()
+    {
+        if (item == null || loading || (knownBackups == item.Backups && Environment.TickCount64 < recheck)) return;
+        loading = CardJobs.Schedule(Load, () => loading = false, CardJobs.Files);
+    }
+
+    async Task Load()
+    {
+        if (PropertyChanged == null) return;
+        var backups = item.Backups;
+        var (path, folder) = await Task.Run(() =>
+        {
+            var resolved = Store.ResolveFile(item, index);
+            return (resolved, resolved != null && Directory.Exists(resolved));
+        });
+        if (PropertyChanged == null) return;
+        if (backups != item.Backups)
+        {
+            CardJobs.Later(Refresh);
+            return;
+        }
+        knownBackups = backups;
+        recheck = Environment.TickCount64 + 60_000;
+        // Para recortes antigos, completar o tipo só ao resolver uma linha já solicitada.
+        if (path != null && item.Files.Count == 1 && path == item.Files[index]) item.IsFolder ??= folder;
+        string status = path == null ? Localization.T("não encontrado") :
+            string.Equals(path, item.Files[index], StringComparison.OrdinalIgnoreCase) ? "" : Localization.T("cópia salva");
+        if (status != Status)
+        {
+            Status = status;
+            NameOpacity = path == null ? 0.6 : 1;
+            PropertyChanged?.Invoke(this, new(nameof(Status)));
+            PropertyChanged?.Invoke(this, new(nameof(NameOpacity)));
+        }
+        if (path == null)
+        {
+            icon = null;
+            PropertyChanged?.Invoke(this, new(nameof(Icon)));
+            return;
+        }
+        using var pixels = await Task.Run(async () =>
+        {
+            using StorageItemThumbnail t = folder
                 ? await (await StorageFolder.GetFolderFromPathAsync(path)).GetThumbnailAsync(ThumbnailMode.SingleItem, 32)
                 : await (await StorageFile.GetFileFromPathAsync(path)).GetThumbnailAsync(ThumbnailMode.SingleItem, 32, ThumbnailOptions.UseCurrentScale);
-            var b = new BitmapImage();
-            await b.SetSourceAsync(t);
-            icon = b;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Icon)));
-        }
-        catch { }
+            return t == null ? null : await CardJobs.DecodeAsync(t, 64);
+        });
+        if (pixels == null || PropertyChanged == null) return;
+        var image = new SoftwareBitmapSource();
+        await image.SetBitmapAsync(pixels);
+        icon = new(image);
+        PropertyChanged?.Invoke(this, new(nameof(Icon)));
+        GC.KeepAlive(image);
     }
 }

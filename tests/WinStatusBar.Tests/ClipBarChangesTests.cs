@@ -31,6 +31,18 @@ public class ClipBarChangesTests
     }
 
     [Fact]
+    public void AFullHistoryKeepsTheVisibleContainersWhenACardIsEvicted()
+    {
+        object a = new(), b = new(), c = new(), d = new();
+        ObservableCollection<object> current = [a, b, c];
+        var actions = new List<NotifyCollectionChangedAction>();
+        current.CollectionChanged += (_, e) => actions.Add(e.Action);
+        Assert.True(ClipBarChanges.Apply(current, new[] { d, a, b }));
+        Assert.Equal(new[] { d, a, b }, current);
+        Assert.Equal([NotifyCollectionChangedAction.Remove, NotifyCollectionChangedAction.Add], actions);
+    }
+
+    [Fact]
     public void MultipleChangesLeaveTheInputIntact()
     {
         object a = new(), b = new(), c = new(), d = new();

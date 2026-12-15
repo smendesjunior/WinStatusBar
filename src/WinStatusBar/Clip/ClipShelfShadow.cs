@@ -22,9 +22,9 @@ internal sealed class ClipShelfShadow : IDisposable
 
     public ClipShelfShadow(IntPtr owner) => _owner = owner;
 
-    public void Show(int x, int y, int width, int height, int cornerPx, uint dpi)
+    public void Position(int x, int y, int width, int height, int cornerPx, uint dpi, bool show)
     {
-        if (_disposed) return;
+        if (_disposed || (!show && _shown)) return;
         if (width <= 0 || height <= 0 || _accessibility.HighContrast) { Hide(); return; }
 
         if (_hwnd == IntPtr.Zero)
@@ -52,6 +52,8 @@ internal sealed class ClipShelfShadow : IDisposable
             _margin = margin;
             _x = left; _y = top;
         }
+        // No pré-layout, o HWND continua oculto e com a textura pronta para a primeira abertura.
+        if (!show) return;
         // SWP_NOZORDER preserva a relação com o dono, inclusive se o dono for topmost.
         if (_shown && _x == left && _y == top) return;
         if (!SetWindowPos(_hwnd, IntPtr.Zero, left, top, 0, 0,

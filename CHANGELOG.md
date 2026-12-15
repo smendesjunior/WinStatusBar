@@ -7,6 +7,14 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.7.1] - 2026-12-15 · compilação 20261215120238
+
+### Correções
+
+- A área de transferência reaproveita os cartões ao reabrir e prepara a sombra antes do atalho. A entrada e a saída evitam cálculos forçados de layout durante a animação.
+- Um índice local em disco permite consultar o histórico sem manter todos os textos e a formatação na memória. As prévias, as miniaturas e a pesquisa carregam em segundo plano. Os originais continuam nos mesmos arquivos.
+- Fixados ocupa a segunda posição. As demais categorias seguem em ordem alfabética.
+
 ## [2.7.0] - 2026-12-15 · compilação 20261215114227
 
 ### Novidades

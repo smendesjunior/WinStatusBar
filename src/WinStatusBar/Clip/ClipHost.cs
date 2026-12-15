@@ -110,7 +110,6 @@ public static class ClipHost
                 int pruned = Prune();
                 clip.FlushPending();
                 window.Invalidate();
-                store.WriteIndexIfStale();
                 Log.Write($"Histórico carregado: {store.LoadReport}; {pruned} removidos pelos limites; interface {clock.ElapsedMilliseconds} ms.");
             }
             catch (Exception ex)
@@ -148,14 +147,12 @@ public static class ClipHost
         Started = true;
         clip.Paused = Options.ClipboardPaused || !Options.ClipboardEnabled;
         Prune();
-        // Índice do histórico: grava agora (se a abertura precisou ler arquivos) e confere a cada 15 s se algo mudou.
-        store.WriteIndexIfStale();
+        if (store.Loaded) window.Invalidate();
         indexTimer = UI.CreateTimer();
         indexTimer.Interval = TimeSpan.FromSeconds(15);
         indexTimer.Tick += (_, _) =>
         {
             if (RetryingHistory && Options.ClipboardEnabled) ReadHistory(store);
-            else store?.WriteIndexIfStale();
         };
         indexTimer.Start();
         Log.Write($"Iniciado dentro do WinStatusBar. {(store.Loaded ? store.Items.Count + " itens" : "histórico carregando")}.");
@@ -260,7 +257,7 @@ public static class ClipHost
         {
             if (store.ImagePath(i) is { } img && File.Exists(img)) n += new FileInfo(img).Length;
             if (i.Backups != null) n += i.Backups.Where(b => b != null && File.Exists(b)).Sum(b => new FileInfo(b).Length);
-            n += (i.Text?.Length ?? 0) * 2L + (i.Html?.Length ?? 0) + (i.Rtf?.Length ?? 0);
+            n += i.PayloadBytes;
         }
         catch { }
         return n;

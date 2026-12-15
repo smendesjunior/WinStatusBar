@@ -1,5 +1,6 @@
 ﻿#nullable disable
 using System.Runtime.Serialization;
+using WinStatusBar.Core.Clip;
 using System.Runtime.Serialization.Json;
 
 namespace WinStatusBar.Clip;
@@ -11,9 +12,14 @@ public class ClipItem
     [DataMember] public string Id;
     [DataMember] public string Kind;          // text | link | image | files
     [DataMember] public string Text;
+    [DataMember(EmitDefaultValue = false)] public string CardType;
+    [DataMember(EmitDefaultValue = false)] public long PayloadBytes;
+    public bool HeaderOnly;
     [DataMember] public string Html;
     [DataMember] public string Rtf;
     [DataMember] public List<string> Files;
+    // O objeto recebido na captura já informa o tipo. Itens antigos não trazem este campo.
+    [DataMember(EmitDefaultValue = false)] public bool? IsFolder;
     [DataMember] public List<string> Backups; // copia de seguranca de cada arquivo (ou null)
     [DataMember] public string ImageFile;
     [DataMember] public int ImgW;
@@ -33,7 +39,7 @@ public class ClipItem
 }
 
 /// <summary>Historico salvo em disco: um JSON por item em %APPDATA%\Windows Clipmanager\items. Sem limite.</summary>
-public class Store
+public class Store : IDisposable
 {
     public string Dir, ItemsDir, ImagesDir, FilesDir;
     public List<ClipItem> Items = new();
@@ -94,83 +100,136 @@ public class Store
         Loaded = true;
     }
 
-    // ------------------------------------------------------------------ índice (abertura rápida)
-    // Os itens continuam um JSON por arquivo (fonte da verdade, compatível com a versão 1). Abrir milhares de arquivos
-    // pequenos levava de 30 a 70 s com o disco frio (5.291 itens, 05/12/2026), e o painel não abria nesse tempo.
-    // O índice guarda todos os itens num arquivo só: na abertura, só os arquivos gravados depois dele são lidos de novo.
-    [DataContract]
-    sealed class IndexFile
+
+    // O JSON de cada item continua sendo a fonte oficial, inclusive para versões anteriores.
+    // O banco local é um índice descartável. Cabeçalhos, prévias e textos ficam em tabelas separadas.
+    public string IndexPath => Path.Combine(Dir, "cartoes-v1.sqlite");
+    ClipDiskIndex index;
+    public string LoadReport { get; private set; }
+    public void Dispose() => Interlocked.Exchange(ref index, null)?.Dispose();
+
+    static byte[] HeaderBytes(ClipItem item)
     {
-        [DataMember] public DateTime SnapshotUtc;
-        [DataMember] public List<ClipItem> Items;
+        using var bytes = new MemoryStream();
+        new DataContractJsonSerializer(typeof(ClipItem)).WriteObject(bytes, item);
+        return bytes.ToArray();
     }
 
-    string IndexPath => Path.Combine(Dir, "indice.json");
-    readonly DataContractJsonSerializer indexSer = new(typeof(IndexFile));
-    int indexStale;
+    static ClipItem Decode(Stream stream, string id)
+    {
+        var item = (ClipItem)new DataContractJsonSerializer(typeof(ClipItem)).ReadObject(stream);
+        if (item == null || !ClipItemFiles.Valid(item.Id, item.ImageFile) ||
+            !string.Equals(item.Id, id, StringComparison.OrdinalIgnoreCase))
+            throw new SerializationException("Identificador de item inválido.");
+        return item;
+    }
+
+    ClipItem ReadJson(string id)
+    {
+        if (!ClipItemFiles.Valid(id, null)) throw new InvalidDataException("Item inválido.");
+        string path = Path.Combine(ItemsDir, id + ".json");
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Arquivo inválido.");
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        return Decode(fs, id);
+    }
+
+    public ClipItem ReadFull(ClipItem item) => item.HeaderOnly ? ReadJson(item.Id) : item;
+
+    static string ShortText(string text)
+    {
+        if (text == null) return "";
+        if (text.Length <= 1000) return text;
+        return text[..(char.IsHighSurrogate(text[999]) ? 999 : 1000)];
+    }
+
+    public string Preview(ClipItem item)
+    {
+        try { if (item.HeaderOnly && index?.Preview(item.Id) is { } preview) return preview; }
+        catch { /* Se o índice falhar, o JSON continua disponível. */ }
+        return ShortText(ReadFull(item).Text);
+    }
+
+    public HashSet<string> Search(string term, IReadOnlyList<ClipItem> snapshot, CancellationToken ct)
+    {
+        try { if (index is { } db) return db.Search(term, ct); }
+        catch (OperationCanceledException) { throw; }
+        catch { }
+        var ids = new HashSet<string>();
+        foreach (var item in snapshot)
+        {
+            ct.ThrowIfCancellationRequested();
+            try { if (ReadFull(item).Text?.Contains(term, StringComparison.OrdinalIgnoreCase) == true) ids.Add(item.Id); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SerializationException) { }
+        }
+        return ids;
+    }
+
+    // Nunca manter texto, HTML ou RTF no conjunto residente, inclusive após novas capturas.
+    static void MakeHeader(ClipItem it)
+    {
+        if (it.Kind == "text") it.CardType = ClipTextKind.Classify(it.Text, it.Html != null || it.Rtf != null);
+        it.PayloadBytes = (it.Text?.Length ?? 0) * 2L + (it.Html?.Length ?? 0) + (it.Rtf?.Length ?? 0);
+        it.Text = it.Html = it.Rtf = null;
+        it.HeaderOnly = true;
+    }
+
+    static void AddEntry(ClipDiskIndex db, FileInfo file, ClipItem it)
+    {
+        string text = it.Text ?? "";
+        MakeHeader(it);
+        db?.Put(it.Id, file.LastWriteTimeUtc.Ticks, file.Length, HeaderBytes(it), ShortText(text), text);
+    }
 
     void LoadItems(List<ClipItem> into)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        Dictionary<string, ClipItem> cached = null;
-        DateTime snapshot = DateTime.MinValue;
-        try
-        {
-            if (File.Exists(IndexPath))
-            {
-                using var fs = new FileStream(IndexPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
-                var idx = (IndexFile)indexSer.ReadObject(fs);
-                cached = new(StringComparer.OrdinalIgnoreCase);
-                foreach (var it in idx.Items ?? [])
-                    if (it != null && ClipItemFiles.Valid(it.Id, it.ImageFile)) cached[it.Id] = it;
-                // Margem para relógios e gravações no mesmo instante: na dúvida, relê o arquivo.
-                snapshot = idx.SnapshotUtc.AddSeconds(-2);
-            }
-        }
-        catch (Exception ex) { cached = null; Log.Early = "Índice do histórico ignorado: " + ex.Message; }
-
         int reread = 0;
-        foreach (var fi in new DirectoryInfo(ItemsDir).EnumerateFiles("*.json"))
+        void Read(ClipDiskIndex db)
         {
-            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-            string id = Path.GetFileNameWithoutExtension(fi.Name);
-            if (cached != null && cached.TryGetValue(id, out var hit) && fi.LastWriteTimeUtc < snapshot) { into.Add(hit); continue; }
-            try
+            var cached = db?.ReadHeaders();
+            foreach (var fi in new DirectoryInfo(ItemsDir).EnumerateFiles("*.json"))
             {
-                using var fs = fi.OpenRead();
-                if (ser.ReadObject(fs) is not ClipItem it || !ClipItemFiles.Valid(it.Id, it.ImageFile)
-                    || !string.Equals(it.Id, id, StringComparison.OrdinalIgnoreCase))
-                    throw new SerializationException("Identificador de item inválido.");
-                into.Add(it);
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                string id = Path.GetFileNameWithoutExtension(fi.Name);
+                if (!ClipItemFiles.Valid(id, null)) continue;
+                if (cached != null && cached.Remove(id, out var hit) && hit.Ticks == fi.LastWriteTimeUtc.Ticks && hit.Size == fi.Length)
+                {
+                    using var bytes = new MemoryStream(hit.Header, writable: false);
+                    var header = Decode(bytes, id);
+                    header.HeaderOnly = true;
+                    header.Text = header.Html = header.Rtf = null;
+                    into.Add(header);
+                    continue;
+                }
+                ClipItem full;
+                try { full = ReadJson(id); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SerializationException)
+                {
+                    Log.Write("Falha ao ler um registro do histórico.");
+                    db?.Remove(id);
+                    continue;
+                }
+                AddEntry(db, fi, full);
+                into.Add(full);
                 reread++;
             }
-            catch (Exception ex) { Log.Write("Falha ao ler " + fi.FullName + ": " + ex.Message); }
+            if (cached != null) foreach (string id in cached.Keys) db.Remove(id);
         }
-        LoadReport = $"{into.Count} itens em {clock.ElapsedMilliseconds} ms ({(cached == null ? "sem índice" : "índice")}, {reread} lidos do disco)";
-        if (cached == null || reread > 0 || cached.Count != into.Count) Interlocked.Exchange(ref indexStale, 1);
-    }
-
-    /// <summary>Como foi a última leitura do histórico (para o log de abertura).</summary>
-    public string LoadReport { get; private set; }
-
-    /// <summary>
-    /// Grava o índice se algo mudou. Chame na thread que altera <see cref="Items"/> (a da interface): a lista é copiada
-    /// ali e a gravação segue em segundo plano. Itens salvos depois da cópia têm arquivo mais novo e são relidos.
-    /// </summary>
-    public void WriteIndexIfStale()
-    {
-        if (!Loaded || Interlocked.Exchange(ref indexStale, 0) == 0) return; // nunca grava um índice vazio antes da carga
-        var snap = new IndexFile { SnapshotUtc = DateTime.UtcNow, Items = Items.ToList() };
-        Task.Run(() =>
+        try
         {
-            string tmp = IndexPath + ".tmp";
-            try
-            {
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20)) indexSer.WriteObject(fs, snap);
-                File.Move(tmp, IndexPath, true);
-            }
-            catch (Exception ex) { Interlocked.Exchange(ref indexStale, 1); Log.Write("Índice do histórico: " + ex.Message); }
-        });
+            var db = index ??= new ClipDiskIndex(IndexPath);
+            db.WriteBatch(() => Read(db));
+        }
+        catch
+        {
+            // Falta de espaço ou índice ilegível: nenhum original pode ser perdido ou sobrescrito.
+            Dispose();
+            into.Clear();
+            reread = 0;
+            Log.Write("Índice local indisponível. Usando os registros individuais.");
+            Read(null);
+        }
+        LoadReport = $"{into.Count} itens em {clock.ElapsedMilliseconds} ms ({(index == null ? "sem índice" : "índice")}, {reread} lidos do disco)";
     }
 
     public void Sort() => Items.Sort((a, b) => a.Pinned != b.Pinned ? (a.Pinned ? -1 : 1) : b.LastUsed.CompareTo(a.LastUsed));
@@ -179,11 +238,22 @@ public class Store
     {
         if (!ClipItemFiles.Valid(it.Id, it.ImageFile)) throw new InvalidDataException("Item inválido.");
         string path = Path.Combine(ItemsDir, it.Id + ".json");
+        var record = it;
+        if (it.HeaderOnly)
+        {
+            // Não gravar um cabeçalho vazio sobre a cópia original ao fixar, recopiá-la ou dar um nome.
+            record = ReadJson(it.Id);
+            if (record.Hash != it.Hash || record.Kind != it.Kind) throw new InvalidDataException("O item mudou no disco.");
+            record.Name = it.Name; record.AutoName = it.AutoName; record.Pinned = it.Pinned;
+            record.LastUsed = it.LastUsed; record.Source = it.Source; record.IsFolder = it.IsFolder;
+            record.Backups = it.Backups;
+        }
         string tmp = path + ".tmp";
-        using (var fs = File.Create(tmp)) ser.WriteObject(fs, it);
+        using (var fs = File.Create(tmp)) ser.WriteObject(fs, record);
         File.Move(tmp, path, true);
-        Interlocked.Exchange(ref indexStale, 1);
-        ForgetMedia(it); // o item mudou (ex.: as copias de seguranca acabaram de ser gravadas): mede de novo
+        try { AddEntry(index, new FileInfo(path), record); }
+        catch { Dispose(); Log.Write("O índice será atualizado na próxima abertura."); }
+        ForgetMedia(it);
     }
 
     // Tamanho em disco da midia de cada item (imagem + copias de arquivos), por Id. Com limite de espaco ligado,
@@ -216,7 +286,7 @@ public class Store
         if (!ClipItemFiles.Valid(it.Id, it.ImageFile)) return;
         ForgetMedia(it);
         if (!Items.Remove(it)) return;
-        Interlocked.Exchange(ref indexStale, 1);
+        try { index?.Remove(it.Id); } catch { Dispose(); }
         // Arquivos apagados em segundo plano: aplicar um limite pode apagar milhares de itens de uma vez, e isso
         // na thread da interface travava o painel.
         string id = it.Id, img = it.ImageFile;

@@ -128,7 +128,13 @@ public class ClipboardService
         if (opt.ClipboardCaptureFiles && v.Contains(StandardDataFormats.StorageItems))
         {
             List<string> paths = null;
-            try { paths = (await v.GetStorageItemsAsync()).Select(x => x.Path).Where(p => !string.IsNullOrEmpty(p)).ToList(); } catch { }
+            try
+            {
+                var entries = (await v.GetStorageItemsAsync()).Where(x => !string.IsNullOrEmpty(x.Path)).ToList();
+                paths = entries.Select(x => x.Path).ToList();
+                if (entries.Count == 1) it.IsFolder = entries[0].IsOfType(StorageItemTypes.Folder);
+            }
+            catch { }
             if (paths is { Count: > 0 })
             {
                 it.Kind = "files"; it.Files = paths; it.Text = string.Join("\n", paths); it.Hash = Hash("files:" + it.Text);
@@ -187,7 +193,13 @@ public class ClipboardService
             return;
         }
         var dup = store.FindHash(it.Hash);
-        if (dup != null) { if (it.Source != null) dup.Source = it.Source; Bump(dup); return; }
+        if (dup != null)
+        {
+            if (it.Source != null) dup.Source = it.Source;
+            if (it.IsFolder.HasValue) dup.IsFolder = it.IsFolder;
+            Bump(dup);
+            return;
+        }
         it.Id ??= NewId();
         string created = null;
         try
@@ -233,6 +245,8 @@ public class ClipboardService
     /// <summary>Coloca o item na area de transferencia. plain = so texto, sem formatacao.</summary>
     public async Task<bool> PutAsync(ClipItem it, bool plain)
     {
+        if (it.HeaderOnly && (plain || it.Kind is "text" or "link"))
+            it = await Task.Run(() => store.ReadFull(it));
         var dp = new DataPackage { RequestedOperation = DataPackageOperation.Copy };
         if (it.Kind == "image")
         {
@@ -248,7 +262,7 @@ public class ClipboardService
             var list = new List<IStorageItem>();
             for (int i = 0; i < it.Files.Count; i++)
             {
-                string p = Store.ResolveFile(it, i);
+                string p = await Task.Run(() => Store.ResolveFile(it, i));
                 if (p == null) continue;
                 try { list.Add(Directory.Exists(p) ? await StorageFolder.GetFolderFromPathAsync(p) : await StorageFile.GetFileFromPathAsync(p)); } catch { }
             }

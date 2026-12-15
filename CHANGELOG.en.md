@@ -7,6 +7,14 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.7.1] - 2026-12-15 · build 20261215120238
+
+### Fixed
+
+- Opening the clipboard no longer rebuilds every card or forces a second layout during an animation. The list keeps its containers when reopened and prepares the shadow in advance.
+- A local disk index keeps full clipboard text and rich formatting out of the resident list. Text previews, file thumbnails and searches load on demand in the background. Original items stay in their existing files.
+- Pinned is always the second clipboard tab. The remaining categories follow in alphabetical order.
+
 ## [2.7.0] - 2026-12-15 · build 20261215114227
 
 ### Added

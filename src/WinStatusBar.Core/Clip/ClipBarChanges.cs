@@ -18,6 +18,16 @@ public static class ClipBarChanges
         if (end < first) { current.RemoveAt(first); return true; }
         if (oldEnd != end) return false;
 
+        // Ao atingir o limite, a cópia nova entra no início e a mais antiga sai no fim.
+        // Não dar Reset no ItemsStackPanel só porque a quantidade ficou igual.
+        if (first == 0 && end > 0 && current[end] != next[first] && current[0] == next[1])
+        {
+            for (int i = 1; i < end; i++) if (current[i] != next[i + 1]) return false;
+            current.RemoveAt(end);
+            current.Insert(0, next[0]);
+            return true;
+        }
+
         bool toFront = next[first] == current[end], toBack = current[first] == next[end];
         for (int i = first; i < end && (toFront || toBack); i++)
         {

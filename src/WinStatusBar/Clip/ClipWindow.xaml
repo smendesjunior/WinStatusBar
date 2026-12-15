@@ -61,7 +61,7 @@
                             <TextBlock Grid.Row="1" Margin="15,1,15,6" Text="{x:Bind DisplayName, Mode=OneWay}"
                                        Visibility="{x:Bind NameVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis"
                                        ToolTipService.ToolTip="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" />
-                            <TextBlock Grid.Row="2" Text="{x:Bind PreviewText}" Visibility="{x:Bind TextVisibility}"
+                            <TextBlock Grid.Row="2" Text="{x:Bind PreviewText, Mode=OneWay}" Visibility="{x:Bind TextVisibility}"
                                        Margin="15,3,15,12" FontSize="13" LineHeight="16" MaxLines="9"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                             <Grid Grid.Row="2" Visibility="{x:Bind ImageVisibility}">
@@ -69,20 +69,20 @@
                             </Grid>
                             <Grid Grid.Row="2" Visibility="{x:Bind LinkVisibility}">
                                 <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                <Grid Background="{x:Bind LinkTint}">
+                                <Grid Background="{x:Bind LinkTint, Mode=OneWay}">
                                     <Border Width="42" Height="42" CornerRadius="13" Background="{ThemeResource ToolsFill}">
-                                        <TextBlock Text="{x:Bind LinkLetter}" FontSize="22" FontWeight="SemiBold"
+                                        <TextBlock Text="{x:Bind LinkLetter, Mode=OneWay}" FontSize="22" FontWeight="SemiBold"
                                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
                                     </Border>
                                 </Grid>
                                 <StackPanel Grid.Row="1" Margin="14,6,14,10" Spacing="2">
-                                    <TextBlock Text="{x:Bind LinkTitle}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{x:Bind LinkHost}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind LinkTitle, Mode=OneWay}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind LinkHost, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                                     <Border Margin="0,6,0,0" CornerRadius="12" Padding="8,4" Background="{ThemeResource ControlFillColorDefaultBrush}">
                                         <Grid ColumnSpacing="5">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
                                             <FontIcon Glyph="&#xE71B;" FontSize="11" />
-                                            <TextBlock Grid.Column="1" FontSize="11" Text="{x:Bind LinkAddress}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="1" FontSize="11" Text="{x:Bind LinkAddress, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
                                         </Grid>
                                     </Border>
                                 </StackPanel>
@@ -95,8 +95,8 @@
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition /></Grid.ColumnDefinitions>
                                             <Image Width="24" Height="24" Source="{x:Bind Icon, Mode=OneWay}" />
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" FontSize="13" Opacity="{x:Bind NameOpacity}" />
-                                                <TextBlock Text="{x:Bind Status}" FontSize="11" TextTrimming="CharacterEllipsis"
+                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" FontSize="13" Opacity="{x:Bind NameOpacity, Mode=OneWay}" />
+                                                <TextBlock Text="{x:Bind Status, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis"
                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             </StackPanel>
                                         </Grid>

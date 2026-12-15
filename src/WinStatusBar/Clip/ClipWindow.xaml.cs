@@ -43,6 +43,7 @@ public sealed partial class ClipWindow : Window
         InitializeComponent();
         Title = global::WinStatusBar.Services.Localization.T("Windows Clipmanager");
         store = s; clip = c;
+        ClipList.ItemsSource = cards;
         hwnd = WindowNative.GetWindowHandle(this);
         appWin = AppWindow;
 
@@ -66,9 +67,9 @@ public sealed partial class ClipWindow : Window
         Interop.Win32.EnforceChromeless(hwnd);
         InitializeShelf();
         if (!Native.AddClipboardFormatListener(hwnd)) Log.Write("AddClipboardFormatListener falhou");
-        clip.Changed += () => { if (panelVisible && tab == "clip") RefreshClip(false); else clipDirty = true; };
+        clip.Changed += HistoryChanged;
         clip.Captured += QueueName;
-        Closed += (_, _) => { clip.Captured -= QueueName; StopNaming(); };
+        Closed += (_, _) => { clip.Captured -= QueueName; clip.Changed -= HistoryChanged; StopNaming(); diskSearch?.Cancel(); store.Dispose(); };
 
         searchDebounce = DispatcherQueue.CreateTimer();
         searchDebounce.Interval = TimeSpan.FromMilliseconds(140); searchDebounce.IsRepeating = false;
@@ -179,18 +180,15 @@ public sealed partial class ClipWindow : Window
         long current = ++presentation;
         if (opening)
         {
-            foreach (var id in vms.Where(kv => kv.Value.Item.Kind == "files").Select(kv => kv.Key).ToList()) vms.Remove(id);
-            clipDirty = true;
-            clipFilter = "all";
-            SetSearch(false);
+            RestoreHome();
             if (EmojiSearch.Text.Length > 0) { EmojiSearch.Text = ""; emojiDirty = true; }
         }
-        SelectTab(which);
+        if (!homePrepared || which != tab || which != "clip" || clipDirty) SelectTab(which);
         panelVisible = true;
         Shelf.IsHitTestVisible = true;
         if (opening) RevealShelf();
-        Activate();
-        Native.ForceForeground(hwnd);
+        if (Native.GetForegroundWindow() != hwnd) Activate();
+        if (Native.GetForegroundWindow() != hwnd) Native.SetForegroundWindow(hwnd);
         EnsureShown(current);
         visibleTimer.Start();
         FocusFirst(anchor == null);
@@ -204,7 +202,7 @@ public sealed partial class ClipWindow : Window
         if (current != presentation || !panelVisible || Native.GetForegroundWindow() == hwnd) return;
         Native.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
         Native.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
-        Native.ForceForeground(hwnd);
+        Native.SetForegroundWindow(hwnd);
     }
 
     public void HidePanel()
@@ -212,6 +210,7 @@ public sealed partial class ClipWindow : Window
         if (!panelVisible) return;
         CloseName(false);
         panelVisible = false;
+        diskSearch?.Cancel();
         SetKeyboardCard(null);
         ++presentation;
         visibleTimer.Stop();
@@ -318,11 +317,64 @@ public sealed partial class ClipWindow : Window
         Label(ModeButton, emoji ? Localization.T("Área de transferência") + " (Win+V)" : Localization.T("Emoji") + " (Win+.)");
         ArrangeHeader();
         if (emoji) { if (emojiDirty) RefreshEmoji(); }
-        else if (clipDirty) RefreshClip(true);
+        else if (clipDirty) RefreshClip(false);
         if (switched) ClipMotion.Slide(emoji ? EmojiView : ClipView, emoji ? 28 : -28, 0, 185, true);
     }
 
     bool clipDirty = true, emojiDirty = true;
+    bool homePrepared, prepareQueued;
+
+    void RestoreHome()
+    {
+        if (searching || ClipSearch.Text.Length != 0 || clipFilter != "all")
+        {
+            clipFilter = "all";
+            SetSearch(false);
+            clipDirty = true;
+        }
+    }
+
+    void HistoryChanged()
+    {
+        clipDirty = true;
+        if (panelVisible && tab == "clip") RefreshClip(false);
+        else ScheduleHome();
+    }
+
+    // Preparar a faixa visível antes do atalho, inclusive após uma cópia com o painel fechado.
+    // A árvore não é desmontada entre exibições. Não fazer layout durante a transição de saída.
+    void ScheduleHome()
+    {
+        if (prepareQueued || panelVisible || appWin.IsVisible || !store.Loaded) return;
+        prepareQueued = true;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            prepareQueued = false;
+            if (panelVisible || appWin.IsVisible || !ClipHost.Options.ClipboardEnabled) return;
+            try
+            {
+                if (!homePrepared)
+                {
+                    Root.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
+                    Native.GetCursorPos(out monitorPoint);
+                    Place();
+                }
+                RestoreHome();
+                if (!homePrepared || tab != "clip") SelectTab("clip");
+                else if (clipDirty) RefreshClip(false);
+                GoToStart();
+                homePrepared = true;
+            }
+            catch { clipDirty = true; Log.Write("Não foi possível preparar o painel em segundo plano."); }
+        });
+    }
+
+    void GoToStart()
+    {
+        EndWheelGesture();
+        var scroll = FindChild<ScrollViewer>(ClipList);
+        if (scroll?.HorizontalOffset > .5) scroll.ChangeView(0, null, null, true);
+    }
 
     public void Invalidate()
     {
@@ -330,8 +382,7 @@ public sealed partial class ClipWindow : Window
         foreach (var id in vms.Keys.Where(k => !ids.Contains(k)).ToList()) vms.Remove(id);
         if (previewItem != null && !ids.Contains(previewItem.Item.Id)) ClosePreview();
         if (editing != null && !ids.Contains(editing.Item.Id)) CloseName(false);
-        clipDirty = true;
-        if (panelVisible && tab == "clip") RefreshClip(false);
+        HistoryChanged();
     }
 
     static void Label(DependencyObject control, string text)
@@ -441,15 +492,16 @@ public sealed partial class ClipWindow : Window
         e.Handled = true;
     }
 
-    void ClipSearch_KeyDown(object sender, KeyRoutedEventArgs e)
+    async void ClipSearch_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Down) { searchDebounce.Stop(); RefreshClip(true); FocusFirstCard(true); e.Handled = true; }
-        else if (e.Key == VirtualKey.Enter)
-        {
-            searchDebounce.Stop(); RefreshClip(true);
-            if (ClipList.Items.FirstOrDefault() is ClipVM first) _ = Choose(first.Item, IsShift(), true);
-            e.Handled = true;
-        }
+        var key = e.Key;
+        if (key is not (VirtualKey.Down or VirtualKey.Enter)) return;
+        e.Handled = true;
+        searchDebounce.Stop();
+        bool plain = IsShift();
+        if (!await LoadCards(true) || !panelVisible || !searching) return;
+        if (key == VirtualKey.Down) FocusFirstCard(true);
+        else if (ClipList.Items.FirstOrDefault() is ClipVM first) _ = Choose(first.Item, plain, true);
     }
 
     void FocusFirstCard(bool keyboard)
@@ -460,9 +512,9 @@ public sealed partial class ClipWindow : Window
             else FindButton.Focus(FocusState.Programmatic);
             return;
         }
-        ClipList.ScrollIntoView(ClipList.Items[0], ScrollIntoViewAlignment.Leading);
-        ClipList.UpdateLayout();
-        if (ClipList.ContainerFromIndex(0) is ListViewItem li) li.Focus(keyboard ? FocusState.Keyboard : FocusState.Programmatic);
+        var focus = keyboard ? FocusState.Keyboard : FocusState.Programmatic;
+        if (ClipList.ContainerFromIndex(0) is ListViewItem li) li.Focus(focus);
+        else ClipList.Focus(focus);
     }
 
     static bool IsShift() => InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
@@ -526,16 +578,15 @@ public sealed partial class ClipWindow : Window
         lastCounts = counts;
         activeFilter = null;
         ClipCategoryBar.Children.Clear();
-        foreach (var key in primary)
+        foreach (var item in Category.Filters.Where(f => primary.Contains(f.Key) || counts.ContainsKey(f.Key))
+                     .OrderBy(f => f.Key switch { "all" => 0, "pinned" => 1, _ => 2 })
+                     .ThenBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase))
         {
-            var item = Category.Filters.First(f => f.Key == key);
-            uint color = key switch { "link" => 0xFA3951, "text" => 0xFFB700, "file" => 0x00C784, "image" => 0x7889EE, _ => 0u };
+            var key = item.Key;
+            uint color = key switch { "link" => 0xFA3951, "text" => 0xFFB700, "file" => 0x00C784, "image" => 0x7889EE, _ => item.Rgb };
             AddFilter(key, key == "all" ? Localization.T("Área de transferência") : item.Name,
                 key == "all" ? "\uE77F" : item.Glyph, color, counts.GetValueOrDefault(key));
         }
-        foreach (var f in Category.Filters)
-            if (!primary.Contains(f.Key) && counts.ContainsKey(f.Key))
-                AddFilter(f.Key, f.Name, f.Glyph, f.Rgb, counts[f.Key]);
         FitFilters();
     }
 
@@ -684,54 +735,71 @@ public sealed partial class ClipWindow : Window
     IEnumerable<ListViewItem> RealizedCards()
         => ClipList.ItemsPanelRoot?.Children.OfType<ListViewItem>().Where(i => i.Content is ClipVM) ?? [];
 
-    void RefreshClip(bool resetScroll)
+
+    // O painel virtualizado conserva a origem e os contêineres entre aberturas. Uma mudança
+    // completa de seção emite um Reset, sem destacar e reanexar a lista ao WinUI.
+    sealed class CardList : ObservableCollection<ClipVM>
     {
+        public void Show(IReadOnlyList<ClipVM> next)
+        {
+            if (ClipBarChanges.Apply(this, next)) return;
+            Items.Clear();
+            foreach (var item in next) Items.Add(item);
+            OnPropertyChanged(new(nameof(Count)));
+            OnPropertyChanged(new("Item[]"));
+            OnCollectionChanged(new(System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+        }
+    }
+
+    readonly CardList cards = new();
+    CancellationTokenSource diskSearch;
+
+    void RefreshClip(bool resetScroll) => _ = LoadCards(resetScroll);
+
+    async Task<bool> LoadCards(bool resetScroll)
+    {
+        diskSearch?.Cancel();
         if (resetScroll) { ++focusRequest; EndWheelGesture(); }
+        string q = ClipSearch.Text.Trim();
+        if (q.Length == 0) { ApplyCards(resetScroll, q, null); return true; }
+
+        using var request = new CancellationTokenSource();
+        diskSearch = request;
+        var snapshot = store.Items.ToArray();
+        try
+        {
+            // A busca no corpo dos itens não compete com teclado, rolagem ou animação.
+            var matches = await Task.Run(() => q.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(t => t, t => store.Search(t, snapshot, request.Token), StringComparer.OrdinalIgnoreCase),
+                request.Token);
+            if (request.IsCancellationRequested || q != ClipSearch.Text.Trim() || !panelVisible || tab != "clip") return false;
+            ApplyCards(resetScroll, q, matches);
+            return true;
+        }
+        catch (OperationCanceledException) { return false; }
+        catch { Log.Write("Não foi possível pesquisar os cartões."); return false; }
+        finally { if (diskSearch == request) diskSearch = null; }
+    }
+
+    void ApplyCards(bool resetScroll, string q, Dictionary<string, HashSet<string>> matches)
+    {
         clipDirty = false;
         BuildClipCategoryBar();
-        string q = ClipSearch.Text.Trim();
-        var list = new List<ClipVM>();
+        var list = new List<ClipVM>(store.Items.Count);
         foreach (var it in store.Items)
         {
-            if (!ClipSections.Includes(clipFilter, Category.Section(it)) || !Match(it, q)) continue;
+            if (!ClipSections.Includes(clipFilter, Category.Section(it)) || !Match(it, q, matches)) continue;
             if (!vms.TryGetValue(it.Id, out var vm)) vms[it.Id] = vm = new ClipVM(it);
             list.Add(vm);
         }
-
-        // Só medir os contêineres realizados. O restante do histórico continua virtualizado.
-        var old = new Dictionary<ClipVM, double>();
-        if (!resetScroll && panelVisible && ClipList.IsLoaded && Views.AnimationGate.Allowed)
-            foreach (var card in RealizedCards())
-                old[(ClipVM)card.Content] = card.ActualOffset.X;
-        var scroll = FindChild<ScrollViewer>(ClipList);
-        double offset = resetScroll ? 0 : scroll?.HorizontalOffset ?? 0;
         if (resetScroll || (keyboardCard != null && !list.Contains(keyboardCard))) SetKeyboardCard(null);
-        if (resetScroll || ClipList.ItemsSource is not ObservableCollection<ClipVM> current
-            || !ClipBarChanges.Apply(current, list))
-            ClipList.ItemsSource = new ObservableCollection<ClipVM>(list);
-        if (list.Count > 0)
-        {
-            if (resetScroll) ClipList.ScrollIntoView(list[0], ScrollIntoViewAlignment.Leading);
-            if (panelVisible && ClipList.IsLoaded)
-            {
-                ClipList.UpdateLayout();
-                if (scroll != null && Math.Abs(scroll.HorizontalOffset - offset) > .5)
-                    scroll.ChangeView(offset, null, null, true);
-                foreach (var card in RealizedCards())
-                {
-                    var vm = (ClipVM)card.Content;
-                    vm.RefreshMetadata();
-                    // Não refocar cartões reciclados: o foco traria o cartão antigo de volta à tela.
-                    if (old.Count == 0) continue;
-                    if (old.TryGetValue(vm, out double from))
-                    {
-                        float dx = (float)(from - card.ActualOffset.X);
-                        if (Math.Abs(dx) > .5) ClipMotion.Slide(card, dx, 0, 220);
-                    }
-                    else ClipMotion.Appear(card);
-                }
-            }
-        }
+        if (resetScroll) GoToStart();
+        cards.Show(list);
+        // ItemsStackPanel conserva a posição durante inserções. Forçar UpdateLayout ou
+        // ScrollIntoView durante a geração dos contêineres invalida a âncora no WinUI.
+        if (panelVisible && ClipList.IsLoaded)
+            foreach (var card in RealizedCards()) ((ClipVM)card.Content).RefreshMetadata();
         bool empty = list.Count == 0;
         ClipEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         if (!store.Loaded && ClipHost.RetryingHistory)
@@ -744,7 +812,7 @@ public sealed partial class ClipWindow : Window
         ClipEmptyText.Text = !store.Loaded ? global::WinStatusBar.Services.Localization.T("Os itens aparecem aqui em instantes.") : store.Items.Count == 0 ? global::WinStatusBar.Services.Localization.T("Copie algo e ele aparecerá aqui — salvo para sempre.") : global::WinStatusBar.Services.Localization.T("Tente outra pesquisa ou categoria.");
     }
 
-    static bool Match(ClipItem it, string q)
+    static bool Match(ClipItem it, string q, Dictionary<string, HashSet<string>> matches = null)
     {
         if (q.Length == 0) return true;
         foreach (var term in q.Split(' ', StringSplitOptions.RemoveEmptyEntries))
@@ -755,7 +823,7 @@ public sealed partial class ClipWindow : Window
             bool cat = tl.Length >= 3 && EmojiCatalog.Normalize(Category.Of(it).Name).StartsWith(tl);
             bool hit = kind || cat
                 || ((it.Name.Length > 0 || it.AutoName.Length > 0) && EmojiCatalog.Normalize(it.Name.Length > 0 ? it.Name : it.AutoName).Contains(tl))
-                || (it.Text?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (matches != null ? matches[term].Contains(it.Id) : it.Text?.Contains(term, StringComparison.OrdinalIgnoreCase) == true)
                 || (it.Source?.Contains(term, StringComparison.OrdinalIgnoreCase) ?? false);
             if (!hit) return false;
         }
@@ -820,19 +888,32 @@ public sealed partial class ClipWindow : Window
         PreviewTitle.Visibility = vm.NameVisibility;
         PreviewPicture.Source = null;
         PreviewOpen.Visibility = vm.Item.Kind == "link" ? Visibility.Visible : Visibility.Collapsed;
-        var text = vm.Item.Text ?? "";
-        PreviewContent.Text = vm.Item.Kind == "link" ? $"{vm.LinkTitle}\n{vm.LinkAddress}" :
-            SecretMask.Mask(text.Length > 100_000 ? text[..100_000] + "…" : text);
+        PreviewContent.Text = "";
         PreviewContent.Visibility = vm.ImageVisibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
         ClipView.Visibility = Visibility.Collapsed;
         Preview.Visibility = Visibility.Visible;
         BackButton.Focus(FocusState.Programmatic);
         ClipMotion.Slide(Preview, 0, 16, 180, true);
-        if (vm.ImageVisibility != Visibility.Visible) return;
         try
         {
-            var path = vm.Item.Kind == "image" ? store.ImagePath(vm.Item) : Store.ResolveFile(vm.Item, 0);
-            using var stream = File.OpenRead(path);
+            if (vm.ImageVisibility != Visibility.Visible)
+            {
+                var content = await Task.Run(() =>
+                {
+                    var it = store.ReadFull(vm.Item);
+                    if (it.Kind == "link")
+                    {
+                        var link = ClipLink.From(it.Text, it.Html);
+                        return $"{link.Title}\n{link.Address}";
+                    }
+                    string text = it.Text ?? "";
+                    return SecretMask.Mask(text.Length > 100_000 ? text[..100_000] + "…" : text);
+                });
+                if (previewItem == vm) PreviewContent.Text = content;
+                return;
+            }
+            using var stream = await Task.Run(() => File.OpenRead(vm.Item.Kind == "image" ? store.ImagePath(vm.Item) : Store.ResolveFile(vm.Item, 0)));
+            if (previewItem != vm) return;
             var picture = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelHeight = Math.Max(256, lastHeight) };
             await picture.SetSourceAsync(stream.AsRandomAccessStream());
             if (previewItem == vm) PreviewPicture.Source = picture;
@@ -865,9 +946,12 @@ public sealed partial class ClipWindow : Window
     void PreviewCopy_Click(object sender, RoutedEventArgs e) { if (previewItem != null) _ = Choose(previewItem.Item, false, false); }
     void PreviewOpen_Click(object sender, RoutedEventArgs e) { if (previewItem?.Item.Kind == "link") OpenLink(previewItem.Item); }
 
-    void OpenLink(ClipItem item)
+    async void OpenLink(ClipItem item)
     {
-        var link = item.Text.Trim();
+        string link;
+        try { link = (await Task.Run(() => store.ReadFull(item))).Text.Trim(); }
+        catch { return; }
+        if (!store.Items.Contains(item)) return;
         if (link.StartsWith("www.", StringComparison.OrdinalIgnoreCase)) link = "https://" + link;
         if (Uri.TryCreate(link, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "ftp" or "mailto")
             Open(uri.AbsoluteUri);
@@ -876,6 +960,17 @@ public sealed partial class ClipWindow : Window
     void ClipList_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is ClipVM vm) _ = Choose(vm.Item, IsShift(), true);
+    }
+
+    async Task RecordUse(ClipItem item)
+    {
+        // O salvamento de um item com formatação pode ser demorado. Aguardar a saída inteira,
+        // inclusive se for interrompida por outra abertura, sem reter o texto copiado.
+        var use = DateTime.Now;
+        while (shelfFrameSignal != null) await Task.Delay(50);
+        if (!store.Items.Contains(item) || item.LastUsed > use) return;
+        try { clip.Bump(item); }
+        catch { Log.Write("Falha ao registrar o uso do cartão."); }
     }
 
     async Task Choose(ClipItem it, bool plain, bool paste)
@@ -892,22 +987,18 @@ public sealed partial class ClipWindow : Window
         }
         catch (Exception ex) { Log.Write(global::WinStatusBar.Services.Localization.T("Colar: ") + ex); return; }
         if (!panelVisible || session != presentation || target != prevHwnd) return;
-        if (store.Items.Contains(it))
-        {
-            // A lista será refeita na próxima abertura. Não reordenar os cartões durante a saída.
-            clip.Bump(it, notify: false);
-            clipDirty = true;
-        }
         if (!paste || !ClipHost.Options.ClipboardAutoPaste || target == IntPtr.Zero || !Native.IsWindow(target) || Native.IsShellWindow(target))
         {
             HidePanel();
+            _ = RecordUse(it);
             return;
         }
         // Devolve o foco ANTES de esconder o painel: enquanto o painel está em primeiro plano o Windows deixa a barra
         // escolher a próxima janela. Escondendo antes, o Windows ativava outra janela (às vezes a errada), recusava a
         // troca e o Ctrl+V caía no lugar errado ou em lugar nenhum.
-        Native.ForceForeground(target);
+        Native.SetForegroundWindow(target);
         HidePanel();
+        _ = RecordUse(it);
         long closing = presentation;
         for (int i = 0; i < 20 && !Native.IsForeground(target); i++)
         {
@@ -959,9 +1050,13 @@ public sealed partial class ClipWindow : Window
         if (index < 0) return;
         if (ClipList.Items.Count == 0) { FocusFirstCard(true); return; }
         index = Math.Min(index, ClipList.Items.Count - 1);
-        ClipList.ScrollIntoView(ClipList.Items[index]);
-        ClipList.UpdateLayout();
-        if (ClipList.ContainerFromIndex(index) is ListViewItem li) li.Focus(FocusState.Keyboard);
+        var session = presentation;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!panelVisible || session != presentation || index >= ClipList.Items.Count || editing != null) return;
+            if (ClipList.ContainerFromIndex(index) is ListViewItem li) li.Focus(FocusState.Keyboard);
+            else ClipList.Focus(FocusState.Keyboard);
+        });
     }
 
     async void ClearAll_Click(object sender, RoutedEventArgs e)

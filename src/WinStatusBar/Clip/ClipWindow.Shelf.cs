@@ -21,9 +21,9 @@ public sealed partial class ClipWindow
     ClipBarLayout bounds;
     int radiusPx, travelPx, offsetPx;
     DispatcherQueueTimer shelfDeadline;
-    ClipShelfMotion shelfMotion;
-    long firstShelfFrame;
-    bool shelfRendering;
+    EventHandler<object> shelfFrameSignal;
+    long shelfStarted;
+    double shelfDuration;
 
     void InitializeShelf()
     {
@@ -31,7 +31,11 @@ public sealed partial class ClipWindow
         // Este disparo único só conclui a transição se a composição deixar de produzir quadros.
         shelfDeadline = DispatcherQueue.CreateTimer();
         shelfDeadline.IsRepeating = false;
-        shelfDeadline.Tick += (_, _) => { if (shelfRendering) FinishShelfMotion(); };
+        shelfDeadline.Tick += (_, _) =>
+        {
+            if (shelfFrameSignal != null && Stopwatch.GetElapsedTime(shelfStarted).TotalMilliseconds >= shelfDuration)
+                FinishShelfMotion();
+        };
         Closed += (_, _) =>
         {
             StopShelfFrames();
@@ -78,8 +82,9 @@ public sealed partial class ClipWindow
     void PositionShelf(ClipBarLayout next, int gap)
     {
         ApplyShelfTheme();
-        travelPx = Math.Min(gap, (int)Math.Round(24 * monitorDpi / 96d));
-        if (!appWin.IsVisible)
+        bool visible = appWin.IsVisible;
+        travelPx = Math.Min(gap, (int)Math.Round(18 * monitorDpi / 96d));
+        if (!visible)
             offsetPx = Views.AnimationGate.Allowed ? travelPx : 0;
         else
             offsetPx = Math.Min(offsetPx, travelPx);
@@ -87,19 +92,26 @@ public sealed partial class ClipWindow
         bool reshape = bounds.Width != next.Width || bounds.Height != next.Height || radiusPx != nextRadius;
         bounds = next;
         radiusPx = nextRadius;
-        appWin.MoveAndResize(new RectInt32(next.X, next.Y + offsetPx, next.Width, next.Height));
+        int y = next.Y + offsetPx;
         if (reshape)
         {
+            appWin.MoveAndResize(new RectInt32(next.X, y, next.Width, next.Height));
             // O recorte binário do HWND termina antes do filete suavizado pela superfície com alfa.
             Shelf.CornerRadius = new CornerRadius(radiusPx * 96d / monitorDpi);
             var region = ShelfRegion(next.Width, next.Height, radiusPx);
             if (region != IntPtr.Zero && SetWindowRgn(hwnd, region, true) == 0)
                 Interop.Win32.DeleteObject(region); // Em caso de sucesso, o Windows assume a região.
         }
-        if (appWin.IsVisible) PositionShadow();
+        else
+        {
+            var position = appWin.Position;
+            if (position.X != next.X || position.Y != y) appWin.Move(new PointInt32(next.X, y));
+        }
+        if (visible) PositionShadow();
+        else if (reshape) shelfShadow.Position(next.X, y, next.Width, next.Height, radiusPx, monitorDpi, show: false);
     }
 
-    void PositionShadow() => shelfShadow.Show(bounds.X, bounds.Y + offsetPx, bounds.Width, bounds.Height, radiusPx, monitorDpi);
+    void PositionShadow() => shelfShadow.Position(bounds.X, bounds.Y + offsetPx, bounds.Width, bounds.Height, radiusPx, monitorDpi, show: true);
 
     void RevealShelf()
     {
@@ -113,31 +125,40 @@ public sealed partial class ClipWindow
     void AnimateShelf(bool opening)
     {
         StopShelfFrames();
-        shelfMotion = ClipShelfMotion.Start(offsetPx, travelPx, opening);
-        if (shelfMotion.DurationMs == 0 || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
-        firstShelfFrame = 0;
-        shelfRendering = true;
-        XamlFrames.Rendering += ShelfFrame;
-        shelfDeadline.Interval = TimeSpan.FromMilliseconds(shelfMotion.DurationMs + 100);
+        var motion = ClipShelfMotion.Start(offsetPx, travelPx, opening);
+        if (motion.DurationMs == 0 || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
+        // O tempo inclui a espera pelo primeiro quadro. Uma lista pesada não deve atrasar toda a animação.
+        shelfStarted = Stopwatch.GetTimestamp();
+        shelfDuration = motion.DurationMs;
+        var queue = DispatcherQueue;
+        bool queued = false;
+        EventHandler<object> signal = null;
+        DispatcherQueueHandler advance = () =>
+        {
+            if (!ReferenceEquals(shelfFrameSignal, signal)) return; // transição cancelada ou invertida
+            queued = false;
+            double elapsed = Stopwatch.GetElapsedTime(shelfStarted).TotalMilliseconds;
+            if (elapsed >= motion.DurationMs || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
+            MoveShelf(Math.Min(travelPx, motion.OffsetAfter(elapsed)));
+        };
+        // Rendering ocorre dentro do WinUI. Aqui só agendar um passo por vez, sem mover HWNDs,
+        // esconder a janela ou alterar a árvore de elementos enquanto o layout ainda está ativo.
+        signal = (_, _) =>
+        {
+            if (!queued && ReferenceEquals(shelfFrameSignal, signal)) queued = queue.TryEnqueue(advance);
+        };
+        shelfFrameSignal = signal;
+        XamlFrames.Rendering += signal;
+        shelfDeadline.Interval = TimeSpan.FromMilliseconds(motion.DurationMs + 45);
         shelfDeadline.Start();
-    }
-
-    void ShelfFrame(object sender, object args)
-    {
-        if (!shelfRendering) return;
-        // O primeiro layout pode demorar. Iniciar o relógio ao apresentar o primeiro quadro.
-        long now = Stopwatch.GetTimestamp();
-        if (firstShelfFrame == 0) firstShelfFrame = now;
-        double elapsed = Stopwatch.GetElapsedTime(firstShelfFrame, now).TotalMilliseconds;
-        if (elapsed >= shelfMotion.DurationMs || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
-        MoveShelf(Math.Min(travelPx, shelfMotion.OffsetAfter(elapsed)));
     }
 
     void StopShelfFrames()
     {
-        if (!shelfRendering) return;
-        shelfRendering = false;
-        XamlFrames.Rendering -= ShelfFrame;
+        var signal = shelfFrameSignal;
+        if (signal == null) return;
+        shelfFrameSignal = null;
+        XamlFrames.Rendering -= signal;
         shelfDeadline.Stop();
     }
 
@@ -160,6 +181,7 @@ public sealed partial class ClipWindow
             appWin.Hide();
             offsetPx = 0;
             ClosePreview();
+            ScheduleHome();
         }
     }
 
