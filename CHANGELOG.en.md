@@ -7,7 +7,7 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
-## [2.6.0] - 2026-12-15 · build BUILD
+## [2.6.0] - 2026-12-15 · build 20261215110451
 
 ### Changed
 
