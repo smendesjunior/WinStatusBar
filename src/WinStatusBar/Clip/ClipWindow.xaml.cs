@@ -278,7 +278,7 @@ public sealed partial class ClipWindow : Window
         var work = mi.rcWork;
         var rect = ClipBarLayout.Fit(work.Left, work.Top, work.Right, work.Bottom, monitorDpi, preferredHeight);
         lastHeight = rect.Height;
-        PositionShelf(rect, work.Bottom - rect.Y - rect.Height);
+        PositionShelf(rect);
     }
 
     void Grip_Started(object sender, DragStartedEventArgs e)
@@ -999,7 +999,7 @@ public sealed partial class ClipWindow : Window
         // O salvamento de um item com formatação pode ser demorado. Aguardar a saída inteira,
         // inclusive se for interrompida por outra abertura, sem reter o texto copiado.
         var use = DateTime.Now;
-        while (shelfFrameSignal != null) await Task.Delay(50);
+        while (shelfMotion.Active) await Task.Delay(50);
         if (!store.Items.Contains(item) || item.LastUsed > use) return;
         try { clip.Bump(item); }
         catch { Log.Write("Falha ao registrar o uso do cartão."); }

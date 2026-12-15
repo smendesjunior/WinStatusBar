@@ -9,7 +9,8 @@ using Windows.Graphics;
 using WinRT;
 using WinStatusBar.Core.Clip;
 using WinStatusBar.Services;
-using XamlFrames = Microsoft.UI.Xaml.Media.CompositionTarget;
+using Microsoft.UI.Xaml.Hosting;
+using System.Numerics;
 
 namespace WinStatusBar.Clip;
 
@@ -19,26 +20,31 @@ public sealed partial class ClipWindow
     SystemBackdropConfiguration acrylicConfig;
     ClipShelfShadow shelfShadow;
     ClipBarLayout bounds;
-    int radiusPx, travelPx, offsetPx;
+    int radiusPx;
+    readonly ClipShelfMotion shelfMotion = new();
     DispatcherQueueTimer shelfDeadline;
-    EventHandler<object> shelfFrameSignal;
+    int shelfGeneration;
     long shelfStarted;
-    double shelfDuration;
+    Visual shelfVisual;
 
     void InitializeShelf()
     {
         shelfShadow = new ClipShelfShadow(hwnd);
-        // Este disparo único só conclui a transição se a composição deixar de produzir quadros.
+        ElementCompositionPreview.SetIsTranslationEnabled(ShelfBody, true);
+        shelfVisual = ElementCompositionPreview.GetElementVisual(ShelfBody);
+        SetShelfPose(false);
+        // Só para o caso de o compositor perder a superfície durante uma troca de monitor.
         shelfDeadline = DispatcherQueue.CreateTimer();
         shelfDeadline.IsRepeating = false;
         shelfDeadline.Tick += (_, _) =>
         {
-            if (shelfFrameSignal != null && Stopwatch.GetElapsedTime(shelfStarted).TotalMilliseconds >= shelfDuration)
-                FinishShelfMotion();
+            if (shelfMotion.Active && Stopwatch.GetElapsedTime(shelfStarted).TotalMilliseconds >= shelfMotion.DurationMs)
+                FinishShelfMotion(shelfGeneration);
         };
         Closed += (_, _) =>
         {
-            StopShelfFrames();
+            shelfDeadline.Stop();
+            shelfMotion.Complete(shelfGeneration);
             shelfShadow.Dispose();
             acrylic?.Dispose();
         };
@@ -79,20 +85,15 @@ public sealed partial class ClipWindow
         acrylic.LuminosityOpacity = dark ? .56f : .62f;
     }
 
-    void PositionShelf(ClipBarLayout next, int gap)
+    void PositionShelf(ClipBarLayout next)
     {
         ApplyShelfTheme();
         bool visible = appWin.IsVisible;
-        travelPx = Math.Min(gap, (int)Math.Round(18 * monitorDpi / 96d));
-        if (!visible)
-            offsetPx = Views.AnimationGate.Allowed ? travelPx : 0;
-        else
-            offsetPx = Math.Min(offsetPx, travelPx);
         int nextRadius = next.Radius(monitorDpi);
         bool reshape = bounds.Width != next.Width || bounds.Height != next.Height || radiusPx != nextRadius;
         bounds = next;
         radiusPx = nextRadius;
-        int y = next.Y + offsetPx;
+        int y = next.Y;
         if (reshape)
         {
             appWin.MoveAndResize(new RectInt32(next.X, y, next.Width, next.Height));
@@ -111,75 +112,76 @@ public sealed partial class ClipWindow
         else if (reshape) shelfShadow.Position(next.X, y, next.Width, next.Height, radiusPx, monitorDpi, show: false);
     }
 
-    void PositionShadow() => shelfShadow.Position(bounds.X, bounds.Y + offsetPx, bounds.Width, bounds.Height, radiusPx, monitorDpi, show: true);
+    void PositionShadow() => shelfShadow.Position(bounds.X, bounds.Y, bounds.Width, bounds.Height, radiusPx, monitorDpi, show: true);
+
+    static readonly Vector3 ShelfRest = new(0, ClipShelfMotion.Travel, 0);
+    const float ShelfRestOpacity = .46f;
+
+    void SetShelfPose(bool open)
+    {
+        shelfVisual.StopAnimation("Translation");
+        shelfVisual.StopAnimation("Opacity");
+        shelfVisual.Properties.InsertVector3("Translation", open ? Vector3.Zero : ShelfRest);
+        shelfVisual.Opacity = open ? 1f : ShelfRestOpacity;
+    }
 
     void RevealShelf()
     {
-        if (!appWin.IsVisible) appWin.Show(true);
+        if (!appWin.IsVisible)
+        {
+            if (!Views.AnimationGate.Allowed) SetShelfPose(true);
+            appWin.Show(true);
+        }
         PositionShadow();
         AnimateShelf(true);
     }
 
-    // Mover a janela inteira mantém o acrílico, a sombra e o conteúdo juntos.
-    // Uma reabertura durante a saída aproveita a posição corrente.
+    // Uma única transação de composição. A moldura de acrílico e a sombra não se movem
+    // nem pedem layout enquanto o conteúdo desliza em coordenadas fracionárias.
     void AnimateShelf(bool opening)
     {
-        StopShelfFrames();
-        var motion = ClipShelfMotion.Start(offsetPx, travelPx, opening);
-        if (motion.DurationMs == 0 || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
-        // O tempo inclui a espera pelo primeiro quadro. Uma lista pesada não deve atrasar toda a animação.
-        shelfStarted = Stopwatch.GetTimestamp();
-        shelfDuration = motion.DurationMs;
+        shelfDeadline.Stop();
+        int generation = shelfGeneration = shelfMotion.Start(opening);
+        if (!Views.AnimationGate.Allowed) { FinishShelfMotion(generation); return; }
+
+        var compositor = shelfVisual.Compositor;
         var queue = DispatcherQueue;
-        bool queued = false;
-        EventHandler<object> signal = null;
-        DispatcherQueueHandler advance = () =>
-        {
-            if (!ReferenceEquals(shelfFrameSignal, signal)) return; // transição cancelada ou invertida
-            queued = false;
-            double elapsed = Stopwatch.GetElapsedTime(shelfStarted).TotalMilliseconds;
-            if (elapsed >= motion.DurationMs || !Views.AnimationGate.Allowed) { FinishShelfMotion(); return; }
-            MoveShelf(Math.Min(travelPx, motion.OffsetAfter(elapsed)));
-        };
-        // Rendering ocorre dentro do WinUI. Aqui só agendar um passo por vez, sem mover HWNDs,
-        // esconder a janela ou alterar a árvore de elementos enquanto o layout ainda está ativo.
-        signal = (_, _) =>
-        {
-            if (!queued && ReferenceEquals(shelfFrameSignal, signal)) queued = queue.TryEnqueue(advance);
-        };
-        shelfFrameSignal = signal;
-        XamlFrames.Rendering += signal;
-        shelfDeadline.Interval = TimeSpan.FromMilliseconds(motion.DurationMs + 45);
+        var duration = TimeSpan.FromMilliseconds(shelfMotion.DurationMs);
+        var easing = opening
+            ? compositor.CreateCubicBezierEasingFunction(new(.16f, .72f), new(.28f, 1f))
+            : compositor.CreateCubicBezierEasingFunction(new(.32f, .02f), new(.72f, .55f));
+        // Ao inverter, o compositor recebe a pose em andamento, sem estimar a posição pelo relógio.
+        var slide = compositor.CreateVector3KeyFrameAnimation();
+        slide.Duration = duration;
+        slide.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
+        slide.InsertExpressionKeyFrame(0, "this.StartingValue");
+        slide.InsertKeyFrame(1, opening ? Vector3.Zero : ShelfRest, easing);
+        var fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.Duration = duration;
+        fade.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
+        fade.InsertExpressionKeyFrame(0, "this.StartingValue");
+        fade.InsertKeyFrame(1, opening ? 1f : ShelfRestOpacity, easing);
+
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        batch.Completed += (_, _) => queue.TryEnqueue(() => FinishShelfMotion(generation));
+        shelfStarted = Stopwatch.GetTimestamp();
+        shelfVisual.StartAnimation("Translation", slide);
+        shelfVisual.StartAnimation("Opacity", fade);
+        batch.End();
+        shelfDeadline.Interval = duration + TimeSpan.FromMilliseconds(75);
         shelfDeadline.Start();
     }
 
-    void StopShelfFrames()
+    void FinishShelfMotion(int generation)
     {
-        var signal = shelfFrameSignal;
-        if (signal == null) return;
-        shelfFrameSignal = null;
-        XamlFrames.Rendering -= signal;
+        if (!shelfMotion.Complete(generation)) return;
         shelfDeadline.Stop();
-    }
-
-    void MoveShelf(int offset)
-    {
-        if (offset == offsetPx) return;
-        offsetPx = offset;
-        if (shelfShadow.TryMoveWithOwner(bounds.X, bounds.Y + offset)) return;
-        appWin.Move(new PointInt32(bounds.X, bounds.Y + offset));
-        PositionShadow();
-    }
-
-    void FinishShelfMotion()
-    {
-        StopShelfFrames();
-        if (panelVisible) MoveShelf(0);
+        if (panelVisible) SetShelfPose(true);
         else
         {
             shelfShadow.Hide();
             appWin.Hide();
-            offsetPx = 0;
+            SetShelfPose(false);
             ClosePreview();
             ScheduleHome();
         }

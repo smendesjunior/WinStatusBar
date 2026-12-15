@@ -146,6 +146,7 @@
         </Grid.Resources>
 
         <Grid x:Name="Shelf" Background="{ThemeResource ShelfFill}" BorderThickness="1" BorderBrush="{ThemeResource ShelfEdge}">
+            <Grid x:Name="ShelfBody">
             <Grid.RowDefinitions><RowDefinition Height="65" /><RowDefinition /></Grid.RowDefinitions>
             <Grid x:Name="Header" Margin="16,5,16,0">
                 <Grid.ColumnDefinitions>
@@ -330,6 +331,7 @@
                                 Foreground="{ThemeResource FilterText}" Click="SaveName_Click" Padding="16,5" />
                     </Grid>
                 </StackPanel>
+            </Grid>
             </Grid>
         </Grid>
     </Grid>

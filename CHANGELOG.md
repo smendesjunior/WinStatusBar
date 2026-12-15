@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.7.3] - 2026-12-15 · compilação 20261215122209
+
+### Correções
+
+- O compositor do Windows anima os cartões e as categorias enquanto a moldura de acrílico e a sombra ficam no lugar. A barra evita reposicionar duas janelas a cada quadro. Ao inverter o movimento, a animação continua da posição atual.
+
 ## [2.7.2] - 2026-12-15 · compilação 20261215121140
 
 ### Correções

@@ -40,46 +40,40 @@ public class ClipBarLayoutTests
         => Assert.Equal(expected, ClipBarLayout.Scroll(offset, 1000, 212, delta));
 
     [Theory]
-    [InlineData(30)]
-    [InlineData(60)]
-    [InlineData(120)]
-    [InlineData(144)]
-    [InlineData(240)]
-    [InlineData(360)]
-    public void ShelfUsesElapsedTimeAtAnyRefreshRate(int hertz)
+    [InlineData(true, 130)]
+    [InlineData(false, 85)]
+    public void ShelfTransitionHasOneCompletion(bool opening, int duration)
     {
-        var enter = ClipShelfMotion.Start(36, 36, true);
-        var leave = ClipShelfMotion.Start(0, 36, false);
-        int yIn = 36, yOut = 0;
-        for (int frame = 0; frame <= hertz / 4; frame++)
-        {
-            if (frame is 2 or 3) continue; // Dois quadros perdidos.
-            double ms = frame * 1000d / hertz;
-            int nextIn = enter.OffsetAfter(ms), nextOut = leave.OffsetAfter(ms);
-            Assert.InRange(nextIn, 0, yIn);
-            Assert.InRange(nextOut, yOut, 36);
-            yIn = nextIn;
-            yOut = nextOut;
-        }
-        Assert.Equal(0, yIn);
-        Assert.Equal(36, yOut);
-        Assert.Equal(0, enter.OffsetAfter(170));
-        Assert.Equal(36, leave.OffsetAfter(110));
+        var motion = new ClipShelfMotion();
+        Assert.False(motion.Active);
+        Assert.False(motion.Complete(0));
+        int current = motion.Start(opening);
+        Assert.True(motion.Active);
+        Assert.Equal(duration, motion.DurationMs);
+        Assert.Equal(9f, ClipShelfMotion.Travel);
+        Assert.True(motion.Complete(current));
+        Assert.False(motion.Active);
+        Assert.False(motion.Complete(current));
     }
 
     [Fact]
-    public void ReversingShelfUsesCurrentOffsetAndOnlyTravelsTheRemainingDistance()
+    public void StaleExitCannotHideReopenedShelf()
     {
-        var enter = ClipShelfMotion.Start(24, 24, true);
-        int offset = enter.OffsetAfter(70);
-        var exit = ClipShelfMotion.Start(offset, 24, false);
-        Assert.Equal(offset, exit.OffsetAfter(0));
-        var reopen = ClipShelfMotion.Start(exit.OffsetAfter(40), 24, true);
-        Assert.Equal(exit.OffsetAfter(40), reopen.OffsetAfter(0));
-        Assert.True(reopen.DurationMs > 0 && reopen.DurationMs < enter.DurationMs);
-        Assert.Equal(0, reopen.OffsetAfter(400));
-        Assert.Equal(0d, ClipShelfMotion.Start(0, 0, false).DurationMs);
-        Assert.Equal(0d, ClipShelfMotion.Start(0, 24, true).DurationMs);
+        var motion = new ClipShelfMotion();
+        int opening = motion.Start(true);
+        int closing = motion.Start(false);
+        Assert.Equal(opening + 1, closing);
+        Assert.False(motion.Complete(opening));
+        Assert.True(motion.Active);
+        int reopening = motion.Start(true);
+        Assert.Equal(closing + 1, reopening);
+        Assert.False(motion.Complete(closing));
+        Assert.False(motion.Complete(opening));
+        Assert.True(motion.Active);
+        Assert.Equal(130, motion.DurationMs);
+        Assert.True(motion.Complete(reopening));
+        Assert.False(motion.Complete(closing));
+        Assert.False(motion.Active);
     }
 
     [Theory]

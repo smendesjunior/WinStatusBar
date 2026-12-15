@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.7.3] - 2026-12-15 · build 20261215122209
+
+### Fixed
+
+- The Windows compositor now animates clipboard content while the acrylic frame and shadow stay in place. Opening or closing the panel no longer moves two windows on every frame. Reversing the animation keeps the current position.
+
 ## [2.7.2] - 2026-12-15 · build 20261215121140
 
 ### Fixed

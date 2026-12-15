@@ -7,7 +7,7 @@ namespace WinStatusBar.Clip;
 
 /// <summary>
 /// Sombra externa da prateleira. Janela auxiliar da própria barra, sem ativação ou entrada.
-/// O Windows conserva a superfície enquanto ela desliza e também quando fica oculta.
+/// A superfície permanece na posição final enquanto o compositor anima o conteúdo.
 /// </summary>
 internal sealed class ClipShelfShadow : IDisposable
 {
@@ -17,7 +17,7 @@ internal sealed class ClipShelfShadow : IDisposable
     private readonly AccessibilitySettings _accessibility = new();
     private IntPtr _hwnd;
     private (int Width, int Height, int Radius, uint Dpi, bool Dark) _texture;
-    private int _x, _y, _margin;
+    private int _x, _y;
     private bool _shown, _disposed;
 
     public ClipShelfShadow(IntPtr owner) => _owner = owner;
@@ -49,7 +49,6 @@ internal sealed class ClipShelfShadow : IDisposable
         {
             if (!Upload(left, top, width, height, radius, margin, scale, dark)) { Hide(); return; }
             _texture = texture;
-            _margin = margin;
             _x = left; _y = top;
         }
         // No pré-layout, o HWND continua oculto e com a textura pronta para a primeira abertura.
@@ -63,23 +62,6 @@ internal sealed class ClipShelfShadow : IDisposable
             return;
         }
         _x = left; _y = top; _shown = true;
-    }
-
-    // O DWM recebe as duas janelas na mesma atualização, sem recalcular o contorno nem reenviar o bitmap.
-    public bool TryMoveWithOwner(int x, int y)
-    {
-        if (!_shown || _disposed) return false;
-        const uint flags = SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSIZE | SWP_NOACTIVATE;
-        int left = x - _margin, top = y - _margin;
-        IntPtr batch = BeginDeferWindowPos(2);
-        if (batch == IntPtr.Zero) return false;
-        batch = DeferWindowPos(batch, _owner, IntPtr.Zero, x, y, 0, 0, flags);
-        if (batch == IntPtr.Zero) return false;
-        batch = DeferWindowPos(batch, _hwnd, IntPtr.Zero, left, top, 0, 0, flags);
-        if (batch == IntPtr.Zero || !EndDeferWindowPos(batch)) return false;
-        _x = left;
-        _y = top;
-        return true;
     }
 
     public void Hide()
@@ -143,10 +125,6 @@ internal sealed class ClipShelfShadow : IDisposable
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr dc, ref BITMAPINFOHEADER info,
         uint usage, out IntPtr bits, IntPtr section, uint offset);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
-    [DllImport("user32.dll")] private static extern IntPtr BeginDeferWindowPos(int count);
-    [DllImport("user32.dll")] private static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr window, IntPtr after,
-        int x, int y, int width, int height, uint flags);
-    [DllImport("user32.dll")] private static extern bool EndDeferWindowPos(IntPtr batch);
     [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr destination,
         ref Native.POINT position, ref SIZE size, IntPtr source, ref Native.POINT origin,
         uint colorKey, ref BlendFunction blend, uint flags);

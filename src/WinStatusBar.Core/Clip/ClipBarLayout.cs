@@ -32,25 +32,25 @@ public readonly record struct ClipBarLayout(int X, int Y, int Width, int Height)
         => Math.Clamp(current - step * wheelDelta / 120d, 0, Math.Max(0, limit));
 }
 
-/// <summary>Posição pelo tempo do quadro, sem somar passos nem presumir uma frequência de tela.</summary>
-public readonly record struct ClipShelfMotion(int From, int To, double DurationMs)
+/// <summary>Na fila da interface, só a transição mais recente pode concluir a troca de visibilidade.</summary>
+public sealed class ClipShelfMotion
 {
-    public static ClipShelfMotion Start(int offset, int travel, bool opening)
+    public const float Travel = 9f; // DIP
+    int generation;
+    public bool Active { get; private set; }
+    public int DurationMs { get; private set; }
+
+    public int Start(bool opening)
     {
-        int to = opening ? 0 : travel;
-        // Ao inverter o sentido, encurtar o tempo conforme a distância restante.
-        double fraction = travel > 0 ? Math.Abs(to - offset) / (double)travel : 0;
-        return new(offset, to, (opening ? 170 : 110) * Math.Sqrt(fraction));
+        Active = true;
+        DurationMs = opening ? 130 : 85;
+        return ++generation;
     }
 
-    public int OffsetAfter(double elapsedMs)
+    public bool Complete(int generation)
     {
-        if (elapsedMs >= DurationMs) return To;
-        if (elapsedMs <= 0) return From;
-        double t = elapsedMs / DurationMs;
-        // Na entrada chegar em repouso. Na saída sair do repouso com a curva inversa.
-        double u = From > To ? 1 - t : t;
-        double k = u * u * (1.75 - .75 * u);
-        return (int)Math.Round(From > To ? To + (From - To) * k : From + (To - From) * k);
+        if (!Active || generation != this.generation) return false;
+        Active = false;
+        return true;
     }
 }
