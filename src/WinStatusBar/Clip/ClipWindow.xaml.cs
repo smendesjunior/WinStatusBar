@@ -192,6 +192,11 @@ public sealed partial class ClipWindow : Window
         EnsureShown(current);
         visibleTimer.Start();
         FocusFirst(anchor == null);
+        if (opening && which == "clip")
+        {
+            GoToStart();
+            ResetAfterLayout();
+        }
     }
 
     // O Windows pode recusar a primeira troca de foco. Nunca disputar o foco se o usuário já voltou ao destino.
@@ -374,6 +379,23 @@ public sealed partial class ClipWindow : Window
         EndWheelGesture();
         var scroll = FindChild<ScrollViewer>(ClipList);
         if (scroll?.HorizontalOffset > .5) scroll.ChangeView(0, null, null, true);
+    }
+
+    // O ItemsStackPanel pode recolocar a âncora da categoria anterior ao medir os cartões.
+    // Corrigir só após essa passagem, fora do layout, se não houve clique, roda ou tecla.
+    void ResetAfterLayout()
+    {
+        long request = focusRequest, session = presentation;
+        ClipList.LayoutUpdated += AfterLayout;
+        void AfterLayout(object sender, object args)
+        {
+            ClipList.LayoutUpdated -= AfterLayout;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (request != focusRequest || session != presentation || !panelVisible || tab != "clip") return;
+                GoToStart();
+            });
+        }
     }
 
     public void Invalidate()
@@ -561,13 +583,21 @@ public sealed partial class ClipWindow : Window
         var counts = ClipSections.Count(store.Items.Select(Category.Section));
         string[] primary = ["all", "link", "text", "file", "image", "pinned"];
         if (!primary.Contains(clipFilter) && counts.GetValueOrDefault(clipFilter) == 0) clipFilter = "all";
-        // Os mesmos filtros continuam montados ao digitar e em cópias do mesmo tipo.
-        if (activeFilter != null && (string)activeFilter.Tag == clipFilter &&
+        // Com todas as categorias à vista, trocar de aba só move o realce.
+        // No menu de excedentes, a seleção pode mudar quais botões cabem na faixa.
+        if (activeFilter != null && ((string)activeFilter.Tag == clipFilter || OtherFilters.Visibility == Visibility.Collapsed) &&
             lastCounts.Count == counts.Count && lastCounts.Keys.All(counts.ContainsKey))
         {
             foreach (var button in ClipCategoryBar.Children.OfType<Button>())
             {
                 string key = (string)button.Tag;
+                if (key == clipFilter && button != activeFilter)
+                {
+                    activeFilter.ClearValue(Control.ForegroundProperty);
+                    activeFilter = button;
+                    button.Foreground = (Brush)Root.Resources["FilterText"];
+                    AlignFilterPill();
+                }
                 if (lastCounts.GetValueOrDefault(key) == counts.GetValueOrDefault(key)) continue;
                 var label = (TextBlock)((StackPanel)button.Content).Children[1];
                 Label(button, $"{label.Text} ({counts.GetValueOrDefault(key):N0})");
@@ -675,9 +705,9 @@ public sealed partial class ClipWindow : Window
         {
             activeFilter = b;
             b.Foreground = (Brush)Root.Resources["FilterText"];
-            b.Loaded += (_, _) => AlignFilterPill();
-            b.SizeChanged += (_, _) => AlignFilterPill();
         }
+        b.Loaded += (sender, _) => { if ((Button)sender == activeFilter) AlignFilterPill(); };
+        b.SizeChanged += (sender, _) => { if ((Button)sender == activeFilter) AlignFilterPill(); };
         Label(b, $"{name} ({count:N0})");
         b.Click += (_, _) => SelectFilter(key);
         ClipCategoryBar.Children.Add(b);
@@ -765,6 +795,7 @@ public sealed partial class ClipWindow : Window
 
         using var request = new CancellationTokenSource();
         diskSearch = request;
+        long interaction = focusRequest;
         var snapshot = store.Items.ToArray();
         try
         {
@@ -774,7 +805,7 @@ public sealed partial class ClipWindow : Window
                 .ToDictionary(t => t, t => store.Search(t, snapshot, request.Token), StringComparer.OrdinalIgnoreCase),
                 request.Token);
             if (request.IsCancellationRequested || q != ClipSearch.Text.Trim() || !panelVisible || tab != "clip") return false;
-            ApplyCards(resetScroll, q, matches);
+            ApplyCards(resetScroll && interaction == focusRequest, q, matches);
             return true;
         }
         catch (OperationCanceledException) { return false; }
@@ -796,6 +827,7 @@ public sealed partial class ClipWindow : Window
         if (resetScroll || (keyboardCard != null && !list.Contains(keyboardCard))) SetKeyboardCard(null);
         if (resetScroll) GoToStart();
         cards.Show(list);
+        if (resetScroll && panelVisible) ResetAfterLayout();
         // ItemsStackPanel conserva a posição durante inserções. Forçar UpdateLayout ou
         // ScrollIntoView durante a geração dos contêineres invalida a âncora no WinUI.
         if (panelVisible && ClipList.IsLoaded)

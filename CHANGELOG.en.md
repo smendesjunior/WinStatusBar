@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.7.2] - 2026-12-15 · build 20261215121140
+
+### Fixed
+
+- Switching categories or reopening the clipboard could jump to the middle or end of the history. The list now starts at the first card and respects scrolling that begins immediately after a switch.
+- The clipboard reuses category buttons when switching tabs if all categories fit on screen.
+
 ## [2.7.1] - 2026-12-15 · build 20261215120238
 
 ### Fixed

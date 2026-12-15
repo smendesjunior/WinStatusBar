@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.7.2] - 2026-12-15 · compilação 20261215121140
+
+### Correções
+
+- Ao voltar de uma categoria ou reabrir o painel, a lista podia saltar para o meio ou o fim do histórico. A lista agora começa no primeiro cartão e respeita a rolagem iniciada logo após a troca.
+- A barra reaproveita os botões das categorias ao trocar de aba quando todos cabem na tela.
+
 ## [2.7.1] - 2026-12-15 · compilação 20261215120238
 
 ### Correções
