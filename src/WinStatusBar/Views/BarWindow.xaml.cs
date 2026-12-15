@@ -439,6 +439,10 @@ public sealed partial class BarWindow : Window
         return Math.Max(120, Math.Ceiling(max) + 24);
     }
 
+    // Sem a linha de 5h, compensa a folga acima dos glifos da Segoe UI no texto semanal.
+    private Thickness QuotaTextMargin(Visibility fiveHourRow) =>
+        fiveHourRow == Visibility.Visible ? default : new Thickness(0, 0, 0, 1);
+
     /// <summary>
     /// Blocos de cota com a largura do próprio conteúdo (pedido de 15/11/2026: sem espaço sobrando; antes todos ficavam
     /// com a largura do maior). Rótulo e porcentagem lado a lado. O bloco da tarefa é sempre maior que eles (TaskFloor).

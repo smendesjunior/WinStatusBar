@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.4.2] - 2026-12-14 · compilação 20261215024622
+
+### Correções
+
+- Quando a conta só tem limite semanal, a barra centraliza o texto de 7 dias e a porcentagem ao lado do ícone do Codex ou do Claude, inclusive com a fonte reduzida.
+
 ## [2.4.1] - 2026-12-14 · compilação 20261215012659
 
 ### Correções

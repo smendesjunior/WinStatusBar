@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.4.2] - 2026-12-14 · build 20261215024622
+
+### Fixed
+
+- For accounts with only a weekly limit, the 7-day label and percentage now align with the center of the Codex or Claude icon, even at smaller text sizes.
+
 ## [2.4.1] - 2026-12-14 · build 20261215012659
 
 ### Fixed
