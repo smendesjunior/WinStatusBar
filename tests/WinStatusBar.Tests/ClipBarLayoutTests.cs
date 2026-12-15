@@ -32,6 +32,19 @@ public class ClipBarLayoutTests
     }
 
     [Theory]
+    [InlineData(0, 2560, 144, 2476, 432, 3714, 648)]
+    [InlineData(2560, 4480, 96, 1864, 288, 1243, 192)]
+    public void MixedDpiMoveKeepsOnlyTheSizeAlreadyFittedToTheDestination(
+        int left, int right, uint dpi, int width, int height, int scaledWidth, int scaledHeight)
+    {
+        var bar = ClipBarLayout.Fit(left, 0, right, 1080, dpi);
+        Assert.True(bar.KeepPendingSize(dpi, dpi, width, height));
+        Assert.False(bar.KeepPendingSize(dpi, dpi, scaledWidth, scaledHeight));
+        Assert.False(bar.KeepPendingSize(dpi, 120, width, height));
+        Assert.False(default(ClipBarLayout).KeepPendingSize(dpi, dpi, 0, 0));
+    }
+
+    [Theory]
     [InlineData(0, 120, 0)]
     [InlineData(0, -120, 212)]
     [InlineData(106, 30, 53)]

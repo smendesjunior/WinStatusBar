@@ -93,23 +93,22 @@ public sealed partial class ClipWindow
         bool reshape = bounds.Width != next.Width || bounds.Height != next.Height || radiusPx != nextRadius;
         bounds = next;
         radiusPx = nextRadius;
-        int y = next.Y;
+        // O Windows pode ter redimensionado a janela oculta desde a última abertura.
+        // A região em cache descreve o recorte, não o tamanho atual do HWND.
+        if (!Interop.Win32.GetWindowRect(hwnd, out var actual) ||
+            actual.Left != next.X || actual.Top != next.Y || actual.Width != next.Width || actual.Height != next.Height)
+            appWin.MoveAndResize(new RectInt32(next.X, next.Y, next.Width, next.Height));
+
         if (reshape)
         {
-            appWin.MoveAndResize(new RectInt32(next.X, y, next.Width, next.Height));
             // O recorte binário do HWND termina antes do filete suavizado pela superfície com alfa.
             Shelf.CornerRadius = new CornerRadius(radiusPx * 96d / monitorDpi);
             var region = ShelfRegion(next.Width, next.Height, radiusPx);
             if (region != IntPtr.Zero && SetWindowRgn(hwnd, region, true) == 0)
                 Interop.Win32.DeleteObject(region); // Em caso de sucesso, o Windows assume a região.
         }
-        else
-        {
-            var position = appWin.Position;
-            if (position.X != next.X || position.Y != y) appWin.Move(new PointInt32(next.X, y));
-        }
         if (visible) PositionShadow();
-        else if (reshape) shelfShadow.Position(next.X, y, next.Width, next.Height, radiusPx, monitorDpi, show: false);
+        else if (reshape) shelfShadow.Position(next.X, next.Y, next.Width, next.Height, radiusPx, monitorDpi, show: false);
     }
 
     void PositionShadow() => shelfShadow.Position(bounds.X, bounds.Y, bounds.Width, bounds.Height, radiusPx, monitorDpi, show: true);

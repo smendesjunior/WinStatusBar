@@ -65,7 +65,11 @@
                                        Margin="15,3,15,12" FontSize="13" LineHeight="16" MaxLines="9"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                             <Grid Grid.Row="2" Visibility="{x:Bind ImageVisibility}">
-                                <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" />
+                                <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="Uniform" Margin="8,0,8,8" />
+                                <Border Grid.Row="1" Visibility="{x:Bind ImageFileVisibility}" Background="{ThemeResource ToolsFill}" Padding="14,6">
+                                    <TextBlock Text="{x:Bind ImageFileName}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                </Border>
                             </Grid>
                             <Grid Grid.Row="2" Visibility="{x:Bind LinkVisibility}">
                                 <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
@@ -103,10 +107,6 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <Border Grid.Row="2" Visibility="{x:Bind ImageFileVisibility}" Background="{ThemeResource ToolsFill}"
-                                    VerticalAlignment="Bottom" Padding="14,6">
-                                <TextBlock Text="{x:Bind ImageFileName}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                            </Border>
                             <Grid VerticalAlignment="Top" Margin="15,10,15,0" Height="20">
                                 <FontIcon Glyph="&#xE840;" FontSize="13" Visibility="{x:Bind PinnedVisibility, Mode=OneWay}"
                                           HorizontalAlignment="Left" Foreground="{ThemeResource FilterFill}" />

@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.7.4] - 2026-12-15 · compilação 20261215201858
+
+### Correções
+
+- Ao alternar entre monitores com escalas diferentes, o painel da área de transferência volta a preencher a moldura, com os cartões no tamanho correto e todos os controles visíveis.
+- As miniaturas mostram a imagem inteira na proporção original. Ao copiar um arquivo de imagem, o nome aparece abaixo da prévia sem cobri-la.
+
 ## [2.7.3] - 2026-12-15 · compilação 20261215122209
 
 ### Correções

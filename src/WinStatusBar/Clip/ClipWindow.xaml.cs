@@ -143,7 +143,17 @@ public sealed partial class ClipWindow : Window
         if (msg == 0x031D) { clipDebounce.Stop(); clipDebounce.Start(); }
         if (msg == 0x0021 /* WM_MOUSEACTIVATE */ && panelVisible && tab == "clip" && keepOpen && !suppressHide)
             TrackTarget(Native.GetForegroundWindow());
-        if (msg is 0x007E or 0x001A or 0x02E0 && panelVisible) // vídeo, área útil ou DPI
+        // MoveAndResize já passa pixels do monitor de destino, inclusive com o painel oculto.
+        // Manter o SIZE pendente evita que WM_DPICHANGED sugira o mesmo ajuste uma segunda vez.
+        if (msg == Interop.Win32.WM_GETDPISCALEDSIZE && l != IntPtr.Zero)
+        {
+            unsafe
+            {
+                var pending = (Interop.Win32.SIZE*)l;
+                if (bounds.KeepPendingSize(monitorDpi, (uint)w, pending->cx, pending->cy)) return (IntPtr)1;
+            }
+        }
+        if (msg is Interop.Win32.WM_DISPLAYCHANGE or Interop.Win32.WM_SETTINGCHANGE or Interop.Win32.WM_DPICHANGED && panelVisible)
             DispatcherQueue.TryEnqueue(() => { if (panelVisible) Place(); });
         return Native.DefSubclassProc(h, msg, w, l);
     }

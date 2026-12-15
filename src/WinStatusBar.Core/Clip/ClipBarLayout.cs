@@ -27,6 +27,10 @@ public readonly record struct ClipBarLayout(int X, int Y, int Width, int Height)
     public int Radius(uint dpi) => Math.Min(Math.Min(Width, Height) / 2,
         (int)Math.Round(CornerRadius * (dpi == 0 ? 1 : dpi / 96d)));
 
+    // Só o tamanho já calculado para o DPI de destino dispensa a conversão do Windows.
+    public bool KeepPendingSize(uint targetDpi, uint requestedDpi, int width, int height)
+        => targetDpi == requestedDpi && Width > 0 && Height > 0 && Width == width && Height == height;
+
     /// <summary>A roda vertical também percorre os cartões na horizontal, inclusive em touchpads.</summary>
     public static double Scroll(double current, double limit, double step, int wheelDelta)
         => Math.Clamp(current - step * wheelDelta / 120d, 0, Math.Max(0, limit));

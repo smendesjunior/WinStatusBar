@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.7.4] - 2026-12-15 · build 20261215201858
+
+### Fixed
+
+- Switching between monitors with different display scales no longer leaves the clipboard panel partly transparent or enlarges cards until the frame cuts them off.
+- Clipboard thumbnails now show the full image at its original aspect ratio. For copied image files, the filename appears below the preview so it stays clear of the image.
+
 ## [2.7.3] - 2026-12-15 · build 20261215122209
 
 ### Fixed
