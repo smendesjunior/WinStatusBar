@@ -45,6 +45,70 @@ public class ActionCatalogTests
     }
 
     [Fact]
+    public void CategoriesShowTheCompleteCatalogInDefaultOrderWithoutContext()
+    {
+        var actions = ActionCatalog.List(Empty, new Dictionary<string, string>
+        {
+            ["Revisar relatório"] = "Revise.", ["Nova ideia"] = "Faça sugestões."
+        });
+        var groups = ActionCatalog.Categories(Empty, actions, "  ");
+        Assert.Equal(["PDF", "Word", "Excel", "PowerPoint", "Imagens", "Texto", "Arquivos", "Áudio e vídeo",
+            "AutoCAD", "Navegador", "Mensagens", "Minhas ações"], groups.Select(g => g.Key).ToArray());
+        Assert.Equal(actions.Select(a => a.Id).Order(), groups.SelectMany(g => g).Select(a => a.Id).Order());
+        Assert.Equal(["Revisar relatório", "Nova ideia"], groups[^1].Select(a => a.Name).ToArray());
+        Assert.All(groups[..^1].SelectMany(g => g), a => Assert.NotNull(a.Disabled));
+    }
+
+    [Theory]
+    [InlineData("capa.png", "Imagens", "image.pdf", "image.mergepdf")]
+    [InlineData("projeto.PDF", "PDF", "pdf.split", "pdf.merge")]
+    public void CategoriesPromoteFileActionsAndKeepUnavailableCommands(string file, string group, string first, string disabled)
+    {
+        var t = Window("explorer") with { Files = [file] };
+        var actions = Actions(t);
+        var groups = ActionCatalog.Categories(t, actions);
+        Assert.Equal(group, groups[0].Key);
+        Assert.Equal("Arquivos", groups[1].Key);
+        Assert.Equal(first, groups[0].First().Id);
+        Assert.NotNull(groups[0].Single(a => a.Id == disabled).Disabled);
+        foreach (var category in groups)
+        {
+            var enabled = ActionCatalog.Suggested(t, actions).Where(a => a.Group == category.Key);
+            var unavailable = actions.Where(a => a.Group == category.Key && a.Disabled != null);
+            Assert.Equal(enabled.Concat(unavailable), category.AsEnumerable());
+        }
+    }
+
+    [Fact]
+    public void WordSelectionComesFirstWithoutDuplicatingActionsOrCategories()
+    {
+        var t = Window("winword", "documento:trecho", "Texto selecionado");
+        var actions = Actions(t);
+        var groups = ActionCatalog.Categories(t, [.. actions, .. actions]);
+        Assert.Equal("Word", groups[0].Key);
+        Assert.Equal(["word.correct", "word.improve", "word.summarize", "word.translate"],
+            groups[0].Take(4).Select(a => a.Id).ToArray());
+        Assert.Equal("PDF", groups[1].Key);
+        Assert.Equal(actions.Length, groups.Sum(g => g.Count()));
+        Assert.Equal(groups.Length, groups.Select(g => g.Key).Distinct().Count());
+    }
+
+    [Fact]
+    public void CategorySearchMatchesAccentedNamesAndGroupsIncludingUnavailableActions()
+    {
+        var actions = ActionCatalog.List(Empty, new Dictionary<string, string> { ["Revisar relatório"] = "Revise." });
+        var media = Assert.Single(ActionCatalog.Categories(Empty, actions, "  AUDIO E video  "));
+        Assert.Equal("Áudio e vídeo", media.Key);
+        Assert.Equal(actions.Where(a => a.Group == media.Key), media.AsEnumerable());
+        var pages = Assert.Single(ActionCatalog.Categories(Empty, actions, "extrair PAGINAS"));
+        Assert.Equal("pdf.extract", Assert.Single(pages).Id);
+        var custom = Assert.Single(ActionCatalog.Categories(Empty, actions, "RELATORIO"));
+        Assert.Equal(ActionCatalog.Personal, custom.Key);
+        Assert.Equal("Revisar relatório", Assert.Single(custom).Name);
+        Assert.Empty(ActionCatalog.Categories(Empty, actions, "sem resultados para esta pesquisa"));
+    }
+
+    [Fact]
     public void WordSelectionFavorsDirectTextEditsOverDocumentActions()
     {
         var word = Window("winword", "documento:trecho", "Corrijá.");

@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.8.1] - 2026-12-16 · compilação 20261216122808
+
+### Correções
+
+- O menu Ações volta a abrir diretamente nas categorias PDF, Word, Excel, PowerPoint e demais grupos. As categorias relevantes para a seleção aparecem primeiro. A busca agrupa os resultados e o botão de voltar retorna à categoria ou à busca anterior.
+
 ## [2.8.0] - 2026-12-16 · compilação 20261216120906
 
 ### Novidades

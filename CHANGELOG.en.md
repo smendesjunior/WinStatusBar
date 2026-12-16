@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.8.1] - 2026-12-16 · build 20261216122808
+
+### Fixed
+
+- The Actions menu now opens directly to categories such as PDF, Word, Excel and PowerPoint. Categories that match the current selection appear first. Search results are grouped by category, and Back returns to the previous category or search.
+
 ## [2.8.0] - 2026-12-16 · build 20261216120906
 
 ### Added

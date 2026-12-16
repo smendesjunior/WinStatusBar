@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace WinStatusBar.Core.QuickActions;
@@ -77,6 +78,35 @@ public static class ActionCatalog
             };
         }
         return actions.Where(a => a.Disabled == null).OrderBy(Rank).ToArray();
+    }
+
+    private static readonly string[] CategoryOrder =
+    [
+        "PDF", "Word", "Excel", "PowerPoint", "Imagens", "Texto", "Arquivos", "Áudio e vídeo",
+        "AutoCAD", "Navegador", "Mensagens", Personal
+    ];
+
+    public static IGrouping<string, QuickAction>[] Categories(QuickTarget t, IReadOnlyList<QuickAction> actions, string? query = null)
+    {
+        string term = query?.Trim() ?? "";
+        var compare = CultureInfo.GetCultureInfo("pt-BR").CompareInfo;
+        bool Matches(string value) => compare.IndexOf(value, term, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
+
+        static int Rank(IGrouping<string, QuickAction> group)
+        {
+            // As ações pessoais sempre estão disponíveis, independentemente da janela.
+            if (group.Key != Personal && group.First().Disabled == null) return -1;
+            int index = Array.IndexOf(CategoryOrder, group.Key);
+            return index >= 0 ? index : CategoryOrder.Length;
+        }
+
+        // GroupBy preserva a ordem da primeira ocorrência e a das ações dentro do grupo.
+        return Suggested(t, actions).Concat(actions.Where(a => a.Disabled != null))
+            .Where(a => term.Length == 0 || Matches(a.Group) || Matches(a.Name))
+            .DistinctBy(a => a.Id)
+            .GroupBy(a => a.Group)
+            .OrderBy(Rank)
+            .ToArray();
     }
 
     public static bool SameSelection(QuickTarget expected, QuickTarget current) =>

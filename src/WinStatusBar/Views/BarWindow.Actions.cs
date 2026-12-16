@@ -12,7 +12,7 @@ public sealed partial class BarWindow
 {
     private static string ActionGlyph(string key) => key switch
     {
-        "Texto" or "Word" or "improve" => "\uE70F", "PowerPoint" => "\uE7F4",
+        "Texto" or "improve" => "\uE70F", "Word" => "\uE8A5", "PowerPoint" => "\uE7F4",
         "correct" => "\uE73E", "translate" => "\uE775", "summarize" => "\uE8FD",
         "PDF" or "pdf" => "\uEA90", "Imagens" => "\uEB9F", "AutoCAD" => "\uE2B1",
         "Excel" => "\uE80A", "Mensagens" => "\uE715", "Navegador" => "\uE774",
@@ -22,11 +22,11 @@ public sealed partial class BarWindow
 
     private Flyout BuildActionsFlyout()
     {
-        var root = new Grid { Width = 304, MaxHeight = 420, RowSpacing = 4 };
+        var root = new Grid { Width = 304, MaxHeight = 552, RowSpacing = 4 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var search = new TextBox { PlaceholderText = "Buscar ação", Margin = new Thickness(4, 4, 4, 0),
+        var search = new TextBox { PlaceholderText = "Buscar ação ou categoria", Margin = new Thickness(4, 4, 4, 0),
             CornerRadius = new CornerRadius(12), MaxLength = 80 };
         if (!ChatFluentSkin.IsHighContrast)
         {
@@ -55,6 +55,8 @@ public sealed partial class BarWindow
         QuickAction[] items = [];
         var settings = _settings;
         bool listing = false;
+        string? category = null;
+        Button? back = null;
         QuickAction[] rows = [];
         int loaded = 0;
         var create = ButtonFor("Criar ação", "\uE710");
@@ -68,6 +70,7 @@ public sealed partial class BarWindow
             rows = [];
             loaded = 0;
             create.Visibility = search.Visibility = Visibility.Collapsed;
+            if (back != null) { root.Children.Remove(back); back = null; }
             page.Children.Clear();
             scroller.ChangeView(null, 0, null, true);
             ChatFluentSkin.Enter(page);
@@ -82,11 +85,7 @@ public sealed partial class BarWindow
             ToolTipService.SetToolTip(text, value);
             page.Children.Add(text);
         }
-        void Line() => page.Children.Add(new Border
-        {
-            Height = 1, Background = ChatFluentSkin.Hairline, Margin = new Thickness(8, 4, 8, 4)
-        });
-        Button ButtonFor(string title, string glyph, Action? handler = null)
+        Button ButtonFor(string title, string glyph, Action? handler = null, bool submenu = false)
         {
             var line = new Grid { ColumnSpacing = 10 };
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -95,10 +94,19 @@ public sealed partial class BarWindow
             var text = new TextBlock { Text = title, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
             Grid.SetColumn(text, 1);
             line.Children.Add(text);
+            if (submenu)
+            {
+                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var chevron = new FontIcon { Glyph = "\uE76C", FontSize = 10,
+                    Foreground = PanelKit.Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(chevron, 2);
+                line.Children.Add(chevron);
+            }
             var b = new Button
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = line, CornerRadius = new CornerRadius(11), Padding = new Thickness(11, 7, 11, 7), MinHeight = 36,
+                Content = line, CornerRadius = new CornerRadius(11), MinHeight = submenu ? 34 : 36,
+                Padding = submenu ? new Thickness(11, 6, 11, 6) : new Thickness(11, 7, 11, 7),
                 Style = (Style)Application.Current.Resources["SubtleButtonStyle"]
             };
             AutomationProperties.SetName(b, title);
@@ -111,8 +119,11 @@ public sealed partial class BarWindow
         void Back(string title, Action handler)
         {
             Clear();
-            Nav(title, "\uE72B", handler);
-            Line();
+            // O botão de voltar permanece visível ao rolar uma categoria longa.
+            back = ButtonFor(title, "\uE72B", handler);
+            AutomationProperties.SetName(back, "Voltar · " + title);
+            back.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            root.Children.Add(back);
         }
         void RefreshItems()
         {
@@ -136,7 +147,7 @@ public sealed partial class BarWindow
                 Run(a, input);
                 return;
             }
-            Back(a.Name, Home);
+            Back(a.Name, ReturnToList);
             if (reason != null)
             {
                 Caption(reason);
@@ -195,7 +206,7 @@ public sealed partial class BarWindow
         }
         void Custom(QuickAction? existing = null)
         {
-            Back(existing == null ? "Criar ação" : "Editar ação", Home);
+            Back(existing == null ? "Criar ação" : "Editar ação", ReturnToList);
             var name = new TextBox { Header = "Nome", Text = existing?.Name ?? "", MaxLength = 50 };
             var request = new TextBox { Header = "Instruções para a IA", Text = existing?.Agent ?? _panelInput?.Text ?? "",
                 AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 90, MaxHeight = 160, MaxLength = 4000 };
@@ -208,8 +219,8 @@ public sealed partial class BarWindow
                 settings.Current.CustomActions[name.Text.Trim()] = request.Text.Trim();
                 SaveSettingsQuietly();
                 RefreshItems();
-                search.Text = name.Text.Trim();
-                Home();
+                search.Text = "";
+                Category(ActionCatalog.Personal);
             });
             save.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
             page.Children.Add(save);
@@ -227,59 +238,67 @@ public sealed partial class BarWindow
                     SaveSettingsQuietly();
                     RefreshItems();
                     search.Text = "";
-                    Home();
+                    if (settings.Current.CustomActions.Count > 0) Category(ActionCatalog.Personal);
+                    else Home();
                 });
             });
         }
-        // A lista é única. Montar as linhas seguintes só ao rolar evita criar o catálogo inteiro no primeiro quadro.
-        void AppendRows()
+        void ReturnToList()
+        {
+            if (category is { } name) Category(name);
+            else Home();
+        }
+
+        void Category(string name)
+        {
+            var group = ActionCatalog.Categories(target, items).FirstOrDefault(g => g.Key == name);
+            if (group == null) { Home(); return; }
+            category = name;
+            Back(name, Home);
+            foreach (var action in group) Row(action);
+        }
+
+        // A tela inicial contém somente categorias. Uma busca explícita permite executar a ação
+        // diretamente, mantendo o nome do grupo acima de cada conjunto de resultados.
+        void Filter()
+        {
+            string term = search.Text.Trim();
+            var groups = ActionCatalog.Categories(target, items, term);
+            page.Children.Clear();
+            rows = [];
+            loaded = 0;
+            scroller.ChangeView(null, 0, null, true);
+            if (term.Length == 0)
+            {
+                if (target.Files.Length > 0) Caption(ActionCatalog.FileLabel(target));
+                else if (target.Selection.Length > 0) Caption(ActionCatalog.AppName(target) + " · " + target.Selection);
+                foreach (var group in groups)
+                {
+                    var name = group.Key;
+                    page.Children.Add(ButtonFor(name, ActionGlyph(name), () => Category(name), submenu: true));
+                }
+                return;
+            }
+
+            rows = groups.SelectMany(g => g).ToArray();
+            if (rows.Length == 0) Caption("Nenhuma ação encontrada.");
+            AppendResults();
+        }
+        void AppendResults()
         {
             int end = Math.Min(loaded + 16, rows.Length);
             while (loaded < end)
             {
                 var a = rows[loaded];
-                if (loaded == 0)
-                {
-                    if (!string.IsNullOrWhiteSpace(search.Text)) Caption(a.Group);
-                }
-                else if (Section(rows[loaded - 1]) != Section(a)) Caption(Section(a));
+                if (loaded == 0 || rows[loaded - 1].Group != a.Group) Caption(a.Group);
                 Row(a);
                 loaded++;
             }
         }
-        string Section(QuickAction a) => a.Disabled != null && Common(a) && string.IsNullOrWhiteSpace(search.Text)
-            ? "Ações rápidas" : a.Group;
-        static bool Common(QuickAction a) => a.Id is "text.correct" or "pdf.merge" or "image.pdf" or "image.mergepdf";
-        void Filter()
-        {
-            string term = search.Text.Trim();
-            var available = ActionCatalog.Suggested(target, items);
-            var rest = items.Where(a => a.Disabled != null)
-                .OrderBy(a => Common(a) && term.Length == 0 ? a.Id switch
-                {
-                    "text.correct" => 0, "pdf.merge" => 1, "image.pdf" => 2, _ => 3
-                } : 4);
-            var compare = System.Globalization.CultureInfo.CurrentCulture.CompareInfo;
-            var options = System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreNonSpace;
-            rows = available.Concat(rest)
-                .Where(a => term.Length == 0 || compare.IndexOf(a.Name, term, options) >= 0 || compare.IndexOf(a.Group, term, options) >= 0)
-                .ToArray();
-            page.Children.Clear();
-            loaded = 0;
-            scroller.ChangeView(null, 0, null, true);
-            if (term.Length == 0)
-            {
-                string context = target.Files.Length > 0 ? ActionCatalog.FileLabel(target)
-                    : !_useContext ? "Contexto desligado"
-                    : string.Join(" · ", new[] { ActionCatalog.AppName(target), target.Selection }.Where(s => s.Length > 0));
-                Caption(available.Length == 0 ? context + " · Selecione um trecho ou anexe arquivos com o botão +." : context);
-            }
-            if (rows.Length == 0) Caption("Nenhuma ação encontrada.");
-            AppendRows();
-        }
         void Home()
         {
             Clear();
+            category = null;
             create.Visibility = search.Visibility = Visibility.Visible;
             listing = true;
             Filter();
@@ -288,7 +307,7 @@ public sealed partial class BarWindow
         scroller.ViewChanged += (_, _) =>
         {
             if (listing && loaded < rows.Length && scroller.ScrollableHeight - scroller.VerticalOffset < 140)
-                AppendRows();
+                AppendResults();
         };
         flyout.Opening += async (_, _) =>
         {
@@ -317,6 +336,8 @@ public sealed partial class BarWindow
             generation++;
             target = new(0, 0, "", "", []);
             items = [];
+            category = null;
+            if (back != null) { root.Children.Remove(back); back = null; }
             listing = false;
             rows = [];
             page.Children.Clear();
