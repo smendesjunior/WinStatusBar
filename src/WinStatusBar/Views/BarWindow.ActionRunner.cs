@@ -122,6 +122,11 @@ public sealed partial class BarWindow
         answer.StartProgress(origin, action.Name, false, false, _ => { });
         answer.SetPhase(ai && DestinationKey() == "auto" ? "Escolhendo a IA" : label);
         FollowChatEnd();
+        // A ação só entra na pílula quando consulta a IA, uma vez mesmo com vários trechos.
+        string activityId = "action-" + Guid.NewGuid().ToString("N");
+        string? activityRun = null;
+        Exception? failure = null;
+        int receiving = 0;
         try
         {
             string dest = DestinationKey();
@@ -143,8 +148,14 @@ public sealed partial class BarWindow
             async Task<string> Call(string prompt, AgentPrompt.Options options, CancellationToken token)
             {
                 if (turn is not { } agent) throw new InvalidOperationException("IA não configurada para esta ação.");
-                var reply = await AgentPrompt.RunAsync(agent.Target, prompt, agent.Model, agent.Effort, api, options, _ => { }, token);
+                activityRun ??= BeginActivity(activityId, agent.Target, agent.Model, action: true);
+                var reply = await AgentPrompt.RunAsync(agent.Target, prompt, agent.Model, agent.Effort, api, options, _ =>
+                {
+                    if (activityRun != null && Interlocked.Exchange(ref receiving, 1) == 0)
+                        _hub.ApiActivity.Receiving(activityId, activityRun);
+                }, token);
                 token.ThrowIfCancellationRequested();
+                if (AiErrorExplainer.IsInterrupted(reply.Error)) throw new OperationCanceledException(token);
                 if (reply.Error != null) throw new InvalidOperationException(AiErrorExplainer.Explain(agent.Target, reply.Error, agent.Model).Message);
                 if (string.IsNullOrWhiteSpace(reply.Text)) throw new InvalidOperationException("A IA retornou uma resposta vazia.");
                 return reply.Text;
@@ -173,14 +184,17 @@ public sealed partial class BarWindow
         }
         catch (Exception ex)
         {
+            failure = ex;
             if (_currentAnswer == answer)
             {
-                answer.ActionResult(label, ct.IsCancellationRequested ? "Ação interrompida." : "Não foi possível concluir. " + ex.Message);
+                answer.ActionResult(label, ct.IsCancellationRequested || ex is OperationCanceledException ? "Ação interrompida." : "Não foi possível concluir. " + ex.Message);
                 SetNote(null);
             }
         }
         finally
         {
+            if (activityRun != null)
+                _hub.ApiActivity.End(activityId, activityRun, ct.IsCancellationRequested || failure is OperationCanceledException, failure?.Message);
             if (_commandCts == cts)
             {
                 _commandCts = null;

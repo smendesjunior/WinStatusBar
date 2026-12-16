@@ -214,6 +214,63 @@ public class PriorityTests
     }
 
     [Fact]
+    public void PinnedQiraShowsHybridChatEvenWhenAnotherAgentIsRunning()
+    {
+        var chat = new ApiActivityProvider();
+        chat.Begin("hybrid", "qira", "Lenovo Qira", null);
+        var qira = Assert.Single(chat.Sessions);
+        var desktop = S(AgentKind.Qira, "desktop", AgentState.Completed, 1);
+        var codex = S(AgentKind.Codex, "code", AgentState.Running, 0);
+        Assert.Same(qira, TaskActivityService.ChoosePriority([desktop, qira, codex], "qira", AgentKind.Codex));
+        Assert.Same(qira, TaskActivityService.ChoosePriority([qira, codex], "auto", AgentKind.Qira));
+    }
+
+    [Theory]
+    [InlineData("antigravity")]
+    [InlineData("gemini")]
+    [InlineData("copilot")]
+    [InlineData("grok")]
+    [InlineData("deepseek")]
+    public void PinnedServiceSelectsOnlyItsOwnActivity(string provider)
+    {
+        var chat = new ApiActivityProvider();
+        chat.Begin("chat", provider, provider, null);
+        var reply = Assert.Single(chat.Sessions);
+        var codex = S(AgentKind.Codex, "code", AgentState.WaitingApproval, 0);
+        Assert.Same(reply, TaskActivityService.ChoosePriority([reply, codex], "ai:" + provider, AgentKind.Codex));
+        Assert.Null(TaskActivityService.ChoosePriority([codex], "ai:" + provider, null));
+    }
+
+    [Fact]
+    public void AntigravityInFrontWinsOnlyItsOwnTieAndKeepsApprovalsAndPins()
+    {
+        var antigravity = new AgentSession { Kind = AgentKind.Api, ProviderId = "antigravity", Id = "desktop",
+            State = AgentState.Running, LastActivity = DateTimeOffset.Now.AddMinutes(-3) };
+        var gemini = new AgentSession { Kind = AgentKind.Api, ProviderId = "gemini", Id = "chat",
+            State = AgentState.WaitingResponse, LastActivity = DateTimeOffset.Now.AddMinutes(-1) };
+        var codex = S(AgentKind.Codex, "code", AgentState.Running, 0);
+        var front = TaskActivityService.ForegroundKey("Antigravity");
+        AgentSession[] list = [codex, gemini, antigravity];
+        Assert.Same(antigravity, TaskActivityService.ChooseByKey(list, "auto", front));
+        Assert.Same(codex, TaskActivityService.ChooseByKey([codex, gemini], "auto", front));
+        Assert.Same(gemini, TaskActivityService.ChooseByKey(list, "ai:gemini", front));
+        Assert.Same(codex, TaskActivityService.ChooseByKey(list, "auto", TaskActivityService.ForegroundKey("Codex")));
+        codex.State = AgentState.WaitingApproval;
+        Assert.Same(codex, TaskActivityService.ChooseByKey(list, "auto", front));
+    }
+
+    [Fact]
+    public void StaleForegroundObservationDoesNotHideAnActiveTask()
+    {
+        var old = S(AgentKind.Codex, "old", AgentState.Running, 5);
+        old.ObservationStale = true;
+        Assert.False(old.IsWorking);
+        var task = new AgentSession { Kind = AgentKind.Api, ProviderId = "antigravity", Id = "task", State = AgentState.Running };
+        Assert.Same(task, TaskActivityService.ChoosePriority([old, task], "auto", AgentKind.Codex));
+        Assert.Same(old, TaskActivityService.ChoosePriority([old, task], "codex", null));
+    }
+
+    [Fact]
     public void RunningLocalInference_WinsOverOtherRunning_ButNotOverWaiting()
     {
         var list = new[] { S(AgentKind.Claude, "c", AgentState.Running, 0), S(AgentKind.Local, "l", AgentState.Running, 1) };

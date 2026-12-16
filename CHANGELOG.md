@@ -7,6 +7,14 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.8.2] - 2026-12-16 · compilação 20261216131320
+
+### Correções
+
+- Os limites do Antigravity seguem o intervalo escolhido em Cotas e tarefas. No modo Tempo real, a barra consulta o agy a cada minuto. A contagem regressiva acompanha o relógio e a barra consulta o saldo quando um limite se renova.
+- Com várias IAs em execução, o modo Automático reconhece o Antigravity em primeiro plano. A pílula anima o ícone do aplicativo durante a tarefa. Ao fixar a Qira, a barra também mostra as respostas do chat híbrido.
+- O menu de agentes volta a animar as IAs em atividade. Pedidos de IA pelo menu Ações agora aparecem na pílula como os pedidos do chat.
+
 ## [2.8.1] - 2026-12-16 · compilação 20261216122808
 
 ### Correções

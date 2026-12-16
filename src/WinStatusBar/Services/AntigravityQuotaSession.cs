@@ -5,7 +5,7 @@ using WinStatusBar.Core.Ai.Antigravity;
 namespace WinStatusBar.Services;
 
 /// <summary>
-/// Cota do Google Antigravity por grupo de modelos e janela, lida a cada 30 min pelo agy.
+/// Cota do Google Antigravity por grupo de modelos e janela, lida pelo agy no intervalo escolhido para as cotas.
 /// A consulta é silenciosa e não gasta cota. Também diz se o agy
 /// está instalado e com login, para a página de IAs, e abre o login e a instalação oficiais num terminal visível.
 /// </summary>
@@ -18,40 +18,72 @@ internal static class AntigravityQuotaSession
 
     private static DispatcherQueue? _ui;
     private static DispatcherQueueTimer? _timer;
+    private static TimeSpan _interval = TimeSpan.FromMinutes(1);
     private static DateTimeOffset? _retryAt;
     private static bool _loginUnconfirmed;
 
-    private static bool IsDue(DateTimeOffset now)
-        => _retryAt is { } retryAt ? now >= retryAt : AntigravityQuota.IsDue(Current, now);
+    public static void SetInterval(TimeSpan interval)
+    {
+        if (_interval == interval) return;
+        _interval = interval;
+        Check();
+    }
 
     public static void Install(DispatcherQueue ui)
     {
         _ui = ui;
         _timer = ui.CreateTimer();
-        _timer.Interval = TimeSpan.FromMinutes(1);
-        // Com a tela apagada ou a sessão bloqueada não lê; ao voltar, lê se a última leitura venceu (30 min com login,
-        // 3 min sem login). A leitura é sempre silenciosa (agy sem navegador, console invisível).
-        _timer.Tick += (_, _) => { if (!Core.Presence.Away && IsDue(DateTimeOffset.Now)) _ = RefreshAsync(); };
-        Core.Presence.Changed += away =>
-        {
-            if (!away) _ui?.TryEnqueue(() => { if (IsDue(DateTimeOffset.Now)) _ = RefreshAsync(); });
-        };
-        _timer.Start();
-        if (!Core.Presence.Away && (Current is { SignedIn: false } || IsDue(DateTimeOffset.Now))) _ = RefreshAsync();
+        _timer.IsRepeating = false;
+        _timer.Tick += (_, _) => Check(updateCountdown: true);
+        Core.Presence.Changed += OnPresenceChanged;
+        if (!Core.Presence.Away && Current is { SignedIn: false }) _ = RefreshAsync();
+        else Check();
     }
 
-    public static void Stop() { _timer?.Stop(); _ui = null; }
+    private static void OnPresenceChanged(bool away)
+        => _ui?.TryEnqueue(() => Check(updateCountdown: true));
+
+    // Reagenda pelo tempo que falta desde a leitura. Um timer fixo de 1 min perderia o primeiro
+    // disparo por causa do tempo gasto pelo agy e acabaria consultando só a cada 2 min.
+    private static void Check(bool updateCountdown = false)
+    {
+        if (_timer is null || Busy) return;
+        _timer.Stop();
+        if (Core.Presence.Away) return;
+        var delay = AntigravityQuota.UntilRefresh(Current, DateTimeOffset.Now, _interval, _retryAt);
+        if (delay <= TimeSpan.Zero) { _ = RefreshAsync(); return; }
+        Schedule(delay);
+        if (updateCountdown && Current is { SignedIn: true, Groups.Count: > 0 }) Changed?.Invoke();
+    }
+
+    private static void Schedule(TimeSpan delay)
+    {
+        if (_timer is null || Core.Presence.Away) return;
+        // Mantém a contagem das janelas abertas sem consultar o agy antes da hora.
+        _timer.Interval = TimeSpan.FromSeconds(Math.Clamp(delay.TotalSeconds, 1, 60));
+        _timer.Start();
+    }
+
+    public static void Stop()
+    {
+        Core.Presence.Changed -= OnPresenceChanged;
+        _timer?.Stop();
+        _timer = null;
+        _ui = null;
+    }
 
     /// <summary>Lê agora (sem o agy instalado, não faz nada). Uma leitura por vez.</summary>
     public static async Task RefreshAsync()
     {
-        if (Busy || !Installed) return;
+        if (Busy) return;
+        _timer?.Stop();
+        if (!Installed) { Schedule(TimeSpan.FromMinutes(1)); return; }
         Busy = true;
-        Changed?.Invoke();
         try
         {
+            Changed?.Invoke();
             var read = await AntigravityQuota.ReadAsync(CancellationToken.None);
-            _retryAt = DateTimeOffset.Now.AddMinutes(3);
+            _retryAt = DateTimeOffset.Now + AntigravityQuota.RetryInterval;
             if (read is null) return;
             if (read.Error is { } error && read.SignedIn)
             {
@@ -76,13 +108,13 @@ internal static class AntigravityQuotaSession
         catch (Exception ex)
         {
             _loginUnconfirmed = false;
-            _retryAt = DateTimeOffset.Now.AddMinutes(3);
+            _retryAt = DateTimeOffset.Now + AntigravityQuota.RetryInterval;
             App.Log("Cota do Antigravity: leitura falhou: " + ex.Message);
         }
         finally
         {
             Busy = false;
-            if (_ui is { } ui) ui.TryEnqueue(() => Changed?.Invoke()); else Changed?.Invoke();
+            if (_ui is { } ui) ui.TryEnqueue(() => { Check(); Changed?.Invoke(); }); else Changed?.Invoke();
         }
     }
 

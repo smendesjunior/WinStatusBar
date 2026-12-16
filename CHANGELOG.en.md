@@ -7,6 +7,14 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.8.2] - 2026-12-16 · build 20261216131320
+
+### Fixed
+
+- Antigravity now follows the selected quota refresh interval. In real-time mode, the bar checks usage every minute. Reset countdowns keep ticking between checks, and the bar checks again when a limit resets.
+- When several agents are running, Automatic mode now recognizes Antigravity in the foreground. The agent pill animates its app icon during a task. Pinning Qira also shows hybrid chat activity.
+- The agent menu animates working agents again. AI requests from the Actions menu now appear in the pill just like chat requests.
+
 ## [2.8.1] - 2026-12-16 · build 20261216122808
 
 ### Fixed

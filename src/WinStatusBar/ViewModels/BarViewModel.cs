@@ -22,7 +22,7 @@ public sealed class SessionItem
 }
 
 /// <summary>Linha do menu de agentes: "Automático" ou um agente instalado (Codex, Claude Code, IA local).</summary>
-public sealed class AgentOption
+public sealed record AgentOption
 {
     public required string Key { get; init; }           // auto | codex | claude | local
     public required string Name { get; init; }

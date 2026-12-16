@@ -1,3 +1,4 @@
+using System.Text.Json;
 using WinStatusBar.Core.Ai.Antigravity;
 using Xunit;
 
@@ -68,6 +69,48 @@ public class AntigravityQuotaTests
     }
 
     [Fact]
+    public void Renovacao_antecipa_a_leitura_mesmo_apos_reabrir_a_barra()
+    {
+        var reset = new DateTimeOffset(2026, 12, 16, 12, 30, 0, TimeSpan.Zero);
+        var snapshot = AntigravityQuota.Parse("""
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+                {"name":"Gemini Models","buckets":[
+                    {"window":"5h","remaining_fraction":0.6,"reset_time":"2026-12-16T17:00:00Z"},
+                    {"window":"weekly","remaining_fraction":0,"reset_time":"2026-12-16T09:30:00-03:00"}]}
+            ]}}}
+            """);
+        Assert.NotNull(snapshot);
+        var cached = JsonSerializer.Deserialize<AntigravityQuota.Snapshot>(JsonSerializer.Serialize(snapshot));
+        Assert.NotNull(cached);
+        cached = cached with { Updated = reset.AddSeconds(-30) };
+        Assert.False(AntigravityQuota.IsDue(cached, reset.AddTicks(-1)));
+        Assert.True(AntigravityQuota.IsDue(cached, reset));
+        // Se o agy ainda informar a janela anterior, o novo ciclo deve respeitar o intervalo normal.
+        Assert.False(AntigravityQuota.IsDue(cached with { Updated = reset }, reset.AddSeconds(1)));
+    }
+
+    [Fact]
+    public void Contagem_guardada_no_cache_nao_congela_apos_renovacao()
+    {
+        var cached = JsonSerializer.Deserialize<AntigravityQuota.Group>("""
+            {"Name":"Gemini","Models":"","Limit":"Limite de 5 horas","RemainingPercent":0,
+             "Refresh":"1h 30m","ResetTime":"2000-01-01T12:00:00Z"}
+            """);
+        Assert.NotNull(cached);
+        Assert.Null(cached.Refresh);
+    }
+
+    [Fact]
+    public void Contagem_diminui_sem_outra_consulta_e_nao_mostra_zero_antes_da_renovacao()
+    {
+        var reset = DateTimeOffset.UnixEpoch.AddHours(2);
+        Assert.Equal("2h 0m", AntigravityQuota.Countdown(reset, DateTimeOffset.UnixEpoch));
+        Assert.Equal("1h 59m", AntigravityQuota.Countdown(reset, DateTimeOffset.UnixEpoch.AddMinutes(1)));
+        Assert.Equal("0h 1m", AntigravityQuota.Countdown(reset, reset.AddSeconds(-5)));
+        Assert.Null(AntigravityQuota.Countdown(reset, reset));
+    }
+
+    [Fact]
     public void Painel_legado_exibe_horas_antes_de_dias()
     {
         var snapshot = AntigravityQuota.Parse("""
@@ -82,6 +125,8 @@ public class AntigravityQuotaTests
             """)!;
 
         Assert.Equal(new[] { "Gemini 5h", "Gemini 7d" }, snapshot.Groups.Select(AntigravityQuota.CompactLabel));
+        Assert.Equal(snapshot.Updated.AddHours(2), snapshot.Groups[0].ResetTime);
+        Assert.Equal(snapshot.Updated.AddHours(100), snapshot.Groups[1].ResetTime);
     }
 
     [Theory]

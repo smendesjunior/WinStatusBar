@@ -316,7 +316,7 @@ public partial class App : Application
         yield return ("cotas do Google", () => GoogleUsageSession.Install(_dispatcher!));
         yield return ("Gemini web", () => GeminiWebSession.Install(_dispatcher!));
         yield return ("créditos da Microsoft", () => MicrosoftCreditsSession.Install(_dispatcher!));
-        yield return ("Antigravity", () => AntigravityQuotaSession.Install(_dispatcher!)); // cota do Google Antigravity (tela /usage do agy, a cada 30 min)
+        yield return ("Antigravity", () => AntigravityQuotaSession.Install(_dispatcher!));
         yield return ("ponte do Codex", CodexBridgeHost.Start); // Claude, Gemini, Copilot e Qira no seletor de modelos do Codex
         yield return ("IAs no Codex", () =>
         {

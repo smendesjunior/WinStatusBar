@@ -12,7 +12,19 @@ namespace WinStatusBar.Core.Ai.Antigravity;
 public static class AntigravityQuota
 {
     /// <summary>Um grupo de modelos que divide o mesmo limite (ex.: "Gemini"; "Claude e GPT").</summary>
-    public sealed record Group(string Name, string Models, string Limit, double RemainingPercent, string? Refresh);
+    public sealed record Group(string Name, string Models, string Limit, double RemainingPercent, string? Refresh,
+        DateTimeOffset? ResetTime = null)
+    {
+        // O cache antigo e o painel interativo só informam um texto relativo.
+        public string? Refresh { get => ResetTime is { } reset ? Countdown(reset, DateTimeOffset.UtcNow) : field; init; } = Refresh;
+    }
+
+    internal static string? Countdown(DateTimeOffset reset, DateTimeOffset now)
+    {
+        if (reset <= now) return null;
+        long minutes = (long)Math.Ceiling((reset - now).TotalMinutes);
+        return FormattableString.Invariant($"{minutes / 60}h {minutes % 60}m");
+    }
 
     public static string LimitLabel(Group group) => group.Limit switch
     {
@@ -28,8 +40,10 @@ public static class AntigravityQuota
         _ => group.Name,
     };
 
-    private static List<Group> OrderWindows(List<Group> quotas)
-        => quotas.GroupBy(quota => quota.Name)
+    private static List<Group> NormalizeWindows(List<Group> quotas, DateTimeOffset updated)
+        => quotas.Select(q => q.ResetTime is null && q.Refresh is { } text && Duration(text) is { } left
+                ? q with { ResetTime = updated + left } : q)
+            .GroupBy(quota => quota.Name)
             .SelectMany(group => group.OrderBy(quota => LimitLabel(quota) switch
             {
                 "Limite de 5 horas" => 0,
@@ -51,7 +65,7 @@ public static class AntigravityQuota
         {
             if (!File.Exists(CacheFile)) return null;
             var snapshot = JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(CacheFile));
-            return snapshot is null ? null : snapshot with { Groups = OrderWindows(snapshot.Groups) };
+            return snapshot is null ? null : snapshot with { Groups = NormalizeWindows(snapshot.Groups, snapshot.Updated) };
         }
         catch { return null; }
     }
@@ -61,13 +75,32 @@ public static class AntigravityQuota
         try { Directory.CreateDirectory(Path.GetDirectoryName(CacheFile)!); File.WriteAllText(CacheFile, JsonSerializer.Serialize(snapshot)); } catch { }
     }
 
-    /// <summary>Com login: a cada 30 min (o limite é semanal). Sem login: a cada 3 min, para reconhecer logo o login
-    /// feito no agy (antes só relia em 30 min e a leitura "sem login" sobrevivia ao reinício).</summary>
-    public static TimeSpan RefreshInterval(Snapshot? snapshot)
-        => snapshot is { SignedIn: false } ? TimeSpan.FromMinutes(3) : TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(3);
 
-    public static bool IsDue(Snapshot? snapshot, DateTimeOffset now)
-        => snapshot is null || now - snapshot.Updated >= RefreshInterval(snapshot);
+    /// <summary>Segue o intervalo escolhido para as cotas, antecipando a leitura se alguma janela renovar antes.</summary>
+    public static TimeSpan RefreshInterval(Snapshot? snapshot, TimeSpan? interval = null)
+    {
+        if (snapshot is { SignedIn: false }) return RetryInterval;
+        var delay = interval ?? TimeSpan.FromMinutes(1);
+        if (snapshot is null) return delay;
+        foreach (var group in snapshot.Groups)
+        {
+            // O agy pode repetir uma renovação que já passou. Não repetir a consulta em laço nesse caso.
+            if (group.ResetTime is { } reset && reset > snapshot.Updated && reset - snapshot.Updated < delay)
+                delay = reset - snapshot.Updated;
+        }
+        return delay;
+    }
+
+    public static TimeSpan UntilRefresh(Snapshot? snapshot, DateTimeOffset now, TimeSpan? interval = null, DateTimeOffset? retryAt = null)
+    {
+        if (retryAt is { } retry) return retry - now;
+        if (snapshot is null || now < snapshot.Updated) return TimeSpan.Zero;
+        return RefreshInterval(snapshot, interval) - (now - snapshot.Updated);
+    }
+
+    public static bool IsDue(Snapshot? snapshot, DateTimeOffset now, TimeSpan? interval = null)
+        => UntilRefresh(snapshot, now, interval) <= TimeSpan.Zero;
 
     // ---------------------------------------------------------------- texto da tela
     private static readonly Regex Csi = new(@"\x1b\[[0-9;?<>=]*[ -/]*[@-~]", RegexOptions.Compiled);
@@ -90,16 +123,21 @@ public static class AntigravityQuota
         return Regex.Replace(name, @"\bGpt\b", "GPT");
     }
 
-    /// <summary>"167h 29m" → "6 d 23 h"; "3h 5m" → "3 h 5 min"; outros textos passam como vieram.</summary>
-    public static string ShortRefresh(string refresh)
+    private static TimeSpan? Duration(string refresh)
     {
-        var m = Regex.Match(refresh, @"(?:(\d+)\s*d\s*)?(?:(\d+)\s*h\s*)?(?:(\d+)\s*m)?", RegexOptions.IgnoreCase);
-        if (!m.Success || m.Length == 0) return refresh;
+        var m = Regex.Match(refresh, @"^(?:(\d{1,3})\s*d\s*)?(?:(\d{1,3})\s*h\s*)?(?:(\d{1,3})\s*m)?$", RegexOptions.IgnoreCase);
+        if (!m.Success || m.Length == 0) return null;
         int days = m.Groups[1].Success ? int.Parse(m.Groups[1].Value) : 0;
         int hours = m.Groups[2].Success ? int.Parse(m.Groups[2].Value) : 0;
         int minutes = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
-        days += hours / 24; hours %= 24;
-        return days > 0 ? $"{days} d {hours} h" : hours > 0 ? $"{hours} h {minutes} min" : $"{minutes} min";
+        return new TimeSpan(days, hours, minutes, 0);
+    }
+
+    /// <summary>"167h 29m" → "6 d 23 h"; "3h 5m" → "3 h 5 min"; outros textos passam como vieram.</summary>
+    public static string ShortRefresh(string refresh)
+    {
+        if (Duration(refresh) is not { } left) return refresh;
+        return left.Days > 0 ? $"{left.Days} d {left.Hours} h" : left.Hours > 0 ? $"{left.Hours} h {left.Minutes} min" : $"{left.Minutes} min";
     }
 
     private sealed record UsageResult(string? Status, UsageCommand? Command, string? Error);
@@ -131,16 +169,10 @@ public static class AntigravityQuota
             {
                 if (bucket is not { RemainingFraction: >= 0 and <= 1 } || bucket.RemainingFraction is not { } fraction) continue;
                 string limit = bucket.Window switch { "weekly" => "Limite semanal", "5h" => "Limite de 5 horas", _ => bucket.Name ?? "Limite" };
-                string? refresh = null;
-                if (bucket.ResetTime is { } reset)
-                {
-                    var remaining = reset > now ? reset - now : TimeSpan.Zero;
-                    refresh = FormattableString.Invariant($"{(int)remaining.TotalHours}h {remaining.Minutes}m");
-                }
-                quotas.Add(new(Pretty(name), models, limit, fraction * 100, refresh));
+                quotas.Add(new(Pretty(name), models, limit, fraction * 100, null, bucket.ResetTime));
             }
         }
-        return quotas.Count == 0 ? null : new(null, null, OrderWindows(quotas), now);
+        return quotas.Count == 0 ? null : new(null, null, NormalizeWindows(quotas, now), now);
     }
 
     /// <summary>Lê a saída estruturada do agy ou o painel interativo das versões anteriores.</summary>
@@ -184,7 +216,8 @@ public static class AntigravityQuota
             if (Regex.Match(line, @"^Refreshes in\s+(.+)$", RegexOptions.IgnoreCase) is { Success: true } rm) { Flush(rm.Groups[1].Value.Trim()); continue; }
         }
         if (remaining is not null) Flush(null);
-        return groups.Count == 0 ? null : new(account, plan, OrderWindows(groups), DateTimeOffset.Now);
+        var now = DateTimeOffset.Now;
+        return groups.Count == 0 ? null : new(account, plan, NormalizeWindows(groups, now), now);
     }
 
     /// <summary>A tela pede login (sem conta conectada no agy).</summary>

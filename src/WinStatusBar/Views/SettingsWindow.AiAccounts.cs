@@ -191,8 +191,7 @@ public sealed partial class SettingsWindow
 
     /// <summary>
     /// Google Antigravity: login próprio do agy (CLI oficial do Google), separado do Gemini da barra. Mostra a conta, o
-    /// plano e o limite semanal de cada grupo de modelos (lidos da tela /usage do agy); "Entrar" abre o login oficial
-    /// num terminal e "Instalar" abre o winget. Os modelos aparecem no seletor do Gemini e no do Codex.
+    /// plano e os limites de cada grupo de modelos. "Entrar" abre o login oficial num terminal e "Instalar" abre o winget.
     /// </summary>
     private void AddAntigravityCard(StackPanel accounts)
     {
@@ -205,7 +204,7 @@ public sealed partial class SettingsWindow
         card.Rows.Children.Add(AccountRow("", "Login no Antigravity (agy)", badge,
             Help("Login próprio do Antigravity CLI, separado do Gemini da barra (pode ser a mesma conta Google). Os modelos dele aparecem no seletor do Gemini no chat."), install));
         card.Rows.Children.Add(AccountRow("", "Cota por janela", quota,
-            Help("Consultada pelo agy a cada 30 min, sem gastar cota. Os modelos de cada grupo dividem o mesmo limite."), refresh));
+            Help("O agy consulta os limites sem gastar cota. O intervalo segue a opção Atualizar as cotas em Cotas e tarefas. No modo Tempo real, a consulta ocorre a cada minuto."), refresh));
 
         void Refresh()
         {

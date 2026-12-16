@@ -378,6 +378,13 @@ public sealed partial class BarWindow
 
     private AgentPrompt.ApiConfig ApiConfig() => new(_settings.Current.ApiKind, _settings.Current.ApiBaseUrl, AdditionalAiAccounts.ActiveKey(_settings.Current));
 
+    private string? BeginActivity(string id, T target, string? model, bool action = false)
+    {
+        var settings = _settings.Current;
+        string? provider = target == T.Api ? AdditionalAiAccounts.Providers.FirstOrDefault(p => p.Resource == settings.ApiCredentialResource)?.Id : null;
+        return _hub.ApiActivity.BeginRequest(id, target, model, provider, settings.ApiName, action);
+    }
+
     private string? _apiCatalogIdentity;
     private int _catalogGeneration;
     private async Task<AgentPrompt.Catalog> CatalogFor(T t, bool reload = false)
@@ -1801,17 +1808,7 @@ public sealed partial class BarWindow
         _commandGlow?.SetActive(true);
         UpdateSendIcon();
 
-        // Conversas da barra com IAs sem monitor próprio (API, Gemini, Copilot) entram no menu de agentes.
-        string? activityRun = target switch
-        {
-            T.Api => _hub.ApiActivity.Begin(conv.Id, AdditionalAiAccounts.Providers.FirstOrDefault(p => p.Resource == _settings.Current.ApiCredentialResource)?.Id ?? "custom",
-                _settings.Current.ApiName, model),
-            T.Gemini => _hub.ApiActivity.Begin(conv.Id, "gemini", "Gemini", model),
-            T.Copilot => _hub.ApiActivity.Begin(conv.Id, "copilot", "Microsoft Copilot", model),
-            T.Qira => _hub.ApiActivity.Begin(conv.Id, "qira", "Lenovo Qira", "híbrido"),
-            T.Antigravity => _hub.ApiActivity.Begin(conv.Id, "antigravity", "Google Antigravity", model),
-            _ => null,
-        };
+        string? activityRun = BeginActivity(conv.Id, target, model);
         var started = DateTime.Now;
         TimeSpan? firstText = null;
         string sentPrompt = prompt;

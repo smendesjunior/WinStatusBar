@@ -101,6 +101,7 @@ public sealed class MonitoringHub : IDisposable
         QiraChat = new ChatActivityProvider(ChatActivityProvider.App.Qira, () => _settings.Current.QiraEnabled);
         Activity.Add(QiraChat);
         Activity.Changed += (_, _) => QueueAgentRefresh();
+        ActiveDocumentContext.ForegroundChanged += QueueAgentRefresh;
         GoogleUsageSession.Changed += () => QueueAgentRefresh();
         MicrosoftCreditsSession.Changed += () => QueueAgentRefresh();
         AntigravityQuotaSession.Changed += () => QueueAgentRefresh();
@@ -153,6 +154,7 @@ public sealed class MonitoringHub : IDisposable
         Local.ExtraProcessNames = s.LocalServerProcesses;
         Network.ManualInterface = s.NetworkInterface;
         Codex.QuotaInterval = AppSettings.QuotaPoll(s.CodexQuotaIntervalMin);
+        AntigravityQuotaSession.SetInterval(Codex.QuotaInterval);
         // Uma escolha só para todas as IAs (Configurações › Cotas e tarefas).
         var web = AppSettings.WebQuotaInterval(s.CodexQuotaIntervalMin);
         GoogleUsageSession.SetInterval(web); MicrosoftCreditsSession.SetInterval(web);
@@ -188,6 +190,7 @@ public sealed class MonitoringHub : IDisposable
     {
         HardwareChanged();
         await Task.WhenAll(_settings.Current.CodexEnabled ? Codex.RefreshQuotaNowAsync() : Task.CompletedTask,
+            AntigravityQuotaSession.RefreshAsync(),
             _settings.Current.ClaudeEnabled ? Claude.RefreshUsageAsync(force: true) : Task.CompletedTask);
         QueueAgentRefresh();
     }
@@ -441,17 +444,14 @@ public sealed class MonitoringHub : IDisposable
         });
     }
 
-    private static AgentKind? ForegroundAgent()
+    private static string? ForegroundAgent()
     {
         try
         {
             GetWindowThreadProcessId(GetForegroundWindow(), out uint pid);
             if (pid == 0) return null;
             using var p = Process.GetProcessById((int)pid);
-            string n = p.ProcessName;
-            if (n.Contains("codex", StringComparison.OrdinalIgnoreCase) || n.Contains("chatgpt", StringComparison.OrdinalIgnoreCase)) return AgentKind.Codex;
-            if (n.Contains("claude", StringComparison.OrdinalIgnoreCase)) return AgentKind.Claude;
-            if (n.Equals("QuantumAI.Hub", StringComparison.OrdinalIgnoreCase)) return AgentKind.Qira;
+            return TaskActivityService.ForegroundKey(p.ProcessName);
         }
         catch { }
         return null;
@@ -476,18 +476,14 @@ public sealed class MonitoringHub : IDisposable
         }
         ImageSource? IconOf(AgentKind k) => k switch { AgentKind.Codex => vm.CodexIcon, AgentKind.Claude => vm.ClaudeIcon, AgentKind.Api => null, AgentKind.Qira => ExtraLogo("qira"), _ => vm.LocalIcon };
 
-        var all = Activity.AllSessions().Where(x => x.Kind != AgentKind.Api || !s.DisabledApiActivityProviders.Contains(x.ProviderId ?? "custom")).ToList();
+        var all = Activity.AllSessions().Where(x => x.Kind != AgentKind.Api ||
+            (!s.DisabledApiActivityProviders.Contains(x.ProviderId ?? "custom") && (x.ProviderId != "qira" || s.QiraEnabled))).ToList();
         AgentKind? pinnedKind = s.PinnedSession switch { "codex" => AgentKind.Codex, "claude" => AgentKind.Claude, "local" => AgentKind.Local, "qira" => AgentKind.Qira, _ => null };
         // Servidor local ocioso não disputa a barra no modo automático, mas aparece se "IA local" for escolhida.
         var candidates = all.Where(x => (pinnedKind == AgentKind.Local || !(x.Kind == AgentKind.Local && x.State == AgentState.Idle))
             && (x.State != AgentState.Idle || DateTimeOffset.Now - x.LastActivity < TimeSpan.FromHours(2) || x.Kind == pinnedKind)).ToList();
         var foreground = ForegroundAgent(); // uma consulta de processo por atualização (o menu de agentes usa a mesma)
-        var priority = TaskActivityService.ChoosePriority(candidates, s.PinnedSession, foreground);
-        // Agente escolhido explicitamente, mas sem nenhuma sessão: mostra o próprio agente ocioso (não troca para outro).
-        if (pinnedKind is not null && priority is not null && priority.Kind != pinnedKind) priority = null;
-        // IA adicional escolhida no menu ("ai:gemini", "ai:deepseek"…): a conversa mais relevante desse serviço feita na barra.
-        if (s.PinnedSession is { } pin && pin.StartsWith("ai:", StringComparison.Ordinal))
-            priority = TaskActivityService.ChoosePriority(all.Where(x => x.Kind == AgentKind.Api && x.ProviderId == pin[3..]), "auto", null);
+        var priority = TaskActivityService.ChooseByKey(candidates, s.PinnedSession, foreground);
         Priority = priority;
         KnownProjectDirs = candidates.Select(x => x.ProjectDir).Where(d => !string.IsNullOrWhiteSpace(d)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         BuildAgentOptions(all, s, IconOf, candidates, foreground);
@@ -500,7 +496,7 @@ public sealed class MonitoringHub : IDisposable
         vm.AgentTintOpacity = 0;
         vm.AgentActive = emphasizeAgent;
         vm.TaskRunning = priority?.State is AgentState.Running or AgentState.WaitingResponse;
-        bool working = IsWorking(priority);
+        bool working = priority?.IsWorking == true;
         vm.ClaudeWorking = working && priority?.Kind == AgentKind.Claude;
         vm.CodexWorking = working && priority?.Kind == AgentKind.Codex;
         vm.AgentOllama = (priority?.Kind == AgentKind.Local || priority is null && pinnedKind == AgentKind.Local)
@@ -671,31 +667,31 @@ public sealed class MonitoringHub : IDisposable
         return (_codexInstalled, _claudeInstalled, _localInstalled || Local.ServerDisplay is not null);
     }
 
-    private void BuildAgentOptions(IReadOnlyList<AgentSession> all, AppSettings s, Func<AgentKind, ImageSource?> iconOf, List<AgentSession> candidates, AgentKind? foreground)
+    private void BuildAgentOptions(IReadOnlyList<AgentSession> all, AppSettings s, Func<AgentKind, ImageSource?> iconOf, List<AgentSession> candidates, string? foreground)
     {
         var vm = ViewModel;
         bool privacy = s.PrivacyMode;
         // Escolha antiga de uma sessão específica: marca o agente dessa sessão (ou Automático, se ela não existir mais).
         string selected = s.PinnedSession is "codex" or "claude" or "local" or "qira" ? s.PinnedSession
             : s.PinnedSession?.StartsWith("ai:", StringComparison.Ordinal) == true ? s.PinnedSession
-            : all.FirstOrDefault(x => x.Id == s.PinnedSession)?.Kind.Key() ?? "auto";
+            : all.FirstOrDefault(x => x.Id == s.PinnedSession)?.AgentKey ?? "auto";
         var (codexOk, claudeOk, localOk) = InstalledAgents();
         var options = new List<AgentOption>();
 
-        var autoPick = TaskActivityService.ChoosePriority(candidates.Where(x => !(x.Kind == AgentKind.Local && x.State == AgentState.Idle)), "auto", foreground);
+        var autoPick = TaskActivityService.ChooseByKey(candidates.Where(x => !(x.Kind == AgentKind.Local && x.State == AgentState.Idle)), "auto", foreground);
         options.Add(new AgentOption
         {
             Key = "auto", Name = global::WinStatusBar.Services.Localization.T("Automático"), Glyph = "",
             Title = autoPick is null ? global::WinStatusBar.Services.Localization.T("Nenhuma tarefa em andamento")
                 : privacy ? $"Mostraria: {autoPick.DisplayAgent}" : $"Mostraria: {autoPick.DisplayAgent} — {Formatters.Truncate(autoPick.DisplayTitle, 60)}",
             Caption = global::WinStatusBar.Services.Localization.T("Prioriza pedidos de autorização ou resposta, depois tarefas em execução e a atividade mais recente"),
-            State = string.Empty, DotBrush = DotBrush(AgentState.Idle), IsSelected = selected == "auto", Working = IsWorking(autoPick),
+            State = string.Empty, DotBrush = DotBrush(AgentState.Idle), IsSelected = selected == "auto", Working = autoPick?.IsWorking == true,
         });
 
         void AddAgent(AgentKind kind, bool installed, bool enabled)
         {
             if (!installed || !enabled) return;
-            var sessions = all.Where(x => x.Kind == kind).ToList();
+            var sessions = all.Where(x => x.AgentKey == kind.Key()).ToList();
             var top = TaskActivityService.ChoosePriority(sessions, "auto", null);
             options.Add(new AgentOption
             {
@@ -706,7 +702,7 @@ public sealed class MonitoringHub : IDisposable
                 State = (top?.State ?? AgentState.Idle).ToPt(), DotBrush = DotBrush(top?.State ?? AgentState.Idle),
                 Detail = sessions.Count == 0 ? string.Empty : $"{sessions.Count} {(sessions.Count == 1 ? "sessão" : "sessões")} · {Relative(top!.LastActivity)}",
                 Quota = kind switch { AgentKind.Codex => QuotaLine(Codex.Quota, s), AgentKind.Claude => QuotaLine(Claude.Quota, s), _ => string.Empty },
-                IsSelected = selected == kind.Key(), Working = IsWorking(top),
+                IsSelected = selected == kind.Key(), Working = top?.IsWorking == true,
             }.WithRight(RightColumn(kind, top, s)));
         }
         AddAgent(AgentKind.Codex, codexOk, s.CodexEnabled);
@@ -727,7 +723,7 @@ public sealed class MonitoringHub : IDisposable
                 Caption = top is null ? "Disponível no chat da barra" : top.Caption ?? "",
                 State = (top?.State ?? AgentState.Idle).ToPt(), DotBrush = DotBrush(top?.State ?? AgentState.Idle),
                 Detail = sessions.Count == 0 ? string.Empty : $"{sessions.Count} {(sessions.Count == 1 ? "conversa" : "conversas")} · {Relative(top!.LastActivity)}",
-                Quota = ExtraQuota(id), IsSelected = selected == "ai:" + id, Working = IsWorking(top),
+                Quota = ExtraQuota(id), IsSelected = selected == "ai:" + id, Working = top?.IsWorking == true,
             }.WithRight(ExtraRight(id, top)));
         }
         // API própria (endereço configurado pela pessoa): conversas individuais, como antes.
@@ -735,7 +731,7 @@ public sealed class MonitoringHub : IDisposable
             options.Add(new AgentOption { Key = session.Id, Name = session.DisplayAgent, Glyph = "\uE99A",
                 Title = privacy ? "Conversa na barra" : session.DisplayTitle, Caption = session.Caption ?? "",
                 State = session.State.ToPt(), DotBrush = DotBrush(session.State), Detail = Relative(session.LastActivity),
-                IsSelected = s.PinnedSession == session.Id });
+                IsSelected = s.PinnedSession == session.Id, Working = session.IsWorking });
 
         // Ordem escolhida nas Configurações (arrastável); "Automático" fica sempre no topo.
         int Rank(AgentOption o) { string k = o.Key.StartsWith("ai:", StringComparison.Ordinal) ? o.Key[3..] : o.Key; int i = s.AiOrder.IndexOf(k); return i < 0 ? 1000 : i; }
@@ -922,6 +918,12 @@ public sealed class MonitoringHub : IDisposable
     private static ImageSource? ExtraLogo(string id)
     {
         if (ExtraLogos.TryGetValue(id, out var cached)) return cached;
+        if (id == "antigravity")
+        {
+            string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Programs", "antigravity", "Antigravity.exe");
+            return ExtraLogos[id] = (File.Exists(exe) ? IconService.ShellIcon(exe) : null) ?? ExtraLogo("gemini");
+        }
         string path = Path.Combine(AppContext.BaseDirectory, "Assets", "AgentLogos", id + ".svg");
         return ExtraLogos[id] = File.Exists(path) ? IconService.LogoSvg(IconService.BarLogoSize, new Uri(path)) : null;
     }
@@ -947,7 +949,7 @@ public sealed class MonitoringHub : IDisposable
         // Copilot: configurado quando há login no Copilot da barra.
         if (CopilotWebSession.SignedIn) list.Add(("copilot", "Microsoft Copilot", ExtraLogo("copilot")));
         if (AntigravityQuotaSession.Installed || AntigravityActivity.Sessions.Count > 0)
-            list.Add(("antigravity", "Google Antigravity", ExtraLogo("gemini")));
+            list.Add(("antigravity", "Google Antigravity", ExtraLogo("antigravity")));
         return _extraAis = list;
     }
 
@@ -989,9 +991,6 @@ public sealed class MonitoringHub : IDisposable
     }
 
     /// <summary>Escolha feita no menu da barra: "auto", "codex", "claude", "local" ou "ai:&lt;serviço&gt;".</summary>
-    /// <summary>Trabalhando de fato (não parada à espera de autorização ou resposta da pessoa, nem observação antiga).</summary>
-    private static bool IsWorking(AgentSession? s) => s is { State: AgentState.Running or AgentState.WaitingResponse, ObservationStale: false };
-
     public void SelectAgent(string key)
     {
         _settings.Current.PinnedSession = key;
@@ -1065,6 +1064,7 @@ public sealed class MonitoringHub : IDisposable
 
     public void Dispose()
     {
+        ActiveDocumentContext.ForegroundChanged -= QueueAgentRefresh;
         _briefing?.Dispose();
         _cts?.Cancel();
         Local.Dispose();
@@ -1101,10 +1101,8 @@ internal static class AgentOptionRight
         // Um anel só fica na coluna da direita, alinhado com o segundo anel dos demais serviços.
         var (r1, r2) = r.Ring2 is null && r.Ring1 is not null ? (null, r.Ring1) : (r.Ring1, r.Ring2);
         string when = o.Detail.Contains('·') ? o.Detail[(o.Detail.LastIndexOf('·') + 1)..].Trim() : o.Detail;
-        return new()
+        return o with
         {
-            Key = o.Key, Name = o.Name, Icon = o.Icon, Glyph = o.Glyph, Title = o.Title, Caption = o.Caption, State = o.State,
-            DotBrush = o.DotBrush, Detail = o.Detail, Quota = o.Quota, IsSelected = o.IsSelected,
             Status = r.Status, StatusForeground = B(r.Foreground), StatusBackground = B(r.Background), NeedsSetup = r.NeedsSetup,
             Line1 = o.State + " · " + o.Title + (when.Length > 0 ? " · " + when : ""),
             // Resumo breve da última tarefa (andamento ou desfecho), só quando há atividade dessa IA.

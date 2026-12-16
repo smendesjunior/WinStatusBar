@@ -19,35 +19,38 @@ public sealed class TaskActivityService
         _providers.Where(p => EnabledKinds.Contains(p.Kind)).SelectMany(p => p.Sessions)
             .OrderBy(s => Rank(s.State)).ThenByDescending(s => s.LastActivity).ToList();
 
+    public static AgentSession? ChoosePriority(IEnumerable<AgentSession> sessions, string? pinned, AgentKind? foreground)
+        => ChooseByKey(sessions, pinned, foreground?.Key());
+
+    public static string? ForegroundKey(string processName)
+    {
+        if (processName.Contains("codex", StringComparison.OrdinalIgnoreCase) || processName.Contains("chatgpt", StringComparison.OrdinalIgnoreCase)) return "codex";
+        if (processName.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "claude";
+        if (processName.Equals("QuantumAI.Hub", StringComparison.OrdinalIgnoreCase)) return "qira";
+        if (processName.Equals("Antigravity", StringComparison.OrdinalIgnoreCase)) return "ai:antigravity";
+        return null;
+    }
+
     /// <summary>
     /// Prioridade: sessão fixada → espera por autorização/resposta → executando → concluída/erro recente → ociosa recente.
     /// Empates favorecem o agente cujo aplicativo está em primeiro plano e, depois, a atividade mais recente.
     /// </summary>
-    public static AgentSession? ChoosePriority(IEnumerable<AgentSession> sessions, string? pinned, AgentKind? foreground)
+    public static AgentSession? ChooseByKey(IEnumerable<AgentSession> sessions, string? pinned, string? foreground)
     {
-        var list = sessions.ToList();
-        if (list.Count == 0) return null;
         if (!string.IsNullOrWhiteSpace(pinned) && pinned != "auto")
         {
-            var byId = list.FirstOrDefault(s => s.Id == pinned);
-            if (byId is not null) return byId;
-            AgentKind? kind = pinned.Equals("codex", StringComparison.OrdinalIgnoreCase) ? AgentKind.Codex
-                : pinned.Equals("claude", StringComparison.OrdinalIgnoreCase) ? AgentKind.Claude
-                : pinned.Equals("local", StringComparison.OrdinalIgnoreCase) ? AgentKind.Local
-                : pinned.Equals("qira", StringComparison.OrdinalIgnoreCase) ? AgentKind.Qira : null;
-            if (kind is not null)
-            {
-                var k = list.Where(s => s.Kind == kind).OrderBy(s => Rank(s.State)).ThenByDescending(s => s.LastActivity).FirstOrDefault();
-                if (k is not null) return k;
-            }
+            if (pinned is "codex" or "claude" or "local" or "qira" || pinned.StartsWith("ai:", StringComparison.Ordinal))
+                sessions = sessions.Where(s => s.AgentKey == pinned);
+            else if (sessions.FirstOrDefault(s => s.Id == pinned) is { } byId) return byId;
         }
-        return list
+        return sessions
             .OrderBy(s => Rank(s.State))
+            .ThenBy(s => s.ObservationStale)
             // Inferência local em andamento é o que está de fato processando na máquina: vence empates entre "Executando".
             .ThenByDescending(s => s.Kind == AgentKind.Local && s.State == AgentState.Running)
-            .ThenByDescending(s => foreground is not null && s.Kind == foreground)
+            .ThenByDescending(s => foreground is not null && s.AgentKey == foreground)
             .ThenByDescending(s => s.LastActivity)
-            .First();
+            .FirstOrDefault();
     }
 
     internal static int Rank(AgentState s) => s switch

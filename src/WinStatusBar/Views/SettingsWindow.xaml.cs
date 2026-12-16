@@ -274,8 +274,7 @@ public sealed partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// Uma linha de atualização para todas as IAs: a escolha vale para Codex e Claude (tempo real = a cada resposta) e,
-    /// no mínimo a cada 5 min, para Gemini, Copilot e Qira; abaixo, o último valor lido de cada uma.
+    /// Intervalo compartilhado das cotas e última leitura de cada serviço.
     /// </summary>
     private void UpdateClaudeQuotaText()
     {
@@ -298,15 +297,19 @@ public sealed partial class SettingsWindow : Window
         };
         if (GoogleUsageSession.Current is { SignedIn: true } g)
             lines.Add($"Gemini: atual {(g.CurrentPercent is { } c ? $"{Math.Round(100 - c):0} %" : "—")} · semana {(g.WeeklyPercent is { } wk ? $"{Math.Round(100 - wk):0} %" : "—")} · lido às {g.Updated.LocalDateTime:HH:mm}");
+        if (AntigravityQuotaSession.Fresh is { } ag)
+            lines.Add(Core.Ai.Antigravity.AntigravityQuota.MenuText(ag, remaining: true) + $" · lido às {ag.Updated.LocalDateTime:HH:mm}");
         if (MicrosoftCreditsSession.Current is { SignedIn: true, Total: > 0 } m)
             lines.Add($"Copilot: {m.Remaining} de {m.Total} créditos · lido às {m.Updated.LocalDateTime:HH:mm}");
         if (WinStatusBar.Core.Ai.QiraBridge.CurrentQuota is { Limit: > 0 } qira)
             lines.Add($"Qira: {qira.Limit - qira.Used} de {qira.Limit} créditos · lido às {qira.Updated.LocalDateTime:HH:mm}");
-        lines.Add(minutes <= 0 ? "Tempo real: Codex e Claude a cada resposta; Gemini, Copilot e Qira a cada 5 min (lidos nas páginas das contas)."
-            : $"A cada {minutes} min" + (minutes < 5 ? "; Gemini, Copilot e Qira a cada 5 min (mínimo)." : " para todas as IAs."));
+        lines.Add(minutes <= 0 ? "No modo Tempo real, Codex e Claude atualizam a cada resposta, Antigravity a cada minuto e Gemini, Copilot e Qira a cada 5 min."
+            : $"A cada {minutes} min" + (minutes < 5 ? ". Gemini, Copilot e Qira atualizam a cada 5 min (mínimo)." : " para todas as IAs."));
         CodexQuotaText.Text = string.Join("\n", lines);
-        RefreshClaudeButton.IsEnabled = ClaudeSwitch.IsOn || CodexSwitch.IsOn;
+        RefreshClaudeButton.IsEnabled = CanRefreshQuotas;
     }
+
+    private bool CanRefreshQuotas => ClaudeSwitch.IsOn || CodexSwitch.IsOn || AntigravityQuotaSession.Installed;
 
     private static int IntervalOf(ComboBox box) => int.TryParse(Tag(box), out var m) ? m : 0;
 
@@ -325,9 +328,7 @@ public sealed partial class SettingsWindow : Window
         TintSlider.IsEnabled = Tag(BackdropBox) is not ("Solid" or "Adaptive");
         ShowTaskSwitch.IsEnabled = !PrivacySwitch.IsOn;
         LocalProcessesBox.IsEnabled = LocalSwitch.IsOn;
-        // O intervalo e a forma de mostrar valem para todas as IAs (Gemini, Copilot e Qira também têm cotas): ficam sempre
-        // disponíveis. "Atualizar cotas agora" consulta só o Codex e o Claude.
-        RefreshClaudeButton.IsEnabled = ClaudeSwitch.IsOn || CodexSwitch.IsOn;
+        RefreshClaudeButton.IsEnabled = CanRefreshQuotas;
         GpuUtilSwitch.IsEnabled = !LocalSwitch.IsOn && Tag(GpuPercentBox) != "Utilization";
         ScaleValueText.Text = $"{ScaleSlider.Value:0}%";
         TintValueText.Text = TintSlider.Value == 0 ? global::WinStatusBar.Services.Localization.T("Padrão do Windows") : $"{TintSlider.Value:0}%";

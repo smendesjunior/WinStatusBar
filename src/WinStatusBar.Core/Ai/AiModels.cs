@@ -52,6 +52,14 @@ public sealed class AgentSession
     public string? PlanSteps { get; set; }
     public string? TurnId { get; set; }
     public string? ProviderId { get; init; }
+    /// <summary>Mesma chave usada na pílula e no menu, independentemente da origem da atividade.</summary>
+    public string AgentKey => Kind != AgentKind.Api ? Kind.Key() : ProviderId switch
+    {
+        "qira" => "qira",
+        null or "custom" => Id,
+        _ => "ai:" + ProviderId,
+    };
+    public bool IsWorking => !ObservationStale && State is AgentState.Running or AgentState.WaitingResponse;
     public string ObservationSource { get; set; } = "Eventos locais";
     public bool ObservationStale { get; set; }
     public bool ScopeChanged { get; set; }

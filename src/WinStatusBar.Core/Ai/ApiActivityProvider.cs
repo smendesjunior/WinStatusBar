@@ -8,15 +8,27 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
     public AgentKind Kind => AgentKind.Api;
     public event EventHandler? SessionsChanged;
     public IReadOnlyList<AgentSession> Sessions { get { lock (_gate) return _sessions.Values.Select(s => s.Clone()).ToList(); } }
-    public string Begin(string conversation, string provider, string name, string? model)
+    // Chat e Ações compartilham os mesmos provedores. Codex, Claude e IA local já têm monitores próprios.
+    public string? BeginRequest(string conversation, AgentPrompt.Target target, string? model, string? apiProvider, string apiName, bool action = false)
+        => target switch
+        {
+            AgentPrompt.Target.Api => Begin(conversation, apiProvider ?? "custom", apiName, model, action),
+            AgentPrompt.Target.Gemini => Begin(conversation, "gemini", "Gemini", model, action),
+            AgentPrompt.Target.Copilot => Begin(conversation, "copilot", "Microsoft Copilot", model, action),
+            AgentPrompt.Target.Qira => Begin(conversation, "qira", "Lenovo Qira", "híbrido", action),
+            AgentPrompt.Target.Antigravity => Begin(conversation, "antigravity", "Google Antigravity", model, action),
+            _ => null,
+        };
+
+    public string Begin(string conversation, string provider, string name, string? model, bool action = false)
     {
         string run = Guid.NewGuid().ToString("N");
         lock (_gate)
         {
             _sessions[conversation] = new AgentSession { Kind = Kind, Id = "api:" + conversation, ProviderId = provider,
-                AgentName = name, Title = "Conversa na barra", Model = model, TurnId = run, State = AgentState.WaitingResponse,
+                AgentName = name, Title = action ? "Ação na barra" : "Conversa na barra", Model = model, TurnId = run, State = AgentState.WaitingResponse,
                 Caption = "Solicitação enviada · aguardando resposta", StartedAt = DateTimeOffset.Now, LastActivity = DateTimeOffset.Now,
-                ObservationSource = "Requisição do chat da barra" };
+                ObservationSource = action ? "Menu Ações da barra" : "Requisição do chat da barra" };
             foreach (var old in _sessions.Where(x => x.Key != conversation && !x.Value.State.IsActive() && DateTimeOffset.Now - x.Value.LastActivity > TimeSpan.FromHours(12)).Select(x => x.Key).ToList()) _sessions.Remove(old);
         }
         SessionsChanged?.Invoke(this, EventArgs.Empty); return run;

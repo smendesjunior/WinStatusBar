@@ -161,4 +161,43 @@ public class ExecutionTrackingTests
         Assert.Equal(AgentState.Error, p.Sessions.Single(s => s.Id == "api:a").State);
         Assert.Equal(AgentState.WaitingResponse, p.Sessions.Single(s => s.Id == "api:b").State);
     }
+
+    [Theory]
+    [InlineData(AgentPrompt.Target.Antigravity, "antigravity", false, null, AgentState.Completed)]
+    [InlineData(AgentPrompt.Target.Gemini, "gemini", true, "cancelled", AgentState.Interrupted)]
+    [InlineData(AgentPrompt.Target.Qira, "qira", false, "error", AgentState.Error)]
+    [InlineData(AgentPrompt.Target.Copilot, "copilot", false, null, AgentState.Completed)]
+    [InlineData(AgentPrompt.Target.Api, "deepseek", false, null, AgentState.Completed)]
+    [InlineData(AgentPrompt.Target.Api, "grok", false, null, AgentState.Completed)]
+    [InlineData(AgentPrompt.Target.Api, "custom", true, null, AgentState.Interrupted)]
+    public void ActionTracksTheSelectedProviderWithoutReplacingChat(AgentPrompt.Target target, string provider,
+        bool cancelled, string? error, AgentState expected)
+    {
+        var activity = new ApiActivityProvider();
+        activity.Begin("chat", "gemini", "Gemini", null);
+        var run = Assert.IsType<string>(activity.BeginRequest("action", target, "model", provider == "custom" ? null : provider, "API", action: true));
+        AgentSession Action() => activity.Sessions.Single(s => s.Id == "api:action");
+        Assert.Equal(provider, Action().ProviderId);
+        Assert.Equal("Ação na barra", Action().Title);
+        Assert.True(Action().State.IsActive());
+        Assert.True(Action().IsWorking);
+        activity.Receiving("action", run);
+        Assert.Equal(AgentState.Running, Action().State);
+        Assert.True(Action().IsWorking);
+        activity.End("action", run, cancelled, error);
+        Assert.Equal(expected, Action().State);
+        Assert.False(Action().IsWorking);
+        Assert.Equal(AgentState.WaitingResponse, activity.Sessions.Single(s => s.Id == "api:chat").State);
+    }
+
+    [Theory]
+    [InlineData(AgentPrompt.Target.Local)]
+    [InlineData(AgentPrompt.Target.Codex)]
+    [InlineData(AgentPrompt.Target.Claude)]
+    public void ActionDoesNotDuplicateNativeMonitors(AgentPrompt.Target target)
+    {
+        var activity = new ApiActivityProvider();
+        Assert.Null(activity.BeginRequest("action", target, null, null, "", action: true));
+        Assert.Empty(activity.Sessions);
+    }
 }

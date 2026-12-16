@@ -35,12 +35,40 @@ public class QuotaRecoveryTests
     public void AntigravitySignedOutIsCheckedAgainSoonSoLoginIsRecognized()
     {
         var now = DateTimeOffset.Now;
-        var signedOut = new AntigravityQuota.Snapshot(null, null, [], now.AddMinutes(-4), SignedIn: false, Error: "sem login");
-        var signedIn = new AntigravityQuota.Snapshot("a@b.com", null, [new("Gemini", "", "Limite", 90, null)], now.AddMinutes(-4));
-        Assert.True(AntigravityQuota.IsDue(signedOut, now));
-        Assert.False(AntigravityQuota.IsDue(signedIn, now));
-        Assert.True(AntigravityQuota.IsDue(signedIn with { Updated = now.AddMinutes(-31) }, now));
+        var signedOut = new AntigravityQuota.Snapshot(null, null, [], now, SignedIn: false, Error: "sem login");
+        Assert.False(AntigravityQuota.IsDue(signedOut, now.AddSeconds(179)));
+        Assert.True(AntigravityQuota.IsDue(signedOut, now.AddMinutes(3)));
         Assert.True(AntigravityQuota.IsDue(null, now));
+    }
+
+    [Fact]
+    public void AntigravityRealTimeReadsAgainAfterOneMinute()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = new AntigravityQuota.Snapshot(null, null, [new("Gemini", "", "Limite", 90, null)], now);
+        Assert.False(AntigravityQuota.IsDue(snapshot, now.AddSeconds(59)));
+        Assert.True(AntigravityQuota.IsDue(snapshot, now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void AntigravityRecalculatesTheWaitFromTheLastReadingWhenTheIntervalChanges()
+    {
+        var read = DateTimeOffset.UnixEpoch;
+        var snapshot = new AntigravityQuota.Snapshot(null, null, [new("Gemini", "", "Limite", 90, null)], read);
+        var now = read.AddMinutes(4).AddSeconds(57);
+        Assert.Equal(TimeSpan.FromSeconds(3), AntigravityQuota.UntilRefresh(snapshot, now, TimeSpan.FromMinutes(5)));
+        Assert.False(AntigravityQuota.IsDue(snapshot, now, TimeSpan.FromMinutes(15)));
+        Assert.True(AntigravityQuota.IsDue(snapshot, now, TimeSpan.FromMinutes(2)));
+    }
+
+    [Fact]
+    public void AntigravityFailedReadRespectsTheRetryEvenWithExpiredWindows()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var snapshot = new AntigravityQuota.Snapshot(null, null, [new("Gemini", "", "Limite", 0, null, now)], now.AddMinutes(-10));
+        var retry = now.AddMinutes(3);
+        Assert.Equal(TimeSpan.FromMinutes(3), AntigravityQuota.UntilRefresh(snapshot, now, retryAt: retry));
+        Assert.Equal(TimeSpan.Zero, AntigravityQuota.UntilRefresh(snapshot, retry, retryAt: retry));
     }
 
     [Fact]
