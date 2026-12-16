@@ -334,6 +334,10 @@ public sealed partial class BarWindow : Window
         // A largura mínima dos textos (StabilizeTextWidths) fica como está: zerá-la aqui, a cada 3 s, desfazia a estabilização.
         double left = 0, right = 0;
         Button[] quotaButtons = [CodexQuotaButton, ClaudeQuotaButton, GeminiQuotaButton, AntigravityQuotaButton, CopilotQuotaButton, QiraQuotaButton];
+        // Colunas consecutivas no mesmo lado não têm separador. Afaste só o grupo, independentemente da ordem das IAs.
+        bool quotasAfterPill = AgentModule.Visibility == Visibility.Visible && QuotasModule.Visibility == Visibility.Visible
+            && AgentModule.Parent == QuotasModule.Parent && Grid.GetColumn(QuotasModule) == Grid.GetColumn(AgentModule) + 1
+            && QuotasModule.Children.OfType<Button>().Any(b => b.Visibility == Visibility.Visible);
         // Pedido de 15/11/2026: a tarefa (progresso) é sempre o maior bloco da barra. Ela conta a largura do maior módulo
         // visível mais 24 (no mínimo 120) e ainda estica para ocupar a sobra; módulos no "…" não contam.
         double taskFloor = 120;
@@ -365,6 +369,7 @@ public sealed partial class BarWindow : Window
         {
             var (gap, padding, innerGap, shortcutWidth, ratio) = steps[i];
             _moduleGap = gap;
+            QuotasModule.Margin = new Thickness(quotasAfterPill ? gap + 2 : 0, 0, 0, 0);
             foreach (var grid in new[] { ModulesGrid, RightModulesGrid })
                 foreach (var separator in grid.Children.OfType<Rectangle>()) separator.Margin = new Thickness(gap / 2, 0, gap / 2, 0);
             foreach (var module in new[] { NetworkModule, CpuModule, RamModule, GpuModule, BatteryModule })

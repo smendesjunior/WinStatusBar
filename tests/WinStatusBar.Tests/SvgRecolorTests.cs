@@ -5,6 +5,28 @@ namespace WinStatusBar.Tests;
 
 public class SvgRecolorTests
 {
+    [Theory]
+    [InlineData("AntigravityQuotaButton", "antigravity")]
+    [InlineData("GeminiQuotaButton", "gemini")]
+    [InlineData("CopilotQuotaButton", "copilot")]
+    [InlineData("QiraQuotaButton", "qira")]
+    public void QuotaIconsUseTheirOwnThemeAwareGlyph(string button, string logo)
+    {
+        var xaml = System.Xml.Linq.XDocument.Parse(RepoSource.Read("src", "WinStatusBar", "Views", "BarWindow.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        System.Xml.Linq.XNamespace services = "using:WinStatusBar.Services";
+        var quota = Assert.Single(xaml.Descendants(), e => (string?)e.Attribute(x + "Name") == button);
+        var image = Assert.Single(quota.Descendants(), e => e.Name.LocalName == "Image");
+        Assert.Equal(logo, (string?)image.Attribute(services + "ThemeIcon.MonoLogo"));
+        var svg = RepoSource.Read("src", "WinStatusBar", "Assets", "AgentLogos", logo + ".svg");
+        foreach (string color in new[] { "#1B1B1B", "#FFFFFF" })
+        {
+            var mono = SvgRecolor.Monochrome(svg, color);
+            Assert.Contains($"fill=\"{color}\"", mono);
+            Assert.DoesNotContain("fill=\"url(", mono);
+        }
+    }
+
     [Fact]
     public void EveryVisiblePaintBecomesOneColor()
     {

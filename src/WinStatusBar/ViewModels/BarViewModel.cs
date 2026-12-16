@@ -294,7 +294,6 @@ public sealed class BarViewModel : ObservableObject
     private string _agL1 = "Antigravity 5h", _agV1 = "—", _agL2 = "Antigravity 7d", _agV2 = "—", _agTip = "";
     private Visibility _agVisible = Visibility.Collapsed;
     /// <summary>Google Antigravity: janelas de cota consultadas pelo agy.</summary>
-    public ImageSource? AntigravityQuotaIcon => global::WinStatusBar.Services.IconService.AntigravityIcon();
     public string AntigravityLabel1 { get => _agL1; set => Set(ref _agL1, value); }
     public string AntigravityValue1 { get => _agV1; set => Set(ref _agV1, value); }
     public string AntigravityLabel2 { get => _agL2; set => Set(ref _agL2, value); }

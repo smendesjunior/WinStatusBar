@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.8.4] - 2026-12-16 · compilação 20261216134650
+
+### Correções
+
+- As cotas do Antigravity usam o glifo monocromático que acompanha o tema da barra. A pílula de atividade mantém o cone colorido animado.
+- A primeira cota ganha mais espaço quando aparece logo após a pílula. A distância entre as demais cotas permanece igual.
+
 ## [2.8.3] - 2026-12-16 · compilação 20261216133835
 
 ### Correções

@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.8.4] - 2026-12-16 · build 20261216134650
+
+### Fixed
+
+- The Antigravity quota icon is now monochrome and follows the bar theme. The activity pill keeps its animated color logo.
+- The first quota now has more space when it sits directly after the activity pill. Spacing between quotas stays the same.
+
 ## [2.8.3] - 2026-12-16 · build 20261216133835
 
 ### Fixed
