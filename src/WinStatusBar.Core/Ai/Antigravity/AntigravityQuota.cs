@@ -33,12 +33,26 @@ public static class AntigravityQuota
         _ => group.Limit,
     };
 
-    public static string CompactLabel(Group group) => LimitLabel(group) switch
+    private static string WindowSuffix(Group group) => LimitLabel(group) switch
     {
-        "Limite semanal" => group.Name + " 7d",
-        "Limite de 5 horas" => group.Name + " 5h",
-        _ => group.Name,
+        "Limite semanal" => " 7d",
+        "Limite de 5 horas" => " 5h",
+        _ => "",
     };
+
+    // A barra identifica o serviço. Os detalhes identificam o grupo de modelos dentro dele.
+    public static string CompactLabel(Group group) => "Antigravity" + WindowSuffix(group);
+    public static string GroupLabel(Group group) => group.Name + WindowSuffix(group);
+
+    public static (string First, string Second) BarLabels(Snapshot? snapshot)
+    {
+        if (snapshot is not { Groups.Count: > 0 }) return ("Antigravity 5h", "Antigravity 7d");
+        string first = CompactLabel(snapshot.Groups[0]);
+        if (snapshot.Groups.Count == 1) return (first, "");
+        string second = CompactLabel(snapshot.Groups[1]);
+        // Versões antigas do agy retornam apenas uma janela semanal para cada grupo.
+        return first == second ? (first + " · 1", second + " · 2") : (first, second);
+    }
 
     private static List<Group> NormalizeWindows(List<Group> quotas, DateTimeOffset updated)
         => quotas.Select(q => q.ResetTime is null && q.Refresh is { } text && Duration(text) is { } left
@@ -348,6 +362,6 @@ public static class AntigravityQuota
 
     /// <summary>Texto curto para o menu: "Antigravity: Gemini 92 % · Claude e GPT 96 % restantes".</summary>
     public static string MenuText(Snapshot s, bool remaining)
-        => "Antigravity: " + string.Join(" · ", s.Groups.Select(g => $"{CompactLabel(g)} {Math.Round(remaining ? g.RemainingPercent : 100 - g.RemainingPercent):0} %"))
+        => "Antigravity: " + string.Join(" · ", s.Groups.Select(g => $"{GroupLabel(g)} {Math.Round(remaining ? g.RemainingPercent : 100 - g.RemainingPercent):0} %"))
            + (remaining ? " restantes" : " usados");
 }

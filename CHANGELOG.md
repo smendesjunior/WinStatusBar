@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.8.3] - 2026-12-16 · compilação 20261216133835
+
+### Correções
+- A barra identifica as cotas de 5 horas e de 7 dias do Antigravity com o nome e o ícone do serviço. Os detalhes continuam mostrando quais modelos compartilham cada limite. As dicas do menu de agentes acompanham os valores de cota exibidos.
+- A pílula e o menu usam a animação de cada IA em atividade. O pico do Antigravity sobe com a base fixa, o anel luminoso do Grok gira ao redor do centro escuro e três pontos orbitam o núcleo do Qira. O brilho do Copilot converge para o centro, a estrela do Gemini gira em quartos de volta e a baleia do DeepSeek nada.
+- A animação do Ollama aparece só quando ele é o servidor local ativo.
+
 ## [2.8.2] - 2026-12-16 · compilação 20261216131320
 
 ### Correções

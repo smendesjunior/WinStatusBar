@@ -84,6 +84,31 @@ public static class IconService
         return result;
     }
 
+    // A margem transparente do ícone instalado varia com a resolução. No SVG a base está em y=20 de 24.
+    public static float AntigravityBaseline { get; private set; } = 20f / 24;
+
+    /// <summary>Ícone do aplicativo instalado ou glifo de subida quando só o agy está presente.</summary>
+    public static ImageSource? AntigravityIcon()
+    {
+        const string key = "antigravity";
+        if (Cache.TryGetValue(key, out var cached)) return cached;
+        string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Programs", "antigravity", "Antigravity.exe");
+        string fallback = Path.Combine(AppContext.BaseDirectory, "Assets", "AgentLogos", "antigravity.svg");
+        if (File.Exists(exe) && ShellIcon(exe) is WriteableBitmap bitmap)
+        {
+            var pixels = bitmap.PixelBuffer.ToArray();
+            for (int i = pixels.Length - 1; i >= 3; i -= 4)
+            {
+                if (pixels[i] < 32) continue;
+                AntigravityBaseline = (i / (4 * bitmap.PixelWidth) + 1f) / bitmap.PixelHeight;
+                break;
+            }
+            return Cache[key] = bitmap;
+        }
+        return Cache[key] = File.Exists(fallback) ? LogoSvg(24, new Uri(fallback)) : null;
+    }
+
     public static async Task<ImageSource?> ClaudeIconAsync()
     {
         const string key = "claude";

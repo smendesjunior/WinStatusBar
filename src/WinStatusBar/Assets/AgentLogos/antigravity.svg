@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <title>Antigravity</title>
+  <defs>
+    <linearGradient id="rise" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#2995ff"/>
+      <stop offset=".5" stop-color="#13b6b0"/>
+      <stop offset="1" stop-color="#ec8050"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#rise)" d="M1 20C5.4 17 7.7 10.4 9.2 5a2.9 2.9 0 0 1 5.6 0c1.5 5.4 3.8 12 8.2 15-5.4 0-8.6-3.6-11-9.4C9.6 16.4 6.4 20 1 20Z"/>
+</svg>

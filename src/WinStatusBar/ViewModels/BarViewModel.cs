@@ -71,11 +71,12 @@ public sealed record AgentOption
     public bool IsSelected { get; init; }
     /// <summary>A IA está trabalhando agora (executando ou aguardando a resposta do serviço): o logo fica animado.</summary>
     public bool Working { get; init; }
-    // Codex, Claude e IA local usam as animações próprias da barra; as demais, AgentMotion (sem deformar o logo).
+    public bool IsOllama { get; init; }
+    // Codex, Claude e Ollama usam seus próprios controles na barra e no menu.
     public Visibility CodexAnimVisible => Working && Key == "codex" ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ClaudeAnimVisible => Working && Key == "claude" ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility OllamaAnimVisible => Working && Key == "local" ? Visibility.Visible : Visibility.Collapsed;
-    private bool OwnAnimation => Working && Key is "codex" or "claude" or "local";
+    public Visibility OllamaAnimVisible => Working && IsOllama ? Visibility.Visible : Visibility.Collapsed;
+    private bool OwnAnimation => Working && (Key is "codex" or "claude" || IsOllama);
     public bool MotionActive => Working && !OwnAnimation;
     public string MotionKind => global::WinStatusBar.Services.AgentMotion.KindFor(Key);
     public Visibility IconVisible => Icon is null || OwnAnimation ? Visibility.Collapsed : Visibility.Visible;
@@ -88,7 +89,8 @@ public sealed record AgentOption
 
     /// <summary>Mesmo conteúdo visível (decide se a linha do menu precisa ser redesenhada).</summary>
     public bool SameContent(AgentOption o) =>
-        Key == o.Key && Working == o.Working && Quota == o.Quota && Status == o.Status && Line1 == o.Line1 && Line2 == o.Line2
+        Key == o.Key && Working == o.Working && IsOllama == o.IsOllama && Quota == o.Quota && Status == o.Status && Line1 == o.Line1 && Line2 == o.Line2
+        && Ring1Label == o.Ring1Label && Ring2Label == o.Ring2Label
         && Summary == o.Summary && Ring1Center == o.Ring1Center && Ring2Center == o.Ring2Center && Ring1Reset == o.Ring1Reset && Ring2Reset == o.Ring2Reset
         && RingNote == o.RingNote && Title == o.Title && Caption == o.Caption && State == o.State && Detail == o.Detail
         && IsSelected == o.IsSelected && NeedsSetup == o.NeedsSetup && Icon == o.Icon;
@@ -141,7 +143,9 @@ public sealed class BarViewModel : ObservableObject
     public bool AgentOllama { get => _agentOllama; set { if (Set(ref _agentOllama, value)) RefreshAgentLogo(); } }
     public bool OllamaWorking { get => _ollamaWorking; set => Set(ref _ollamaWorking, value); }
     private bool _agentIconWorking;
-    /// <summary>O ícone da pílula gira enquanto a IA exibida trabalha.</summary>
+    private string _agentMotionKind = "";
+    public string AgentMotionKind { get => _agentMotionKind; set => Set(ref _agentMotionKind, value); }
+    /// <summary>Ativa o movimento do símbolo do serviço na pílula.</summary>
     public bool AgentIconWorking { get => _agentIconWorking; set => Set(ref _agentIconWorking, value); }
     public Visibility OllamaLogoVisible { get => _ollamaLogoVisible; set => Set(ref _ollamaLogoVisible, value); }
     private void RefreshAgentLogo()
@@ -287,9 +291,10 @@ public sealed class BarViewModel : ObservableObject
     public string QiraCreditsPercent { get => _qB; set => Set(ref _qB, value); }
     public string QiraQuotaTooltip { get => _qTip; set => Set(ref _qTip, value); }
     public Visibility QiraQuotaVisible { get => _qVisible; set => Set(ref _qVisible, value); }
-    private string _agL1 = "Gemini", _agV1 = "—", _agL2 = "Claude e GPT", _agV2 = "—", _agTip = "";
+    private string _agL1 = "Antigravity 5h", _agV1 = "—", _agL2 = "Antigravity 7d", _agV2 = "—", _agTip = "";
     private Visibility _agVisible = Visibility.Collapsed;
     /// <summary>Google Antigravity: janelas de cota consultadas pelo agy.</summary>
+    public ImageSource? AntigravityQuotaIcon => global::WinStatusBar.Services.IconService.AntigravityIcon();
     public string AntigravityLabel1 { get => _agL1; set => Set(ref _agL1, value); }
     public string AntigravityValue1 { get => _agV1; set => Set(ref _agV1, value); }
     public string AntigravityLabel2 { get => _agL2; set => Set(ref _agL2, value); }

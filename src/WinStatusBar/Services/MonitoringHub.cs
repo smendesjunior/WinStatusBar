@@ -500,8 +500,9 @@ public sealed class MonitoringHub : IDisposable
         vm.ClaudeWorking = working && priority?.Kind == AgentKind.Claude;
         vm.CodexWorking = working && priority?.Kind == AgentKind.Codex;
         vm.AgentOllama = (priority?.Kind == AgentKind.Local || priority is null && pinnedKind == AgentKind.Local)
-            && string.Equals(Local.ServerDisplay, "Ollama", StringComparison.OrdinalIgnoreCase);
+            && LocalIsOllama;
         vm.OllamaWorking = working && vm.AgentOllama;
+        vm.AgentMotionKind = AgentMotion.KindFor(priority?.AgentKey ?? "");
         vm.AgentIconWorking = working && !vm.ClaudeWorking && !vm.CodexWorking && !vm.OllamaWorking;
         bool privacy = s.PrivacyMode;
 
@@ -612,14 +613,13 @@ public sealed class MonitoringHub : IDisposable
         vm.GeminiQuotaVisible = g is { SignedIn: true } ? Visibility.Visible : Visibility.Collapsed;
         var ag = AntigravityQuotaSession.Fresh;
         string AgText(AntigravityQuota.Group grp) => $"{Math.Round(gRemaining ? grp.RemainingPercent : 100 - grp.RemainingPercent):0} %";
-        vm.AntigravityLabel1 = ag is { Groups.Count: > 0 } ? AntigravityQuota.CompactLabel(ag.Groups[0]) : "Gemini";
+        (vm.AntigravityLabel1, vm.AntigravityLabel2) = AntigravityQuota.BarLabels(ag);
         vm.AntigravityValue1 = ag is { Groups.Count: > 0 } ? AgText(ag.Groups[0]) : "—";
-        vm.AntigravityLabel2 = ag is { Groups.Count: > 1 } ? AntigravityQuota.CompactLabel(ag.Groups[1]) : "Claude e GPT";
-        vm.AntigravityValue2 = ag is { Groups.Count: > 1 } ? AgText(ag.Groups[1]) : "—";
+        vm.AntigravityValue2 = ag is { Groups.Count: > 1 } ? AgText(ag.Groups[1]) : ag is null ? "—" : "";
         vm.AntigravityQuotaVisible = AntigravityQuotaSession.Installed ? Visibility.Visible : Visibility.Collapsed;
         vm.AntigravityQuotaTooltip = ag is not null
             ? $"Google Antigravity · cota ({(gRemaining ? "restante" : "usado")})\n"
-              + string.Join("\n", ag.Groups.Select(grp => $"{AntigravityQuota.CompactLabel(grp)}: {AgText(grp)}" + (grp.Refresh is { } r ? $" · renova em {AntigravityQuota.ShortRefresh(r)}" : "")))
+              + string.Join("\n", ag.Groups.Select(grp => $"{AntigravityQuota.GroupLabel(grp)}: {AgText(grp)}" + (grp.Refresh is { } r ? $" · renova em {AntigravityQuota.ShortRefresh(r)}" : "")))
               + $"\nÚltima leitura do agy às {ag.Updated.LocalDateTime:HH:mm}"
             : AntigravityQuotaSession.Current is { SignedIn: false }
                 ? "Google Antigravity: entre em Configurações › IAs e contas › Google Antigravity."
@@ -643,10 +643,6 @@ public sealed class MonitoringHub : IDisposable
         vm.GeminiQuotaTooltip = gFresh
             ? $"Gemini · plano {g!.Plan ?? "—"} — {(gRemaining ? "restante" : "usado")}\nUso atual: {vm.GeminiCurrent} (renova {g.CurrentReset ?? "—"})\nSemanal: {vm.GeminiWeekly} (renova {g.WeeklyReset ?? "—"})\nLido às {g.Updated.LocalDateTime:HH:mm} em gemini.google.com/usage"
             : "Gemini: entre na conta Google em Configurações › IAs e contas › Gemini para ver as cotas";
-        if (AntigravityQuotaSession.Fresh is { } agq)
-            vm.GeminiQuotaTooltip += "\n\nGoogle Antigravity" + (agq.Plan is { } agPlan ? $" · {agPlan}" : "") + $" — cota {(gRemaining ? "restante" : "usado")}\n"
-                + string.Join("\n", agq.Groups.Select(x => $"{AntigravityQuota.CompactLabel(x)}: {AgText(x)}" + (x.Refresh is { } rf ? $" (renova em {AntigravityQuota.ShortRefresh(rf)})" : "")))
-                + $"\nLido às {agq.Updated.LocalDateTime:HH:mm} no agy (/usage)";
         App.Current.UpdateTrayTooltip($"WinStatusBar\n{vm.AgentName}: {vm.AgentState}\n{vm.CodexQuotaSummary}\n{vm.ClaudeQuotaSummary}");
     }
 
@@ -666,6 +662,8 @@ public sealed class MonitoringHub : IDisposable
         }
         return (_codexInstalled, _claudeInstalled, _localInstalled || Local.ServerDisplay is not null);
     }
+
+    private bool LocalIsOllama => string.Equals(Local.ServerDisplay, "Ollama", StringComparison.OrdinalIgnoreCase);
 
     private void BuildAgentOptions(IReadOnlyList<AgentSession> all, AppSettings s, Func<AgentKind, ImageSource?> iconOf, List<AgentSession> candidates, string? foreground)
     {
@@ -696,6 +694,7 @@ public sealed class MonitoringHub : IDisposable
             options.Add(new AgentOption
             {
                 Key = kind.Key(), Name = kind.Display(), Icon = iconOf(kind),
+                IsOllama = kind == AgentKind.Local && LocalIsOllama,
                 Title = top is null ? global::WinStatusBar.Services.Localization.T("Nenhuma tarefa recente") : privacy ? global::WinStatusBar.Services.Localization.F("Sessão ({0})", new object?[] {top.State.ToPt()}) : Formatters.Truncate(top.DisplayTitle, 70),
                 Caption = top is null ? (kind == AgentKind.Qira ? "Converse pelo chat da barra (modo Híbrido)" : kind == AgentKind.Local ? global::WinStatusBar.Services.Localization.T("Nenhum servidor de IA local em execução") : global::WinStatusBar.Services.Localization.T("Sem atividade nas últimas horas"))
                     : privacy ? top.State.ToPt() : Formatters.Truncate(top.Caption ?? top.ProjectName, 90),
@@ -723,7 +722,7 @@ public sealed class MonitoringHub : IDisposable
                 Caption = top is null ? "Disponível no chat da barra" : top.Caption ?? "",
                 State = (top?.State ?? AgentState.Idle).ToPt(), DotBrush = DotBrush(top?.State ?? AgentState.Idle),
                 Detail = sessions.Count == 0 ? string.Empty : $"{sessions.Count} {(sessions.Count == 1 ? "conversa" : "conversas")} · {Relative(top!.LastActivity)}",
-                Quota = ExtraQuota(id), IsSelected = selected == "ai:" + id, Working = top?.IsWorking == true,
+                IsSelected = selected == "ai:" + id, Working = top?.IsWorking == true,
             }.WithRight(ExtraRight(id, top)));
         }
         // API própria (endereço configurado pela pessoa): conversas individuais, como antes.
@@ -754,7 +753,7 @@ public sealed class MonitoringHub : IDisposable
     /// <summary>Anel de cota: rótulo da janela, número no centro, valor exibido (restante/usado), renovação e % restante (cor).</summary>
     internal sealed record Ring(string Label, string Center, double Value, string Reset, double Remaining);
     internal sealed record Right(string Status, string Foreground, string Background, bool NeedsSetup,
-        Ring? Ring1 = null, Ring? Ring2 = null, string Meta = "", string RingNote = "");
+        Ring? Ring1 = null, Ring? Ring2 = null, string Meta = "", string RingNote = "", string QuotaTip = "");
 
     private static Right Pill(string status, bool setup = false) => status switch
     {
@@ -844,6 +843,7 @@ public sealed class MonitoringHub : IDisposable
         Ring? r1 = null, r2 = null;
         var meta = new List<string>();
         string ringNote = "";
+        string? quotaTip = null;
         string? exhausted = null;
         if (id == "gemini")
         {
@@ -871,7 +871,8 @@ public sealed class MonitoringHub : IDisposable
         {
             if (AntigravityQuotaSession.Fresh is { } ag)
             {
-                var rings = ag.Groups.Take(2).Select(x => MakeRing(AntigravityQuota.CompactLabel(x), 100 - x.RemainingPercent, remaining,
+                quotaTip = AntigravityQuota.MenuText(ag, remaining);
+                var rings = ag.Groups.Take(2).Select(x => MakeRing(AntigravityQuota.GroupLabel(x), 100 - x.RemainingPercent, remaining,
                     x.Refresh is { } rf ? "renova em " + AntigravityQuota.ShortRefresh(rf) : "")).ToList();
                 r1 = rings.Count > 1 ? rings[0] : null;
                 r2 = rings.Count > 1 ? rings[1] : rings.FirstOrDefault();
@@ -895,9 +896,12 @@ public sealed class MonitoringHub : IDisposable
             }
             else ringNote = "Créditos: aguardando leitura";
         }
-        else if (id == "deepseek") { ringNote = ExtraQuota(id).Replace("Saldo · ", "Saldo "); }
+        else if (id == "deepseek") { ringNote = DeepSeekBalance().Replace("Saldo · ", "Saldo "); }
         else ringNote = "Cota não informada";
-        Right Done(Right r) => r with { Ring1 = r1, Ring2 = r2, Meta = string.Join(" · ", meta), RingNote = ringNote };
+        quotaTip ??= r1 is null && r2 is null ? ringNote
+            : string.Join(" · ", new[] { r1, r2 }.OfType<Ring>().Select(r => $"{r.Label} {r.Center}"))
+              + (remaining ? " restantes" : " usados");
+        Right Done(Right r) => r with { Ring1 = r1, Ring2 = r2, Meta = string.Join(" · ", meta), RingNote = ringNote, QuotaTip = quotaTip };
         if (top?.State == AgentState.Error) return Done(Pill("Erro", setup: id == "gemini" && _settings.Current.GeminiAuth != "api"));
         if (top?.State.IsActive() == true) return Done(Pill("Em uso"));
         if (id == "gemini" && _settings.Current.GeminiAuth != "api" && !GeminiWebSession.SignedIn && !_geminiKeyPresent)
@@ -918,12 +922,7 @@ public sealed class MonitoringHub : IDisposable
     private static ImageSource? ExtraLogo(string id)
     {
         if (ExtraLogos.TryGetValue(id, out var cached)) return cached;
-        if (id == "antigravity")
-        {
-            string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "Programs", "antigravity", "Antigravity.exe");
-            return ExtraLogos[id] = (File.Exists(exe) ? IconService.ShellIcon(exe) : null) ?? ExtraLogo("gemini");
-        }
+        if (id == "antigravity") return IconService.AntigravityIcon();
         string path = Path.Combine(AppContext.BaseDirectory, "Assets", "AgentLogos", id + ".svg");
         return ExtraLogos[id] = File.Exists(path) ? IconService.LogoSvg(IconService.BarLogoSize, new Uri(path)) : null;
     }
@@ -955,15 +954,10 @@ public sealed class MonitoringHub : IDisposable
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset At, string Text)> _extraQuota = new();
     private static readonly System.Net.Http.HttpClient QuotaHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
-    /// <summary>
-    /// Cota/saldo informados pelo próprio serviço. DeepSeek expõe o saldo pela chave (/user/balance); Gemini e Grok
-    /// não expõem limites nem saldo pela chave de conversa, e a barra diz isso em vez de inventar um número.
-    /// </summary>
-    private string ExtraQuota(string id)
+    /// <summary>Saldo informado pelo DeepSeek pela chave de conversa (/user/balance).</summary>
+    private string DeepSeekBalance()
     {
-        if (id != "deepseek")
-            return id == "gemini" ? "Cota: o Google não informa limites pela chave nem pelo login do CLI"
-                : "Cota: saldo não informado pela chave da API (veja o console oficial)";
+        const string id = "deepseek";
         bool has = _extraQuota.TryGetValue(id, out var cached);
         if (has && DateTimeOffset.Now - cached.At < TimeSpan.FromMinutes(5)) return cached.Text;
         string? key = ApiKeyStore.Get(AdditionalAiAccounts.Providers.First(p => p.Id == id).Resource);
@@ -1103,6 +1097,7 @@ internal static class AgentOptionRight
         string when = o.Detail.Contains('·') ? o.Detail[(o.Detail.LastIndexOf('·') + 1)..].Trim() : o.Detail;
         return o with
         {
+            Quota = string.IsNullOrEmpty(r.QuotaTip) ? o.Quota : r.QuotaTip,
             Status = r.Status, StatusForeground = B(r.Foreground), StatusBackground = B(r.Background), NeedsSetup = r.NeedsSetup,
             Line1 = o.State + " · " + o.Title + (when.Length > 0 ? " · " + when : ""),
             // Resumo breve da última tarefa (andamento ou desfecho), só quando há atividade dessa IA.

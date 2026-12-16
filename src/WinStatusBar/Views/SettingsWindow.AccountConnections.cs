@@ -78,6 +78,7 @@ public sealed partial class SettingsWindow
 
     private static ImageSource? AccountLogo(string file)
     {
+        if (file == "antigravity.svg") return IconService.AntigravityIcon();
         string path = Path.Combine(AppContext.BaseDirectory, "Assets", "AgentLogos", file);
         if (!File.Exists(path)) return null;
         // O SVG do ChatGPT é branco e tem margem no viewBox (feito para a barra): aqui sairia menor que os outros

@@ -195,14 +195,14 @@ public sealed partial class SettingsWindow
     /// </summary>
     private void AddAntigravityCard(StackPanel accounts)
     {
-        var card = NewAccountCard("Google Antigravity", "gemini.svg", "https://antigravity.google/", "Site do Antigravity");
+        var card = NewAccountCard("Google Antigravity", "antigravity.svg", "https://antigravity.google/", "Site do Antigravity");
         var (badge, setBadge) = Badge();
         var quota = new TextBlock { FontSize = 13, Foreground = ThemeBrushes.Get("TextFillColorSecondaryBrush"), TextWrapping = TextWrapping.Wrap, MaxWidth = 300, TextAlignment = TextAlignment.Right };
         var install = SmallButton("Instalar…", () => { AntigravityQuotaSession.OpenInstall(); card.SetNote("O winget abriu num terminal. Quando terminar, feche-o e clique em Entrar."); });
         Button refresh = null!;
         refresh = SmallButton("Atualizar agora", async () => { card.SetNote("Lendo a cota no agy…"); await AntigravityQuotaSession.RefreshAsync(); Refresh(); card.SetNote(""); });
         card.Rows.Children.Add(AccountRow("", "Login no Antigravity (agy)", badge,
-            Help("Login próprio do Antigravity CLI, separado do Gemini da barra (pode ser a mesma conta Google). Os modelos dele aparecem no seletor do Gemini no chat."), install));
+            Help("O Antigravity CLI tem login próprio. No chat da barra, escolha Google Antigravity para usar os modelos desta conta."), install));
         card.Rows.Children.Add(AccountRow("", "Cota por janela", quota,
             Help("O agy consulta os limites sem gastar cota. O intervalo segue a opção Atualizar as cotas em Cotas e tarefas. No modo Tempo real, a consulta ocorre a cada minuto."), refresh));
 
@@ -220,7 +220,7 @@ public sealed partial class SettingsWindow
             setBadge(signed, !installed ? "Não instalado" : signed ? "Conectado" : "Não conectado");
             quota.Text = AntigravityQuotaSession.Busy ? "Lendo…"
                 : s is { SignedIn: true, Groups.Count: > 0 }
-                    ? string.Join("\n", s.Groups.Select(g => $"{WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.CompactLabel(g)}: {g.RemainingPercent:0.#} % restantes" + (g.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
+                    ? string.Join("\n", s.Groups.Select(g => $"{WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.GroupLabel(g)}: {g.RemainingPercent:0.#} % restantes" + (g.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
                       + $"\nLido às {s.Updated.LocalDateTime:HH:mm}"
                     : installed ? "Ainda não lida" : "—";
         }

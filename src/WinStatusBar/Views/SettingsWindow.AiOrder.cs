@@ -54,7 +54,7 @@ public sealed partial class SettingsWindow
             ["codex"] = ("Codex", "chatgpt-estatico.svg", "Cotas da assinatura conforme o plano"),
             ["claude"] = ("Claude Code", "", "Cotas da assinatura conforme o plano"),
             ["gemini"] = ("Gemini", "gemini.svg", "Uso atual e semanal do plano (conta Google)"),
-            ["antigravity"] = ("Google Antigravity", "gemini.svg", "Limites de 5 horas e semanal por grupo de modelos (agy)"),
+            ["antigravity"] = ("Google Antigravity", "antigravity.svg", "Limites de 5 horas e semanal por grupo de modelos (agy)"),
             ["copilot"] = ("Microsoft Copilot", "copilot.svg", "Créditos de IA da assinatura Microsoft"),
             ["qira"] = ("Lenovo Qira", "qira.svg", "Modo Híbrido · créditos da nuvem do Qira"),
             ["local"] = ("IA local", "ollama-estatico.svg", "Sem cota (roda no PC)"),

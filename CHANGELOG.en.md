@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.8.3] - 2026-12-16 · build 20261216133835
+
+### Fixed
+- The bar now shows the Antigravity name and icon for its five-hour and seven-day quotas. Details still show which models share each limit. Agent menu tooltips now reflect the displayed quotas.
+- The pill and menu now match the animation to the active agent. The Antigravity peak rises from a fixed base, a bright ring circles Grok's dark center, and three particles orbit Qira's core. Copilot highlights converge at the center, the Gemini star turns in quarter steps, and the DeepSeek whale swims.
+- The Ollama animation only appears when Ollama is the active local server.
+
 ## [2.8.2] - 2026-12-16 · build 20261216131320
 
 ### Fixed

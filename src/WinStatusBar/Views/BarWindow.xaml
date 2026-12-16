@@ -158,7 +158,7 @@
                                 ToolTipService.ToolTip="{x:Bind VM.AgentTooltip, Mode=OneWay}" AutomationProperties.Name="Agente de IA">
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Grid Width="17" Height="17" VerticalAlignment="Center">
-                                    <Grid services:AgentMotion.Kind="spin" services:AgentMotion.Active="{x:Bind VM.AgentIconWorking, Mode=OneWay}">
+                                    <Grid services:AgentMotion.Kind="{x:Bind VM.AgentMotionKind, Mode=OneWay}" services:AgentMotion.Active="{x:Bind VM.AgentIconWorking, Mode=OneWay}">
                                         <Image services:ThemeIcon.Source="{x:Bind VM.AgentIcon, Mode=OneWay}" Width="17" Height="17" Visibility="{x:Bind VM.AgentIconVisible, Mode=OneWay}" />
                                         <FontIcon Glyph="&#xE99A;" Style="{StaticResource BarIcon}" FontSize="17" Visibility="{x:Bind VM.AgentGlyphVisible, Mode=OneWay}" />
                                     </Grid>
@@ -360,7 +360,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <Image Grid.RowSpan="2" services:ThemeIcon.MonoLogo="gemini" Width="17" Height="17" VerticalAlignment="Center" />
+                        <Image Grid.RowSpan="2" Source="{x:Bind VM.AntigravityQuotaIcon, Mode=OneTime}" Width="17" Height="17" VerticalAlignment="Center" />
                         <TextBlock Grid.Column="1" Text="{x:Bind VM.AntigravityLabel1, Mode=OneWay}" Style="{StaticResource BarTitleText}" />
                         <TextBlock Grid.Column="2" Text="{x:Bind VM.AntigravityValue1, Mode=OneWay}" Style="{StaticResource BarTitleText}" HorizontalAlignment="Right" />
                         <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind VM.AntigravityLabel2, Mode=OneWay}" Style="{StaticResource BarValueText}" />

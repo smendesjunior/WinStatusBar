@@ -17,10 +17,22 @@ public class AiLifecycleTests
         System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         System.Xml.Linq.XNamespace services = "using:WinStatusBar.Services";
         var pill = Assert.Single(xaml.Descendants(), e => (string?)e.Attribute(x + "Name") == "AgentModule");
-        var animatedIcon = Assert.Single(pill.Descendants(), e => (string?)e.Attribute(services + "AgentMotion.Kind") == "spin");
+        var animatedIcon = Assert.Single(pill.Descendants(), e => e.Attribute(services + "AgentMotion.Kind") != null);
+        Assert.Equal("{x:Bind VM.AgentMotionKind, Mode=OneWay}", (string?)animatedIcon.Attribute(services + "AgentMotion.Kind"));
         Assert.Equal("{x:Bind VM.AgentIconWorking, Mode=OneWay}", (string?)animatedIcon.Attribute(services + "AgentMotion.Active"));
         Assert.Contains(animatedIcon.Elements(), e => e.Name.LocalName == "Image");
         Assert.Contains(animatedIcon.Elements(), e => e.Name.LocalName == "FontIcon");
+    }
+
+    [Fact]
+    public void AgentMenuUsesTheActualServerAndTheSameQuotaAsItsRings()
+    {
+        string hub = RepoSource.Read("src", "WinStatusBar", "Services", "MonitoringHub.cs");
+        string vm = RepoSource.Read("src", "WinStatusBar", "ViewModels", "BarViewModel.cs");
+        Assert.Contains("IsOllama = kind == AgentKind.Local && LocalIsOllama", hub);
+        Assert.Contains("OllamaAnimVisible => Working && IsOllama", vm);
+        Assert.DoesNotContain("Quota = ExtraQuota(id)", hub);
+        Assert.Contains("AntigravityQuota.MenuText(ag, remaining)", hub);
     }
 
     [Fact]

@@ -503,7 +503,7 @@ public sealed partial class BarWindow
         "local" => VM.LocalIcon,
         "gemini" => AgentLogo("gemini.svg"),
         "copilot" => AgentLogo("copilot.svg"),
-        "antigravity" => AgentLogo("gemini.svg"),
+        "antigravity" => IconService.AntigravityIcon(),
         "api" => AdditionalAiAccounts.Providers.FirstOrDefault(p => p.Resource == _settings.Current.ApiCredentialResource) is { } provider
             ? AgentLogo(provider.Id + ".svg")
             : _settings.Current.ApiBaseUrl.Contains("openai.com", StringComparison.OrdinalIgnoreCase) ? VM.CodexIcon : null,

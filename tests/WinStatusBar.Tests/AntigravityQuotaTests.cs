@@ -41,6 +41,9 @@ public class AntigravityQuotaTests
             ]}}}
             """));
         Assert.True(snapshot.SignedIn);
+        Assert.Equal(("Antigravity 5h", "Antigravity 7d"), AntigravityQuota.BarLabels(snapshot));
+        Assert.Equal(new[] { "Gemini 5h", "Gemini 7d", "Claude e GPT 5h", "Claude e GPT 7d" },
+            snapshot.Groups.Select(AntigravityQuota.GroupLabel));
         Assert.Collection(snapshot.Groups,
             gemini =>
             {
@@ -124,7 +127,7 @@ public class AntigravityQuotaTests
             Refreshes in 2h
             """)!;
 
-        Assert.Equal(new[] { "Gemini 5h", "Gemini 7d" }, snapshot.Groups.Select(AntigravityQuota.CompactLabel));
+        Assert.Equal(new[] { "Antigravity 5h", "Antigravity 7d" }, snapshot.Groups.Select(AntigravityQuota.CompactLabel));
         Assert.Equal(snapshot.Updated.AddHours(2), snapshot.Groups[0].ResetTime);
         Assert.Equal(snapshot.Updated.AddHours(100), snapshot.Groups[1].ResetTime);
     }
@@ -146,6 +149,8 @@ public class AntigravityQuotaTests
         Assert.Equal("Claude e GPT", s.Groups[1].Name);
         Assert.Equal(95.80, s.Groups[1].RemainingPercent);
         Assert.Equal("Weekly Limit", s.Groups[1].Limit);
+        Assert.Equal(("Antigravity 7d · 1", "Antigravity 7d · 2"), AntigravityQuota.BarLabels(s));
+        Assert.Equal(("Antigravity 7d", ""), AntigravityQuota.BarLabels(s with { Groups = [s.Groups[0]] }));
         Assert.StartsWith("Claude Sonnet 4.6", s.Groups[1].Models);
         Assert.Equal("Antigravity: Gemini 7d 92 % · Claude e GPT 7d 96 % restantes", AntigravityQuota.MenuText(s, remaining: true));
         Assert.Equal("Antigravity: Gemini 7d 8 % · Claude e GPT 7d 4 % usados", AntigravityQuota.MenuText(s, remaining: false));
