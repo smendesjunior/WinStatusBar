@@ -8,6 +8,10 @@
     <InternalsVisibleTo Include="WinStatusBar.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="PDFsharp" Version="6.2.4" />
+    <None Update="QuickActions\PdfSharp-LICENSE.txt" Link="Assets\PdfSharp-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Avoid PDFsharp's vulnerable transitive 8.0.1 dependency. -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
     <PackageReference Include="System.Management" Version="10.0.0" />
   </ItemGroup>
 </Project>

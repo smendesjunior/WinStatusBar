@@ -19,9 +19,6 @@ internal static class ScreenText
 
     public const int MaxSelection = 4000, MaxBody = 200_000;
 
-    private static readonly HashSet<string> Browsers = new(StringComparer.OrdinalIgnoreCase)
-        { "msedge", "chrome", "firefox", "brave", "opera", "vivaldi", "arc" };
-
     public static Result? Read(IntPtr top, string process, string title)
     {
         try
@@ -30,7 +27,7 @@ internal static class ScreenText
             if (process.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)) return FromExcel(title) ?? FromUia(top, process);
             // Seleção explícita tem prioridade sobre a página/janela inteira, inclusive em apps Electron.
             if (ReadSelection(top, process) is { } selected) return selected;
-            if (Browsers.Contains(process)) return FromBrowser(top, process);
+            if (Core.QuickActions.WebMailActions.IsBrowser(process)) return FromBrowser(top, process);
             return null;
         }
         catch (Exception ex) { App.Log("Contexto (texto): " + ex.GetType().Name + " · " + ex.Message); return null; }
@@ -116,7 +113,7 @@ internal static class ScreenText
     }
 
     // ------------------------------------------------------------------ navegadores
-    private static Result? FromBrowser(IntPtr top, string process)
+    internal static Result? FromBrowser(IntPtr top, string process)
     {
         var uia = (IUIAutomation)new CUIAutomation();
         var root = uia.ElementFromHandle(top);

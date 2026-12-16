@@ -125,6 +125,21 @@ internal static class ActiveDocumentContext
         return front != IntPtr.Zero ? front : recent.FirstOrDefault();
     }
 
+    internal static Core.QuickActions.QuickTarget ActionWindow(Rect? monitor, string[] files, IntPtr? expected = null)
+    {
+        var hwnd = expected ?? ChooseWindow(null);
+        if (expected is null && monitor is { } m && (hwnd == 0 || !GetWindowRect(hwnd, out var r)
+            || (r.Left + r.Right) / 2 < m.Left || (r.Left + r.Right) / 2 >= m.Right
+            || (r.Top + r.Bottom) / 2 < m.Top || (r.Top + r.Bottom) / 2 >= m.Bottom))
+            hwnd = ChooseWindow(monitor);
+        if (!IsContentWindow(hwnd)) return new(0, 0, "", "", files);
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        using var process = Process.GetProcessById((int)pid);
+        var title = new StringBuilder(2048);
+        GetWindowTextW(hwnd, title, title.Capacity);
+        return new(hwnd, pid, process.ProcessName.ToLowerInvariant(), title.ToString(), files);
+    }
+
     public static string? FindSavedFile(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return null;

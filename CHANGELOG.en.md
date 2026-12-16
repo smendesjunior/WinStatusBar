@@ -7,6 +7,19 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.8.0] - 2026-12-16 · build 20261216120906
+
+### Added
+
+- The new Actions menu suggests tasks for selected files, text, slides, cells and drawing objects. Choose directly from a single searchable list or save your own instructions.
+- Merge PDFs, convert images, run OCR, organize file copies and trim media locally. Other actions can use the current AI selection, including automatic routing and the desktop executor when enabled.
+- Edit the open selection in supported Windows controls, Word, Excel, PowerPoint and AutoCAD. Native edits recheck the target. Excel changes go to a copy of the sheet. Tools and app support vary by task.
+
+### Changed
+
+- The chat panel opens in the center of the work area with the configured shortcut and near the top when opened from the bar. It has more space between controls, rounded acrylic corners, a deeper shadow, Windows accent colors and transitions that respect system motion preferences.
+- Chat replies and user messages now appear in separate bubbles. The model, response time and copy button are grouped in the reply footer.
+
 ## [2.7.4] - 2026-12-15 · build 20261215201858
 
 ### Fixed

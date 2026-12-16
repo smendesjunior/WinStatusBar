@@ -1,28 +1,31 @@
 using System;
 using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.UI;
 using Windows.UI.ViewManagement;
+using WinStatusBar.Clip;
 using WinStatusBar.Services;
 
 namespace WinStatusBar.Views;
 
 /// <summary>
-/// Visual do chat compacto. Só forma (raios, tamanhos, espaçamento) e pincéis de tema do WinUI 3 / Fluent:
-/// as cores vêm do tema claro/escuro, da cor de destaque do Windows e do Alto Contraste, como em qualquer controle
-/// nativo. Os estados (normal, foco, passar o mouse, pressionado, ligado, desabilitado) são os dos modelos padrão
-/// do WinUI, sem cores próprias. O material de fundo é o acrílico do sistema (DesktopAcrylicBackdrop), sem véu.
-/// Nenhuma regra de negócio.
+/// O painel usa os modelos nativos do WinUI. Os botões de alternância recebem uma versão suave
+/// da cor do Windows, reservando o destaque sólido para as ações principais.
 /// </summary>
 internal static class ChatFluentSkin
 {
     private static Brush B(string key) => ThemeBrushes.Get(key);
 
-    public static bool IsHighContrast => new AccessibilitySettings().HighContrast;
-    public static bool UseAnimations => new UISettings().AnimationsEnabled && !IsHighContrast;
+    private static readonly AccessibilitySettings Accessibility = new();
+    public static bool IsHighContrast => Accessibility.HighContrast;
+    public static bool UseAnimations => AnimationGate.Allowed && !IsHighContrast;
+    public const double CardRadius = 18;
 
     // Superfícies (pincéis de tema do WinUI 3).
     public static Brush ComposerFill => B("ControlFillColorDefaultBrush");
@@ -36,12 +39,22 @@ internal static class ChatFluentSkin
     public static void StyleAccentButton(Button button)
     {
         button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        button.BorderThickness = new Thickness(IsHighContrast ? 1 : 0);
         button.Height = 32;
         button.MinHeight = 0;
         button.CornerRadius = new CornerRadius(16);
     }
 
-    /// <summary>Pílula de alternar com os estados nativos do ToggleButton (ligado = cor de destaque do Windows).</summary>
+    public static void StyleActionsButton(Button button)
+    {
+        StyleAccentButton(button);
+        button.MinWidth = 0;
+        button.Width = double.NaN;
+        button.Padding = new Thickness(11, 0, 11, 0);
+        button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+    }
+
+    /// <summary>O modelo nativo mantém o foco, a transição de fundo e os estados desabilitados.</summary>
     public static void StylePill(ToggleButton button)
     {
         button.ClearValue(Control.BackgroundProperty);
@@ -51,13 +64,40 @@ internal static class ChatFluentSkin
         button.Height = 32;
         button.MinHeight = 0;
         button.MinWidth = 0;
-        button.Padding = new Thickness(11, 0, 12, 0);
+        button.Padding = new Thickness(11, 0, 11, 0);
         button.CornerRadius = new CornerRadius(16);
+        var accent = B("AccentFillColorDefaultBrush") as SolidColorBrush;
+        if (IsHighContrast || accent is null)
+        {
+            foreach (string state in new[] { "", "PointerOver", "Pressed" })
+            {
+                button.Resources.Remove("ToggleButtonBackgroundChecked" + state);
+                button.Resources.Remove("ToggleButtonForegroundChecked" + state);
+                button.Resources.Remove("ToggleButtonBackground" + state);
+            }
+            return;
+        }
+        // O gradiente da borda padrão desenha uma linha mais escura na base. O próprio
+        // preenchimento distingue os estados e mantém o raio contínuo em DPI fracionário.
+        button.BorderThickness = new Thickness(0);
+        button.Padding = new Thickness(12, 0, 12, 0);
+        var ink = App.IsDarkTheme ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        var color = accent.Color;
+        void Tone(string state, byte off, byte on)
+        {
+            button.Resources["ToggleButtonBackground" + state] = new SolidColorBrush(Color.FromArgb(off, ink.R, ink.G, ink.B));
+            button.Resources["ToggleButtonBackgroundChecked" + state] = new SolidColorBrush(Color.FromArgb(on, color.R, color.G, color.B));
+            button.Resources["ToggleButtonForegroundChecked" + state] = AccentText;
+        }
+        Tone("", 10, 40);
+        Tone("PointerOver", 17, 54);
+        Tone("Pressed", 22, 66);
     }
 
-    /// <summary>Botão de ícone com o visual padrão do Button do WinUI 3 (preenchimento e contorno de controle).</summary>
+    /// <summary>Ícones secundários sem contorno em repouso, com realce nativo ao apontar.</summary>
     public static void StyleQuietButton(Button button)
     {
+        button.Style = (Style)Application.Current.Resources["SubtleButtonStyle"];
         button.ClearValue(Control.BackgroundProperty);
         button.ClearValue(Control.ForegroundProperty);
         button.ClearValue(Control.BorderBrushProperty);
@@ -71,6 +111,7 @@ internal static class ChatFluentSkin
     public static void StyleSendButton(Button button)
     {
         button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        button.BorderThickness = new Thickness(IsHighContrast ? 1 : 0);
         button.ClearValue(Control.BackgroundProperty);
         button.ClearValue(Control.ForegroundProperty);
         button.ClearValue(Control.BorderBrushProperty);
@@ -81,14 +122,13 @@ internal static class ChatFluentSkin
     }
 
     /// <summary>
-    /// Menus do chat com cantos concêntricos: moldura de raio 12 e itens de raio 7. A distância do item até a borda
-    /// é 5 nos dois eixos (contorno 1 + preenchimento da moldura 2 + margem do item 2; dos lados, 1 + 4), e 12 = 7 + 5.
+    /// O menu acompanha o raio do campo. A distância do item até a borda é de 5 nos dois eixos.
     /// Realce, seleção, foco e acrílico continuam os nativos do WinUI.
     /// </summary>
     public static void RoundMenu(MenuFlyout menu)
     {
         var style = new Style(typeof(MenuFlyoutPresenter)) { BasedOn = menu.MenuFlyoutPresenterStyle };
-        style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(12)));
+        style.Setters.Add(new Setter(Control.CornerRadiusProperty, new CornerRadius(CardRadius)));
         menu.MenuFlyoutPresenterStyle = style;
         // Os itens são montados ao abrir (Opening); o arredondamento vem depois, em Opened.
         menu.Opened += (_, _) => RoundItems(menu.Items);
@@ -99,32 +139,48 @@ internal static class ChatFluentSkin
         foreach (var item in items)
         {
             if (item is MenuFlyoutSeparator) continue;
-            item.CornerRadius = new CornerRadius(7);
+            item.CornerRadius = new CornerRadius(CardRadius - 5);
             if (item is MenuFlyoutSubItem sub) RoundItems(sub.Items);
         }
     }
 
-    /// <summary>Microanimação de escala só em botões, ao passar o mouse e clicar. Desligada quando o Windows desliga animações.</summary>
-    public static void AttachHoverMotion(FrameworkElement element)
+    /// <summary>Movimento curto e fade no compositor, sem medir ou alterar o layout a cada quadro.</summary>
+    public static void Enter(UIElement element)
     {
-        element.PointerEntered += (_, _) => AnimateScale(element, 1.03f, 140);
-        element.PointerExited += (_, _) => AnimateScale(element, 1.0f, 160);
-        element.PointerPressed += (_, _) => AnimateScale(element, 0.97f, 80);
-        element.PointerReleased += (_, _) => AnimateScale(element, 1.0f, 120);
-        element.PointerCaptureLost += (_, _) => AnimateScale(element, 1.0f, 120);
+        if (UseAnimations) ClipMotion.Slide(element, 0, 7, 180, fade: true);
+    }
+
+    /// <summary>Observa também os eventos que o ButtonBase consome ao capturar o ponteiro.</summary>
+    public static void AttachHoverMotion(FrameworkElement element, FrameworkElement? content = null)
+    {
+        element.PointerEntered += (_, _) => AnimateScale(content ?? element, 1.025f, 140);
+        element.PointerExited += (_, _) => AnimateScale(content ?? element, 1.0f, 160);
+        element.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => AnimateScale(content ?? element, 0.965f, 80)), true);
+        element.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, _) => AnimateScale(content ?? element, 1.0f, 150)), true);
+        element.PointerCaptureLost += (_, _) => AnimateScale(content ?? element, 1.0f, 120);
+        element.PointerCanceled += (_, _) => AnimateScale(content ?? element, 1.0f, 120);
+    }
+
+    public static void ResetScale(FrameworkElement element)
+    {
+        var visual = ElementCompositionPreview.GetElementVisual(element);
+        visual.StopAnimation("Scale");
+        visual.Scale = Vector3.One;
     }
 
     private static void AnimateScale(FrameworkElement element, float target, int milliseconds)
     {
-        var visual = ElementCompositionPreview.GetElementVisual(element);
         if (!UseAnimations || element.ActualWidth < 1 || element.ActualHeight < 1)
         {
-            visual.Scale = Vector3.One; // nunca fica preso numa escala se as animações forem desligadas no meio
+            ResetScale(element);
             return;
         }
+        var visual = ElementCompositionPreview.GetElementVisual(element);
         visual.CenterPoint = new Vector3((float)element.ActualWidth / 2f, (float)element.ActualHeight / 2f, 0f);
         var anim = visual.Compositor.CreateVector3KeyFrameAnimation();
-        anim.InsertKeyFrame(1f, new Vector3(target, target, 1f));
+        anim.StopBehavior = AnimationStopBehavior.LeaveCurrentValue;
+        var easing = visual.Compositor.CreateCubicBezierEasingFunction(new(.2f, .72f), new(.32f, 1));
+        anim.InsertKeyFrame(1f, new Vector3(target, target, 1f), easing);
         anim.Duration = TimeSpan.FromMilliseconds(milliseconds);
         visual.StartAnimation("Scale", anim);
     }

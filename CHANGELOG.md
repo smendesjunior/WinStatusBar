@@ -7,6 +7,19 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.8.0] - 2026-12-16 · compilação 20261216120906
+
+### Novidades
+
+- O menu Ações sugere tarefas para arquivos, textos, slides, células e objetos selecionados. Escolha diretamente na lista, busque por tarefa ou aplicativo e crie ações com suas próprias instruções.
+- Junte PDFs, converta imagens, reconheça texto, organize cópias de arquivos e corte vídeos localmente. As ações com IA respeitam o seletor do chat, inclusive a opção Escolha por mim.
+- Edite diretamente em campos compatíveis, Word, Excel, PowerPoint e AutoCAD. As edições nativas conferem novamente o destino. No Excel, as mudanças ficam em uma cópia da aba. Algumas funções dependem do executor e das ferramentas instaladas.
+
+### Alterações
+
+- O atalho configurado abre a conversa no centro da área útil. Um clique na barra abre a janela no alto. O painel ganhou mais espaço entre os controles, cantos arredondados, sombra reforçada, acrílico, destaque do Windows e transições que respeitam as preferências de movimento do sistema.
+- A conversa usa balões distintos para cada lado. A identificação da IA, o tempo e o botão de copiar ficam no rodapé da resposta.
+
 ## [2.7.4] - 2026-12-15 · compilação 20261215201858
 
 ### Correções

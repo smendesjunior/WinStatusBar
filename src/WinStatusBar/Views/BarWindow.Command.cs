@@ -27,7 +27,7 @@ namespace WinStatusBar.Views;
 public sealed partial class BarWindow
 {
     /// <summary>Largura do painel da conversa (mais largo que os painéis de hardware, para respostas ricas).</summary>
-    private const double ChatWidth = 576; // 480 + 20% (pedido de 07/11/2026)
+    private const double ChatWidth = 632;
     private const string ClaudeChat = "claude-chat", ChatGpt = "chatgpt", ChatGptWork = "chatgpt-work";
 
     private TextBlock? _commandLabel;
@@ -37,10 +37,11 @@ public sealed partial class BarWindow
     private ToggleButton? _editButton, _contextButton;
     /// <summary>Usar o contexto da tela nesta conversa (padrão: Configurações → detectar arquivo ativo).</summary>
     private bool _useContext;
-    private Button? _panelSend;
+    private Button? _panelSend, _actionButton;
     private FontIcon? _panelSendIcon;
     private bool _editsDefault;
     private string? _activeFile;
+    private nint _activeWindow;
     /// <summary>.txt com o texto real lido do app (documento, planilha, página inteira).</summary>
     private string? _contextTextFile;
     private string? _contextDescription, _contextLabel;
@@ -224,8 +225,8 @@ public sealed partial class BarWindow
         _commandTrigger.LostFocus += (_, _) => { focused = false; Paint(); };
         _commandTrigger.Click += (_, _) =>
         {
-            if (_panel?.IsOpen == true) { _panel.Activate(); FocusComposerFromBar(); }
-            else { SetForegroundWindow(_hwnd); ShowPanel(); }
+            if (_panel?.IsOpen != true) SetForegroundWindow(_hwnd);
+            ShowPanel(center: false);
         };
         CommandHost.Children.Add(_commandTrigger);
         _commandGlow = new ContourGlow(pill, 18f, AppBar!); // brilho próprio enquanto a barra de comando trabalha
@@ -301,39 +302,25 @@ public sealed partial class BarWindow
     private Conversation? _summaryConv;
     private int _summaryCount;
 
-    private Grid? _header;
     // Visual Fluent do chat (ChatFluentSkin): referências guardadas para trocar só as cores quando o tema muda,
     // sem recriar o painel nem religar eventos.
     private Button[] _skinQuietButtons = [];
-    private Border? _selectorGroup, _composerCard, _composerDivider;
+    private Border? _selectorGroup, _composerCard;
     private readonly List<Border> _selectorDividers = [];
     private ChatGlowLayer? _headerGlow, _toolbarGlow, _bodyGlow;
 
-    /// <summary>
-    /// "+ Nova conversa" fica sempre com o nome inteiro (pedido de 07/11/2026). Se o cabeçalho não couber,
-    /// encurtam-se com reticências o modelo, depois o destino — nunca o botão.
-    /// </summary>
+    // A coluna flexível fica no modelo. Os dois primeiros rótulos deixam espaço para a seta e
+    // para o recuo do botão na cápsula mesmo quando "Nova conversa" também está visível.
     private void FitHeader()
     {
-        if (_header is null || _newChatButton is null || _newChatButton.Visibility != Visibility.Visible) return;
-        _newChatButton.Content = "+ " + L.T("Nova conversa");
-        _newChatButton.Padding = new Thickness(12, 0, 12, 0);
-        if (_modelText is not null) _modelText.MaxWidth = 240;
-        if (_targetText is not null) _targetText.MaxWidth = 160;
-        var infinite = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
-        _header.Measure(infinite);
-        double over = _header.DesiredSize.Width - ChatWidth;
-        if (over > 0 && _modelText is not null)
-        {
-            double cut = Math.Min(over + 2, Math.Max(0, _modelText.DesiredSize.Width - 56));
-            _modelText.MaxWidth = _modelText.DesiredSize.Width - cut; over -= cut;
-        }
-        if (over > 0 && _targetText is not null)
-            _targetText.MaxWidth = Math.Max(64, _targetText.DesiredSize.Width - over - 2);
+        bool full = _newChatButton?.Visibility == Visibility.Visible;
+        if (_targetText is not null) _targetText.MaxWidth = full ? 100 : 160;
+        if (_projectText is not null) _projectText.MaxWidth = full ? 80 : 110;
     }
 
     private void UpdateSendIcon()
     {
+        if (_actionButton is not null) _actionButton.IsEnabled = !_running;
         bool empty = string.IsNullOrWhiteSpace(_panelInput?.Text);
         bool hasChat = _conv is not null && _conv.Messages.Count > 0;
         bool showConversation = hasChat || _running || HasConversation;
@@ -443,7 +430,7 @@ public sealed partial class BarWindow
         UpdateDestinationIcon(key);
         if (_targetText is not null) _targetText.Text = name;
         bool chat = IsChatDestination;
-        if (_panelInput is not null) _panelInput.PlaceholderText = L.T("Pergunte o que quiser ou peça algo, como renomear arquivos de uma pasta");
+        if (_panelInput is not null) _panelInput.PlaceholderText = L.T("Pergunte ou escolha uma ação…");
         UpdateEditUi();
         var t = CurrentTarget();
         if (_webButton is not null)
@@ -461,7 +448,7 @@ public sealed partial class BarWindow
         if (key == "auto")
         {
             if (_modelText is not null) { _modelText.Text = L.T("automático"); FitHeader(); }
-            SetNote(_conv?.AutoReason is { } reason ? AutoChoiceNote(_conv.Target, _conv.Model, _conv.Effort, reason) : L.T("A IA será escolhida no primeiro envio desta conversa."));
+            SetNote(_conv?.AutoReason is { } reason ? AutoChoiceNote(_conv.Target, _conv.Model, _conv.Effort, reason) : L.T("A IA será escolhida automaticamente quando necessário."));
             return;
         }
         try
@@ -564,26 +551,25 @@ public sealed partial class BarWindow
     private void BuildPanel()
     {
         var toolbar = BuildToolbar(); // cria também os seletores de destino e projeto, que vão no cabeçalho
-        var body = new Grid { Width = ChatWidth };
+        var body = new Grid { MaxWidth = ChatWidth, HorizontalAlignment = HorizontalAlignment.Stretch };
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // cabeçalho
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });   // conversa
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // campo
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // aviso
 
         // Cabeçalho: nova conversa · destino · projeto ……… histórico · continuar no app · fechar.
-        var header = new Grid { ColumnSpacing = 4, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var header = new Grid { ColumnSpacing = 6, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition());
         for (int i = 0; i < 3; i++) header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _newChatButton = new Button { Content = "+ " + L.T("Nova conversa"), FontSize = 12, Height = 30, MinHeight = 0,
-            Padding = new Thickness(12, 0, 12, 0), CornerRadius = new CornerRadius(15), VerticalAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(10, 0, 10, 0), CornerRadius = new CornerRadius(15), VerticalAlignment = VerticalAlignment.Center,
             Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         _newChatButton.Click += (_, _) => NewConversation();
         ToolTipService.SetToolTip(_newChatButton, L.T("Nova conversa"));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_newChatButton, L.T("Nova conversa"));
         ChatFluentSkin.AttachHoverMotion(_newChatButton);
-        _header = header;
-        var selectors = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var selectors = new Grid { VerticalAlignment = VerticalAlignment.Center };
         // Modelo e esforço no cabeçalho, com o nome inteiro visível (antes ficava cortado na linha de ferramentas).
         // Entre os seletores, um traço fino que some junto com o botão seguinte (ex.: projeto oculto na IA local).
         foreach (var selector in new[] { _targetButton, _projectButton, _modelButton })
@@ -591,18 +577,24 @@ public sealed partial class BarWindow
             if (selector is null) continue;
             if (selectors.Children.Count > 0)
             {
-                var divider = new Border { Width = 1, Height = 16, Margin = new Thickness(3, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center,
+                var divider = new Border { Width = 1, Height = 16, Margin = new Thickness(5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center,
                     IsHitTestVisible = false, Visibility = selector.Visibility };
                 selector.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => divider.Visibility = selector.Visibility);
                 _selectorDividers.Add(divider);
+                Grid.SetColumn(divider, selectors.ColumnDefinitions.Count);
+                selectors.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 selectors.Children.Add(divider);
             }
+            Grid.SetColumn(selector, selectors.ColumnDefinitions.Count);
+            selectors.ColumnDefinitions.Add(selector == _modelButton ? new ColumnDefinition() : new ColumnDefinition { Width = GridLength.Auto });
+            // O realce mantém o mesmo centro e raio da cápsula, só o conteúdo recebe escala.
+            ChatFluentSkin.AttachHoverMotion(selector, (FrameworkElement)selector.Content);
             selectors.Children.Add(selector);
         }
         // IA · projeto · modelo numa cápsula só (mesmos botões e menus; só o invólucro é novo).
         _selectorGroup = new Border
         {
-            Child = selectors, CornerRadius = new CornerRadius(16), Padding = new Thickness(4, 1, 4, 1), Margin = new Thickness(6, 0, 6, 0),
+            Child = selectors, CornerRadius = new CornerRadius(ChatFluentSkin.CardRadius), Padding = new Thickness(2), Margin = new Thickness(0, 0, 2, 0),
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
         };
         Grid.SetColumn(_selectorGroup, 1);
@@ -624,17 +616,17 @@ public sealed partial class BarWindow
         body.Children.Add(header);
 
         // Conversa: balões e cartão de andamento. Sem altura máxima própria: a janela limita e só esta área rola.
-        _chatList = new StackPanel { Spacing = 12 };
+        _chatList = new StackPanel { Spacing = 18 };
         _chatScroll = CreateChatScroll(_chatList);
-        _chatScroll.Margin = new Thickness(0, 10, 0, 0);
+        _chatScroll.Margin = new Thickness(0, 16, 0, 0);
         _chatScroll.Visibility = Visibility.Collapsed;
         _chatScroll.ViewChanged += OnChatViewChanged;
         Grid.SetRow(_chatScroll, 1);
         body.Children.Add(_chatScroll);
 
         // Campo: anexos/contexto em etiquetas · texto · ferramentas, num cartão único.
-        var composer = new StackPanel { Spacing = 4 };
-        _chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var composer = new StackPanel { Spacing = 11 };
+        _chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9 };
         _chipsHost = new ScrollViewer
         {
             Content = _chips, Margin = new Thickness(0), Visibility = Visibility.Collapsed,
@@ -644,8 +636,8 @@ public sealed partial class BarWindow
         composer.Children.Add(_chipsHost);
         _panelInput = new TextBox
         {
-            PlaceholderText = L.T("Pergunte o que quiser ou peça algo, como renomear arquivos de uma pasta"), AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap, MinHeight = 43, MaxHeight = 168, // +20%
+            PlaceholderText = L.T("Pergunte ou escolha uma ação…"), AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap, MinHeight = 56, MaxHeight = 168,
             FontSize = 14, Padding = new Thickness(6, 6, 6, 4), BorderThickness = new Thickness(0),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
@@ -671,25 +663,18 @@ public sealed partial class BarWindow
         composer.Children.Add(toolbar);
         var composerCard = new Border
         {
-            Margin = new Thickness(0, 12, 0, 0),
-            Background = PanelKit.Res("ControlFillColorDefaultBrush"), BorderBrush = PanelKit.Res("SurfaceStrokeColorDefaultBrush"),
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 8, 6, 6), Child = composer,
+            Margin = new Thickness(0, 18, 0, 0),
+            Background = ChatFluentSkin.ComposerFill, CornerRadius = new CornerRadius(ChatFluentSkin.CardRadius),
+            Padding = new Thickness(17, 16, 17, 16), Child = composer,
         };
         _composerCard = composerCard;
         Grid.SetRow(composerCard, 2);
-        // Linha fina entre a conversa e o campo, dentro da margem do cartão (não muda a altura medida).
-        _composerDivider = new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(4, 5, 4, 0),
-            IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-        Grid.SetRow(_composerDivider, 2);
-        body.Children.Add(_composerDivider);
         body.Children.Add(composerCard);
-        _chatScroll.RegisterPropertyChangedCallback(UIElement.VisibilityProperty,
-            (_, _) => _composerDivider.Visibility = _chatScroll.Visibility);
         _bodyGlow = new ChatGlowLayer(body);
         _bodyGlow.Add(composerCard, ChatGlowLayer.Kind.Card);
 
         _note = PanelKit.Caption(string.Empty, 11);
-        _note.Margin = new Thickness(6, 6, 6, 0);
+        _note.Margin = new Thickness(6, 11, 6, 1);
         _note.Visibility = Visibility.Collapsed;
         Grid.SetRow(_note, 3);
         body.Children.Add(_note);
@@ -697,7 +682,7 @@ public sealed partial class BarWindow
         // Altura natural = partes fixas + conteúdo inteiro da conversa (o ScrollViewer mede a lista sem limite de altura).
         double DesiredHeight()
         {
-            double h = header.DesiredSize.Height + composerCard.DesiredSize.Height + _note.DesiredSize.Height;
+            double h = header.DesiredSize.Height + composerCard.DesiredSize.Height + Math.Max(_note.Visibility == Visibility.Visible ? 28 : 0, _note.DesiredSize.Height);
             if (_chatScroll.Visibility == Visibility.Visible)
                 h += _chatScroll.Margin.Top + _chatList.DesiredSize.Height;
             return h;
@@ -720,46 +705,61 @@ public sealed partial class BarWindow
         if (_newChatButton is not null) ChatFluentSkin.StyleAccentButton(_newChatButton);
         foreach (var b in _skinQuietButtons) ChatFluentSkin.StyleQuietButton(b);
         if (_panelSend is not null) ChatFluentSkin.StyleSendButton(_panelSend);
+        if (_actionButton is not null) ChatFluentSkin.StyleActionsButton(_actionButton);
         foreach (var pill in new[] { _contextButton, _webButton, _editButton })
             if (pill is not null) ChatFluentSkin.StylePill(pill);
-        // Cantos concêntricos: raio de fora = raio de dentro + distância entre as bordas (padding + contorno), igual
-        // nos dois eixos. Cápsula dos seletores: botões 26 (raio 13) + 2 + 1 = 32 de altura, raio 16.
+        // A sombra já delimita os cartões. Reserve o contorno explícito para alto contraste
+        // e compense no recuo para não deslocar os centros das curvas.
+        int stroke = ChatFluentSkin.IsHighContrast ? 1 : 0;
+        var outline = stroke == 1 ? PanelKit.Res("TextFillColorPrimaryBrush") : null;
         if (_selectorGroup is not null)
         {
             _selectorGroup.Background = ChatFluentSkin.CardFill;
-            _selectorGroup.BorderBrush = ChatFluentSkin.CardStroke;
-            _selectorGroup.BorderThickness = new Thickness(1);
-            _selectorGroup.Padding = new Thickness(2);
-            _selectorGroup.CornerRadius = new CornerRadius(16);
+            _selectorGroup.BorderBrush = outline;
+            _selectorGroup.BorderThickness = new Thickness(stroke);
+            _selectorGroup.Padding = new Thickness(3 - stroke);
+            _selectorGroup.CornerRadius = new CornerRadius(ChatFluentSkin.CardRadius);
             foreach (var selector in new[] { _targetButton, _projectButton, _modelButton })
-                if (selector is not null) { selector.Height = 26; selector.CornerRadius = new CornerRadius(13); }
+                if (selector is not null) { selector.Height = 30; selector.CornerRadius = new CornerRadius(15); }
         }
-        // Campo no formato original (pedido de 12/11/2026); a profundidade vem só da sombra por fora (ChatGlowLayer.Kind.Card).
+        // Reaplica o tema sem afetar o espaçamento ou o texto em edição.
         if (_composerCard is not null)
         {
-            _composerCard.Background = PanelKit.Res("ControlFillColorDefaultBrush");
-            _composerCard.BorderBrush = PanelKit.Res("SurfaceStrokeColorDefaultBrush");
-            _composerCard.CornerRadius = new CornerRadius(8);
-            _composerCard.Padding = new Thickness(8, 8, 6, 6);
+            _composerCard.Background = ChatFluentSkin.ComposerFill;
+            _composerCard.BorderBrush = outline;
+            _composerCard.BorderThickness = new Thickness(stroke);
+            _composerCard.CornerRadius = new CornerRadius(ChatFluentSkin.CardRadius);
+            _composerCard.Padding = new Thickness(17 - stroke, 16 - stroke, 17 - stroke, 16 - stroke);
         }
-        if (_composerDivider is not null) _composerDivider.Background = ChatFluentSkin.Hairline;
         foreach (var divider in _selectorDividers) divider.Background = ChatFluentSkin.Hairline;
         _headerGlow?.Refresh(); _toolbarGlow?.Refresh(); _bodyGlow?.Refresh();
         if (_chatList is not null)
             foreach (var child in _chatList.Children)
             {
                 if (child is Border { Tag: "skin-bubble" } bubble) StyleUserBubble(bubble);
-                else if (child is Border { Child: Grid g } && g.Children.Count > 0 && g.Children[0] is Border { Tag: "skin-avatar" } avatar) StyleAvatar(avatar);
+                else if (child is Border { Child: Grid g } && g.Children.Count == 2 && g.Children[0] is Border { Tag: "skin-avatar" } avatar
+                    && g.Children[1] is Border reply) { StyleAvatar(avatar); StyleReply(reply); }
             }
     }
 
     private static void StyleUserBubble(Border bubble)
     {
-        bubble.Background = ChatFluentSkin.CardFill;
+        bubble.Background = !ChatFluentSkin.IsHighContrast && PanelKit.Res("AccentFillColorDefaultBrush") is SolidColorBrush accent
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(40, accent.Color.R, accent.Color.G, accent.Color.B))
+            : ChatFluentSkin.CardFill;
         bubble.BorderBrush = ChatFluentSkin.CardStroke;
         bubble.BorderThickness = new Thickness(1);
-        bubble.CornerRadius = new CornerRadius(12);
-        bubble.Padding = new Thickness(13, 8, 13, 9);
+        bubble.CornerRadius = new CornerRadius(18, 5, 18, 18);
+        bubble.Padding = new Thickness(16, 11, 16, 12);
+    }
+
+    private static void StyleReply(Border bubble)
+    {
+        bubble.Background = ChatFluentSkin.ComposerFill;
+        bubble.BorderBrush = ChatFluentSkin.CardStroke;
+        bubble.BorderThickness = new Thickness(1);
+        bubble.CornerRadius = new CornerRadius(5, 18, 18, 18);
+        bubble.Padding = new Thickness(17, 14, 17, 10);
     }
 
     private static void StyleAvatar(Border avatar)
@@ -770,20 +770,13 @@ public sealed partial class BarWindow
     }
 
     /// <summary>
-    /// Ferramentas agrupadas por função, com divisórias: o que vai junto (anexar · contexto) | o que a IA pode fazer
-    /// (web · editar) ……… como responde (modelo · opções) | voz e envio (ditado · voz ao vivo · enviar).
+    /// Ferramentas de contexto e ações à esquerda. Opções, voz e envio à direita.
     /// </summary>
     private Grid BuildToolbar()
     {
-        var bar = new Grid { ColumnSpacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        // Coluna 4 é o espaço flexível entre as pílulas (o que vai junto e o que a IA pode fazer) e o grupo da direita.
+        var bar = new Grid { ColumnSpacing = 10, VerticalAlignment = VerticalAlignment.Center };
         for (int i = 0; i < 10; i++)
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 4 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        Border Divider() => new()
-        {
-            Width = 1, Height = 16, Margin = new Thickness(2, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center,
-            Background = PanelKit.Res("DividerStrokeColorDefaultBrush"),
-        };
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = i == 5 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
 
         var attach = IconButton("", L.T("Anexar"));
         var attachMenu = new MenuFlyout();
@@ -841,20 +834,19 @@ public sealed partial class BarWindow
         _targetGlyph = new FontIcon { Glyph = "\uE99A", FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
         var targetIconHost = new Grid { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
         targetIconHost.Children.Add(_targetGlyph); targetIconHost.Children.Add(_targetIcon);
-        ((StackPanel)_targetButton.Content).Children.Insert(0, targetIconHost);
+        ((Grid)_targetButton.Content).Children.Insert(0, targetIconHost);
         _targetButton.Flyout = BuildTargetMenu();
 
         _projectText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 80, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = PanelKit.Res("TextFillColorSecondaryBrush") };
         _projectButton = TextDropButton(_projectText, L.T("Projeto (pasta de trabalho)"));
-        ((StackPanel)_projectButton.Content).Children.Insert(0, new FontIcon { Glyph = "\uE8B7", FontSize = 14,
+        ((Grid)_projectButton.Content).Children.Insert(0, new FontIcon { Glyph = "\uE8B7", FontSize = 14,
             Foreground = PanelKit.Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center });
         _projectButton.Click += (_, _) => ShowProjectMenu();
 
         _modelText = new TextBlock { FontSize = 12, MaxWidth = 240, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Foreground = PanelKit.Res("TextFillColorSecondaryBrush") };
         _modelButton = TextDropButton(_modelText, L.T("Modelo e esforço"));
+        _modelText.Margin = new Thickness(0, 0, 6, 0);
         _modelButton.Click += async (_, _) => await ShowModelMenuAsync();
-        foreach (var button in new[] { _targetButton, _projectButton, _modelButton })
-        { button.Padding = new Thickness(8, 0, 8, 0); button.Height = 28; button.CornerRadius = new CornerRadius(14); }
 
         var mic = IconButton("", L.T("Ditar (Win+H)"));
         mic.Click += (_, _) => StartDictation();
@@ -884,14 +876,20 @@ public sealed partial class BarWindow
         ToolTipService.SetToolTip(options, L.T("Mais opções"));
         ToolTipService.SetToolTip(mic, L.T("Ditar o texto (Win+H)"));
         ToolTipService.SetToolTip(voice, L.T("Conversa por voz ao vivo no ChatGPT ou no Claude"));
-        // O seletor de modelo vai para o cabeçalho (BuildPanel); a coluna 5 fica como espaço flexível.
+        var actionsLabel = Labeled("\uE945", L.T("Ações"));
+        actionsLabel.Children.Add(new FontIcon { Glyph = "\uE70D", FontSize = 9, VerticalAlignment = VerticalAlignment.Center });
+        _actionButton = new Button { Content = actionsLabel, MinWidth = 0, MinHeight = 0, VerticalAlignment = VerticalAlignment.Center };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_actionButton, L.T("Ações"));
+        ToolTipService.SetToolTip(_actionButton, "Ações para a seleção, o aplicativo ou os anexos");
+        ChatFluentSkin.AttachHoverMotion(_actionButton);
+        _actionButton.Flyout = BuildActionsFlyout();
         (FrameworkElement Item, int Column)[] layout =
         [
             (attach, 0), (_contextButton, 1), (_webButton, 2), (_editButton, 3),
-            (Divider(), 5), (options, 6), (mic, 7), (voice, 8), (_panelSend, 9),
+            (_actionButton, 4), (options, 6), (mic, 7), (voice, 8), (_panelSend, 9),
         ];
         foreach (var (item, column) in layout) { Grid.SetColumn(item, column); bar.Children.Add(item); }
-        foreach (var control in bar.Children.OfType<Control>().Where(c => c != _contextButton && c != _webButton && c != _editButton))
+        foreach (var control in bar.Children.OfType<Control>().Where(c => c != _contextButton && c != _webButton && c != _editButton && c != _actionButton))
         { control.Width = 28; control.Height = 28; control.CornerRadius = new CornerRadius(14); control.VerticalAlignment = VerticalAlignment.Center; }
         // Visual Fluent depois do ajuste de tamanho acima (senão ele seria desfeito). Cores: RefreshChatSkin.
         _skinQuietButtons = [attach, options, mic, voice];
@@ -899,8 +897,13 @@ public sealed partial class BarWindow
         ChatFluentSkin.AttachHoverMotion(_panelSend);
         _toolbarGlow = new ChatGlowLayer(bar);
         foreach (var b in _skinQuietButtons) _toolbarGlow.Add(b, ChatGlowLayer.Kind.Quiet);
-        foreach (var pill in new ToggleButton[] { _contextButton, _webButton, _editButton }) _toolbarGlow.Add(pill, ChatGlowLayer.Kind.Toggle);
+        foreach (var pill in new ToggleButton[] { _contextButton, _webButton, _editButton })
+        {
+            ChatFluentSkin.AttachHoverMotion(pill);
+            _toolbarGlow.Add(pill, ChatGlowLayer.Kind.Toggle);
+        }
         _toolbarGlow.Add(_panelSend, ChatGlowLayer.Kind.Accent);
+        _toolbarGlow.Add(_actionButton, ChatGlowLayer.Kind.Accent);
         return bar;
     }
 
@@ -1110,6 +1113,7 @@ public sealed partial class BarWindow
         var path = captured.Path;
         if (request != _contextRequest || _closing || !_useContext) return;
         App.Log($"Chat: contexto detectado · {captured.Label}{(captured.Path is null ? "" : " · imagem/arquivo")}{(captured.TextPath is null ? "" : " · texto")}");
+        _activeWindow = captured.Window;
         _contextDescription = captured.Description; _contextLabel = captured.Label;
         if (_contextTextFile is { } oldText) { _attachments.Remove(oldText); _contextTextFile = null; }
         if (captured.TextPath is { } textPath) { _contextTextFile = textPath; _attachments.Add(textPath); }
@@ -1419,8 +1423,9 @@ public sealed partial class BarWindow
     /// <summary>A barra fica no monitor onde está o mouse?</summary>
     internal bool ContainsCursor()
     {
-        if (!GetCursorPos(out var p) || !GetWindowRect(_hwnd, out var r)) return false;
-        return p.X >= r.Left && p.X < r.Right;
+        if (!GetCursorPos(out var p) || CurrentMonitor() is not { } monitor) return false;
+        var r = monitor.Bounds;
+        return p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom;
     }
 
     /// <summary>Atalho global: abre a conversa com o cursor diretamente no compositor.</summary>
@@ -1428,17 +1433,16 @@ public sealed partial class BarWindow
     {
         ActiveDocumentContext.ObserveForeground();
         if (_commandLabel is null || !_settings.Current.CommandBar || CommandHost.Visibility != Visibility.Visible) return;
-        WinStatusBar.Clip.Native.ForceForeground(_hwnd);
-        ShowPanel();
+        if (_panel?.IsOpen != true) WinStatusBar.Clip.Native.ForceForeground(_hwnd);
+        ShowPanel(center: true);
     }
 
-    private void ShowPanel()
+    private void ShowPanel(bool? center = null)
     {
-        if (_panel is null) return;
-        if (_panel.IsOpen || _closing) return;
+        if (_panel is null || _closing || _panel.IsOpen && center == null) return;
         UpdateTargetUi();
         if (CurrentMonitor() is not { } monitor) return;
-        _panel.ShowAt(CommandHost, monitor);
+        _panel.ShowAt(CommandHost, monitor, center ?? false);
         FocusComposerFromBar(); // não aguarda a animação de abertura para receber as teclas
         // Sempre relê a janela em uso (e a seleção nela) ao abrir: antes, depois da primeira abertura só a seleção
         // era procurada e a etiqueta ficava presa no app anterior (ex.: WindowsTerminal com o WhatsApp na frente).
@@ -1600,7 +1604,7 @@ public sealed partial class BarWindow
             sp.Children.Add(new FontIcon { Glyph = "", FontSize = 8, Foreground = PanelKit.Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Center });
             var chip = new Button
             {
-                Content = sp, Height = 24, MinHeight = 0, Padding = new Thickness(9, 0, 9, 0), CornerRadius = new CornerRadius(8), FontSize = 12,
+                Content = sp, Height = 27, MinHeight = 0, Padding = new Thickness(11, 0, 11, 0), CornerRadius = new CornerRadius(9), FontSize = 12,
                 Background = PanelKit.Res("SubtleFillColorSecondaryBrush"), BorderBrush = PanelKit.Res("ControlStrokeColorDefaultBrush"), BorderThickness = new Thickness(1),
             };
             ToolTipService.SetToolTip(chip, tip + "\n" + L.T("Clique para remover"));
@@ -1998,6 +2002,7 @@ public sealed partial class BarWindow
         };
         StyleUserBubble(bubble);
         _chatList!.Children.Add(bubble);
+        ChatFluentSkin.Enter(bubble);
         _chatScroll!.Visibility = Visibility.Visible;
     }
 
@@ -2286,7 +2291,7 @@ public sealed partial class BarWindow
         var avatar = new Border
         {
             Width = 30, Height = 30, CornerRadius = new CornerRadius(15), BorderThickness = new Thickness(1), Tag = "skin-avatar",
-            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 22, 0, 0),
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 0, 0),
             Child = new FontIcon { Glyph = "", FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(avatar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
@@ -2294,14 +2299,18 @@ public sealed partial class BarWindow
         var row = new Grid { ColumnSpacing = 10 };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        Grid.SetColumn(view.Root, 1);
-        row.Children.Add(avatar); row.Children.Add(view.Root);
+        var reply = new Border { Child = view.Root, HorizontalAlignment = HorizontalAlignment.Left,
+            MaxWidth = ChatWidth - 86 };
+        StyleReply(reply);
+        Grid.SetColumn(reply, 1);
+        row.Children.Add(avatar); row.Children.Add(reply);
         _chatList!.Children.Add(new Border
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(4, 2, 4, 2),
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Child = row,
         });
+        ChatFluentSkin.Enter(row);
         return view;
     }
 
@@ -2314,6 +2323,7 @@ public sealed partial class BarWindow
         public readonly StackPanel Root = new() { Spacing = 8 };
         private readonly StackPanel _content = new() { Spacing = 10 };
         private readonly TextBlock _header, _meta;
+        private readonly string _label;
         private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
         private string _raw = string.Empty;
         private bool _dirty, _ended;
@@ -2332,13 +2342,18 @@ public sealed partial class BarWindow
         {
             _queue = queue;
             _header = PanelKit.Caption(L.T("Pensando…"), 12);
-            _meta = PanelKit.Caption(label, 11); _meta.VerticalAlignment = VerticalAlignment.Center;
+            _label = label;
+            _meta = PanelKit.Caption(label, 11);
+            _meta.VerticalAlignment = VerticalAlignment.Center;
+            _meta.TextWrapping = TextWrapping.Wrap;
             var copy = new Button
             {
                 Content = new FontIcon { Glyph = "", FontSize = 11 }, Padding = new Thickness(5), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
                 BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(4),
             };
             ToolTipService.SetToolTip(copy, L.T("Copiar"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, L.T("Copiar"));
+            ChatFluentSkin.AttachHoverMotion(copy);
             copy.Click += (_, _) =>
             {
                 var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
@@ -2433,7 +2448,7 @@ public sealed partial class BarWindow
             _clock.Start();
         }
 
-        private void SetPhase(string text) { _phaseText = text; RenderPhase(); }
+        public void SetPhase(string text) { _phaseText = text; RenderPhase(); }
 
         private void RenderPhase()
         {
@@ -2489,6 +2504,14 @@ public sealed partial class BarWindow
         /// <summary>Resposta vinda do histórico: sem cabeçalho de tempo.</summary>
         public void Restore(string text) { Finish(text); _header.Visibility = Visibility.Collapsed; }
 
+        public void ActionResult(string label, string text)
+        {
+            EndProgress();
+            _meta.Text = label;
+            Restore(text);
+            ChatFluentSkin.Enter(_content);
+        }
+
         /// <summary>Sem resposta: a explicação do erro (o que houve e o que fazer) e, abaixo, o texto técnico original.</summary>
         public void ShowError(AiErrorExplanation error)
         {
@@ -2537,8 +2560,9 @@ public sealed partial class BarWindow
             _timer.Stop();
             if (_dirty) { _dirty = false; MarkdownView.Render(_content, _raw); }
             string t = took.TotalSeconds >= 60 ? $"{(int)took.TotalMinutes}m {took.Seconds}s" : $"{took.TotalSeconds:0} s";
-            _header.Text = (error is null ? L.F("Pensou por {0}", new object?[] { t }) : L.F("Parou após {0} · {1}", new object?[] { t, error }))
-                + (_contextName is { Length: > 0 } ctx ? " · " + ctx : string.Empty);
+            _header.Visibility = Visibility.Collapsed;
+            _meta.Text = _label + "  ·  " + (error is null ? t : L.F("Parou após {0} · {1}", new object?[] { t, error }));
+            if (_contextName is { Length: > 0 } context) ToolTipService.SetToolTip(_meta, context);
         }
     }
     // ------------------------------------------------------------------ apps oficiais (sincronizam)
@@ -2625,12 +2649,21 @@ public sealed partial class BarWindow
     }
     private static Button TextDropButton(TextBlock text, string tip)
     {
-        var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var sp = new Grid();
+        sp.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        sp.ColumnDefinitions.Add(new ColumnDefinition());
+        sp.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        text.Margin = new Thickness(6, 0, 6, 0);
+        Grid.SetColumn(text, 1);
         sp.Children.Add(text);
-        sp.Children.Add(new FontIcon { Glyph = "", FontSize = 9, VerticalAlignment = VerticalAlignment.Center, Foreground = PanelKit.Res("TextFillColorSecondaryBrush") });
+        var arrow = new FontIcon { Glyph = "\uE70D", FontSize = 9, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = PanelKit.Res("TextFillColorSecondaryBrush") };
+        Grid.SetColumn(arrow, 2);
+        sp.Children.Add(arrow);
         var b = new Button
         {
-            Content = sp, Height = 32, MinHeight = 0, Padding = new Thickness(10, 0, 10, 0), CornerRadius = new CornerRadius(16),
+            Content = sp, Height = 30, MinHeight = 0, MinWidth = 0, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(7, 0, 7, 0), CornerRadius = new CornerRadius(15),
             VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
             Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
         };

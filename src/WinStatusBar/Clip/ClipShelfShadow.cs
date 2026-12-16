@@ -6,7 +6,7 @@ using static WinStatusBar.Interop.Win32;
 namespace WinStatusBar.Clip;
 
 /// <summary>
-/// Sombra externa da prateleira. Janela auxiliar da própria barra, sem ativação ou entrada.
+/// Sombra externa da prateleira e da conversa. Janela auxiliar da própria barra, sem ativação ou entrada.
 /// A superfície permanece na posição final enquanto o compositor anima o conteúdo.
 /// </summary>
 internal sealed class ClipShelfShadow : IDisposable
@@ -14,13 +14,14 @@ internal sealed class ClipShelfShadow : IDisposable
     private const uint WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20;
     private const uint ULW_ALPHA = 2, SW_HIDE = 0;
     private readonly IntPtr _owner;
+    private readonly bool _elevated;
     private readonly AccessibilitySettings _accessibility = new();
     private IntPtr _hwnd;
     private (int Width, int Height, int Radius, uint Dpi, bool Dark) _texture;
     private int _x, _y;
     private bool _shown, _disposed;
 
-    public ClipShelfShadow(IntPtr owner) => _owner = owner;
+    public ClipShelfShadow(IntPtr owner, bool elevated = false) => (_owner, _elevated) = (owner, elevated);
 
     public void Position(int x, int y, int width, int height, int cornerPx, uint dpi, bool show)
     {
@@ -97,7 +98,7 @@ internal sealed class ClipShelfShadow : IDisposable
         {
             bitmap = CreateDIBSection(dc, ref info, 0, out IntPtr bits, IntPtr.Zero, 0);
             if (bitmap == IntPtr.Zero || bits == IntPtr.Zero) return false;
-            ClipShelfContour.Draw(new Span<uint>(bits.ToPointer(), size.cx * size.cy), width, height, radius, margin, scale, dark);
+            ClipShelfContour.Draw(new Span<uint>(bits.ToPointer(), size.cx * size.cy), width, height, radius, margin, scale, dark, _elevated);
             previous = SelectObject(dc, bitmap);
             if (previous == IntPtr.Zero || previous == new IntPtr(-1)) return false;
             var target = new Native.POINT { X = x, Y = y };
@@ -128,4 +129,44 @@ internal sealed class ClipShelfShadow : IDisposable
     [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr destination,
         ref Native.POINT position, ref SIZE size, IntPtr source, ref Native.POINT origin,
         uint colorKey, ref BlendFunction blend, uint flags);
+
+    public void ApplyRegion(int width, int height, int radius)
+    {
+        var region = ShelfRegion(width, height, radius);
+        if (region != IntPtr.Zero && SetWindowRgn(_owner, region, true) == 0)
+            DeleteObject(region); // Em caso de sucesso, o Windows assume a região.
+    }
+
+    static IntPtr ShelfRegion(int width, int height, int radius)
+    {
+        // RGNDATAHEADER seguido de RECTs em ordem vertical. A faixa central é um único RECT.
+        // CreateRoundRectRgn arredonda a seu critério e deixa degraus além dos pixels com cobertura parcial.
+        const int header = 8, rectangle = 4;
+        var data = new int[header + (2 * radius + 1) * rectangle];
+        int index = header;
+        void Add(int top, int bottom, int inset)
+        {
+            if (bottom <= top || width <= 2 * inset) return;
+            data[index++] = inset;
+            data[index++] = top;
+            data[index++] = width - inset;
+            data[index++] = bottom;
+        }
+        for (int y = 0; y < radius; y++) Add(y, y + 1, ClipShelfContour.Inset(y, radius));
+        Add(radius, height - radius, 0);
+        for (int y = radius - 1; y >= 0; y--) Add(height - y - 1, height - y, ClipShelfContour.Inset(y, radius));
+        data[0] = header * sizeof(int);
+        data[1] = 1; // RDH_RECTANGLES
+        data[2] = (index - header) / rectangle;
+        data[3] = (index - header) * sizeof(int);
+        data[6] = width;
+        data[7] = height;
+        IntPtr region = ExtCreateRegion(IntPtr.Zero, (uint)(index * sizeof(int)), data);
+        return region != IntPtr.Zero ? region :
+            CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
+    }
+
+    [DllImport("gdi32.dll")] static extern IntPtr ExtCreateRegion(IntPtr transform, uint size, [In] int[] data);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int x, int y, int right, int bottom, int ellipseWidth, int ellipseHeight);
+    [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 }

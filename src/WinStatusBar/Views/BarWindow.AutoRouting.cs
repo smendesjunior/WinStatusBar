@@ -59,7 +59,7 @@ public sealed partial class BarWindow
         return notes;
     }
 
-    private async Task<AutoDestinationRouter.Choice> ChooseDestinationAsync(string prompt, CancellationToken ct)
+    private async Task<AutoDestinationRouter.Choice> ChooseDestinationAsync(string prompt, CancellationToken ct, AutoDestinationRouter.RequestInfo? info = null)
     {
         var clock = Stopwatch.StartNew();
         T defaultTarget = DefaultTarget();
@@ -95,7 +95,7 @@ public sealed partial class BarWindow
 
             using var attempts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempts.CancelAfter(RouteAttemptsWait);
-            string request = AutoDestinationRouter.Prompt(prompt, catalogs, RouteNotes(), new(_attachments.Count, _allowEdits, _web));
+            string request = AutoDestinationRouter.Prompt(prompt, catalogs, RouteNotes(), info ?? new(_attachments.Count, _allowEdits, _web));
             foreach (var auxiliary in AutoDestinationRouter.Routers(catalogs))
             {
                 ct.ThrowIfCancellationRequested();

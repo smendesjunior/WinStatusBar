@@ -4,7 +4,6 @@ using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Windows.Graphics;
 using WinRT;
 using WinStatusBar.Core.Clip;
@@ -103,9 +102,7 @@ public sealed partial class ClipWindow
         {
             // O recorte binário do HWND termina antes do filete suavizado pela superfície com alfa.
             Shelf.CornerRadius = new CornerRadius(radiusPx * 96d / monitorDpi);
-            var region = ShelfRegion(next.Width, next.Height, radiusPx);
-            if (region != IntPtr.Zero && SetWindowRgn(hwnd, region, true) == 0)
-                Interop.Win32.DeleteObject(region); // Em caso de sucesso, o Windows assume a região.
+            shelfShadow.ApplyRegion(next.Width, next.Height, radiusPx);
         }
         if (visible) PositionShadow();
         else if (reshape) shelfShadow.Position(next.X, next.Y, next.Width, next.Height, radiusPx, monitorDpi, show: false);
@@ -185,37 +182,4 @@ public sealed partial class ClipWindow
             ScheduleHome();
         }
     }
-
-    static IntPtr ShelfRegion(int width, int height, int radius)
-    {
-        // RGNDATAHEADER seguido de RECTs em ordem vertical. A faixa central é um único RECT.
-        // CreateRoundRectRgn arredonda a seu critério e deixa degraus além dos pixels com cobertura parcial.
-        const int header = 8, rectangle = 4;
-        var data = new int[header + (2 * radius + 1) * rectangle];
-        int index = header;
-        void Add(int top, int bottom, int inset)
-        {
-            if (bottom <= top || width <= 2 * inset) return;
-            data[index++] = inset;
-            data[index++] = top;
-            data[index++] = width - inset;
-            data[index++] = bottom;
-        }
-        for (int y = 0; y < radius; y++) Add(y, y + 1, ClipShelfContour.Inset(y, radius));
-        Add(radius, height - radius, 0);
-        for (int y = radius - 1; y >= 0; y--) Add(height - y - 1, height - y, ClipShelfContour.Inset(y, radius));
-        data[0] = header * sizeof(int);
-        data[1] = 1; // RDH_RECTANGLES
-        data[2] = (index - header) / rectangle;
-        data[3] = (index - header) * sizeof(int);
-        data[6] = width;
-        data[7] = height;
-        IntPtr region = ExtCreateRegion(IntPtr.Zero, (uint)(index * sizeof(int)), data);
-        return region != IntPtr.Zero ? region :
-            CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
-    }
-
-    [DllImport("gdi32.dll")] static extern IntPtr ExtCreateRegion(IntPtr transform, uint size, [In] int[] data);
-    [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int x, int y, int right, int bottom, int ellipseWidth, int ellipseHeight);
-    [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
 }

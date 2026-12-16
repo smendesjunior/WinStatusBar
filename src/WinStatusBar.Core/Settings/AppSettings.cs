@@ -107,6 +107,7 @@ public sealed class AppSettings
     public Dictionary<string, string> CommandEfforts { get; set; } = new();
     /// <summary>Projeto escolhido por agente ("nome|pasta1;pasta2"; ausente = sem projeto).</summary>
     public Dictionary<string, string> CommandProjects { get; set; } = new();
+    public Dictionary<string, string> CustomActions { get; set; } = new();
     /// <summary>Registra as conversas do Claude Code no histórico do app Claude.</summary>
     public bool CommandClaudeHistory { get; set; } = true;
     /// <summary>Pesquisa na web ligada por padrão em cada conversa (Claude Code e Codex).</summary>
@@ -275,6 +276,7 @@ public sealed class AppSettings
         CommandHotkey ??= string.Empty;
         CommandHistoryFolder ??= string.Empty;
         CommandModels ??= new(); CommandEfforts ??= new(); CommandProjects ??= new();
+        CustomActions ??= new();
         // Qira só no modo Híbrido (08/11/2026): a escolha antiga "Local" volta ao padrão. O modelo local é a IA local (Ollama).
         if (CommandModels.TryGetValue("qira", out var qiraModel) && qiraModel != "hybrid") CommandModels.Remove("qira");
         ApiKind = ApiKind == "anthropic" ? "anthropic" : "openai";

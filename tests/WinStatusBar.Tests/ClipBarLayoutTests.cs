@@ -94,6 +94,33 @@ public class ClipBarLayoutTests
     [InlineData(120, true)]
     [InlineData(144, false)]
     [InlineData(192, true)]
+    public void ElevatedChatKeepsASoftRimAndStrongerOuterShadow(int dpi, bool dark)
+    {
+        double scale = dpi / 96d;
+        int pad = (int)Math.Ceiling(ClipShelfContour.Spread * scale);
+        int radius = (int)Math.Round(20 * scale);
+        int w = 8 * radius, h = 4 * radius, stride = w + 2 * pad;
+        var original = new uint[stride * (h + 2 * pad)];
+        var raised = new uint[original.Length];
+        ClipShelfContour.Draw(original, w, h, radius, pad, scale, dark);
+        ClipShelfContour.Draw(raised, w, h, radius, pad, scale, dark, elevated: true);
+        int middle = pad + w / 2, edge = (pad + h - 1) * stride + middle;
+        Assert.Equal(255u, original[edge] >> 24);
+        Assert.InRange(raised[edge] >> 24, 30u, 40u);
+        Assert.Equal(raised[edge], raised[pad * stride + middle]);
+        Assert.Equal(raised[edge], raised[(pad + h / 2) * stride + pad]);
+        Assert.Equal(0u, raised[edge - stride]);
+        Assert.Equal(0u, raised[raised.Length - stride + middle]);
+        int cast = edge + (int)Math.Round(10 * scale) * stride;
+        Assert.True(raised[cast] > original[cast]);
+        Assert.InRange(raised[cast] >> 24, 39u, 57u);
+    }
+
+    [Theory]
+    [InlineData(96, false)]
+    [InlineData(120, true)]
+    [InlineData(144, false)]
+    [InlineData(192, true)]
     public void NativeCutAndPremultipliedFringeShareTheSameArc(int dpi, bool dark)
     {
         double scale = dpi / 96d;

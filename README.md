@@ -70,6 +70,12 @@ One box at the center of the bar talks to **Claude Code, Codex, Gemini, Google A
 
 <p align="center"><img src="docs/screenshots/chat.png" width="760" alt="Chat panel with the AI selector, project, model, context chip and the Context, Web and Edit toggles"></p>
 
+### Actions for the current selection
+
+Open the panel with your shortcut (Alt + Space by default) to center it, or click the bar to open it at the top of the screen. With **Context** on, select files in Explorer, highlight text or select a slide, then open **Actions**. Manually attached files take priority over Explorer selections. The menu lists matching actions first. Scroll or search by task or app, and use **Create action** to save your own instruction.
+
+File conversions such as combining PDFs and creating a PDF from images run locally. Turn on **Edit** to make changes. For tasks that need AI, the panel follows the current provider setting, including automatic selection. Direct editing depends on the active application's Windows accessibility or automation support. Some actions require the desktop executor, an installed application or a compatible media codec.
+
 ## Run commands on your PC, right from the bar
 
 Turn on **Edit** and ask. The bar's executor works the same way for every AI, with ready-made actions that check their own result:
