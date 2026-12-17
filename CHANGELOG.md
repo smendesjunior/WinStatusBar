@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.9.2] - 2026-12-17 · compilação 20261217223348
+
+### Correções
+
+- O acompanhamento de tarefas mantém na memória as etapas das 20 conversas acompanhadas por último. Antes, depois da 20ª conversa desde a abertura da barra, as conversas novas se substituíam e a barra recarregava as etapas a cada troca.
+- O histórico de cópias mantém os ícones dos 96 aplicativos usados por último. Antes, depois do 96º aplicativo, os novos se substituíam e os ícones eram lidos de novo.
+
 ## [2.9.1] - 2026-12-17 · compilação 20261217215750
 
 ### Correções

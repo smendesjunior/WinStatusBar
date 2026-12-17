@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.9.2] - 2026-12-17 · build 20261217223348
+
+### Fixed
+
+- Task tracking keeps in memory the steps of the 20 most recently followed conversations. Previously, after the 20th conversation since the bar started, new conversations replaced each other and the bar reloaded the steps on every switch.
+- Clipboard history keeps the icons of the 96 most recently used apps. Previously, after the 96th app, new ones replaced each other and their icons were read again.
+
 ## [2.9.1] - 2026-12-17 · build 20261217215750
 
 ### Fixed

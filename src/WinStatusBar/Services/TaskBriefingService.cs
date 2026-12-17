@@ -41,7 +41,8 @@ internal sealed class TaskBriefingService : IDisposable
     private readonly Func<bool> _enabled;
     private readonly Func<int> _interval;
     private readonly CancellationTokenSource _stop = new();
-    private readonly Dictionary<string, Entry> _cache = new();
+    // Até 20 conversas; ao encher, sai a que está há mais tempo sem acompanhamento (não a recém-selecionada).
+    private readonly WinStatusBar.Core.RecentCache<string, Entry> _cache = new(20);
     private int _started;
     private Briefing _currentValue = new("", "", "Aguardando uma tarefa selecionada.", null);
     private string _currentKey = "";
@@ -151,11 +152,7 @@ internal sealed class TaskBriefingService : IDisposable
         var session = _session()?.Clone();
         if (session is null) { _current = new("", "", "Nenhuma tarefa selecionada.", null); return; }
         string id = session.Kind + ":" + session.Id;
-        if (!_cache.TryGetValue(id, out var entry))
-        {
-            if (_cache.Count >= 20) _cache.Remove(_cache.Keys.First());
-            _cache[id] = entry = new();
-        }
+        var entry = _cache.GetOrAdd(id, () => new Entry());
         if (!entry.Loaded)
         {
             entry.Loaded = true;

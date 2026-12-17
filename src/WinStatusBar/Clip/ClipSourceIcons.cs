@@ -12,8 +12,9 @@ namespace WinStatusBar.Clip;
 internal static class ClipSourceIcons
 {
     const int Capacity = 96;
-    static readonly Dictionary<string, string> paths = new(StringComparer.OrdinalIgnoreCase);
-    static readonly Dictionary<string, Task<ImageSource?>> icons = new(StringComparer.OrdinalIgnoreCase);
+    // Ao encher, sai o app usado há mais tempo, não o que acabou de entrar.
+    static readonly WinStatusBar.Core.RecentCache<string, string> paths = new(Capacity, StringComparer.OrdinalIgnoreCase);
+    static readonly WinStatusBar.Core.RecentCache<string, Task<ImageSource?>> icons = new(Capacity, StringComparer.OrdinalIgnoreCase);
     static Task? scan;
     static long nextScan;
 
@@ -31,11 +32,7 @@ internal static class ClipSourceIcons
                 if (!string.IsNullOrWhiteSpace(description)) name = description.Trim();
             }
             catch { } // O executável pode não ter informações de versão.
-            lock (paths)
-            {
-                if (paths.Count >= Capacity && !paths.ContainsKey(name)) paths.Remove(paths.Keys.First());
-                paths[name] = path;
-            }
+            lock (paths) paths.Set(name, path);
             return name;
         }
         catch { return processName; }
@@ -46,7 +43,7 @@ internal static class ClipSourceIcons
     {
         if (string.IsNullOrWhiteSpace(source)) return null;
         string? path;
-        lock (paths) path = paths.GetValueOrDefault(source);
+        lock (paths) paths.TryGet(source, out path);
         if (path is null)
         {
             // Itens de sessões anteriores. Uma única varredura para todos os cartões visíveis.
@@ -56,15 +53,11 @@ internal static class ClipSourceIcons
                 scan = Task.Run(IndexWindows);
             }
             await scan;
-            lock (paths) path = paths.GetValueOrDefault(source);
+            lock (paths) paths.TryGet(source, out path);
             if (path is null) return null;
         }
-        if (!icons.TryGetValue(path, out var task))
-        {
-            if (icons.Count >= Capacity) icons.Remove(icons.Keys.First());
-            icons[path] = task = LoadAsync(path);
-        }
-        return await task;
+        string file = path;
+        return await icons.GetOrAdd(file, () => LoadAsync(file));
     }
 
     static async Task<ImageSource?> LoadAsync(string path)
