@@ -87,18 +87,20 @@ internal static class GoogleUsageSession
     public static void BeginLive() { if (++_live == 1 && _timer is not null) { _timer.Interval = TimeSpan.FromSeconds(2); Refresh(); } }
     public static void EndLive() { if (_live > 0 && --_live == 0 && _timer is not null) { _timer.Interval = _interval; CloseIfIdle(); } }
     private static TimeSpan _interval = TimeSpan.FromMinutes(5);
-    /// <summary>Intervalo da atualização das cotas (Configurações › Cotas e tarefas), no mínimo 5 min.</summary>
+    /// <summary>Intervalo da atualização das cotas (Configurações › Cotas e tarefas), o mesmo do Codex e do Antigravity.</summary>
     public static void SetInterval(TimeSpan interval) { _interval = interval; if (_live == 0 && _timer is not null) _timer.Interval = interval; }
+    /// <summary>"Atualiza a cada minuto." ou "Atualiza a cada N min.", conforme a escolha em Configurações.</summary>
+    public static string IntervalText => _interval <= TimeSpan.FromMinutes(1) ? "Atualiza a cada minuto." : $"Atualiza a cada {_interval.TotalMinutes:0} min.";
     private static WebView2? _web;
     private static bool _interactive, _busy;
     private static DispatcherQueueTimer? _timer;
 
-    /// <summary>Atualiza a cada 5 min enquanto houver sessão (chamado uma vez pela aplicação).</summary>
+    /// <summary>Atualiza no intervalo das cotas enquanto houver sessão (chamado uma vez pela aplicação).</summary>
     public static void Install(DispatcherQueue ui)
     {
         _ui = ui;
         _timer = ui.CreateTimer();
-        _timer.Interval = TimeSpan.FromMinutes(5);
+        _timer.Interval = _live > 0 ? TimeSpan.FromSeconds(2) : _interval;
         // Com a tela apagada ou a sessão bloqueada não abre o navegador oculto; ao acender, lê se a última leitura venceu.
         _timer.Tick += (_, _) => { if (Current?.SignedIn == true && !Core.Presence.Away) Refresh(); };
         Core.Presence.Changed += away =>
@@ -108,7 +110,7 @@ internal static class GoogleUsageSession
         _timer.Start();
         // Primeira leitura ao iniciar: com sessão gravada (cookies no perfil) mesmo sem leitura anterior.
         bool profile = Directory.Exists(Path.Combine(Folder, "Profile"));
-        if (Current?.SignedIn == true ? DateTimeOffset.Now - Current.Updated > TimeSpan.FromMinutes(5) : profile) Refresh();
+        if (Current?.SignedIn == true ? DateTimeOffset.Now - Current.Updated > _interval : profile) Refresh();
     }
 
     /// <summary>Saída da barra: para o timer e não abre mais a janela oculta (recriada depois do Exit, ela mantinha o processo vivo).</summary>
@@ -237,8 +239,9 @@ internal static class GoogleUsageSession
             if (parsed is not null) Save(parsed);
             else if (web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase))
                 Save(new(null, null, null, null, null, DateTimeOffset.Now, false));
-            // Limites da chave de API: no máximo 1 leitura por minuto (mesmo com o menu aberto, que relê o plano a cada 2 s).
-            if (parsed is not null && ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null && DateTimeOffset.Now - ApiTried > TimeSpan.FromSeconds(60))
+            // Limites da chave de API: no máximo 1 leitura por minuto com o menu aberto (que relê o plano a cada 2 s) e
+            // 1 a cada 5 min em segundo plano, para a leitura do plano a cada minuto não dobrar as páginas abertas.
+            if (parsed is not null && ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null && DateTimeOffset.Now - ApiTried > (_live > 0 ? TimeSpan.FromSeconds(60) : TimeSpan.FromMinutes(5)))
                 await ReadApiAsync(web);
         }
         catch (Exception ex) { App.Log("Cotas do Gemini: " + ex.Message); }

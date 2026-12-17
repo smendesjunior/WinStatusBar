@@ -48,6 +48,8 @@ public sealed class TaskActivityService
             .ThenBy(s => s.ObservationStale)
             // Inferência local em andamento é o que está de fato processando na máquina: vence empates entre "Executando".
             .ThenByDescending(s => s.Kind == AgentKind.Local && s.State == AgentState.Running)
+            // Quem recebeu o trabalho delegado vence o empate com o agente que só espera a resposta dele.
+            .ThenByDescending(s => s.Delegated && s.State.IsActive())
             .ThenByDescending(s => foreground is not null && s.AgentKey == foreground)
             .ThenByDescending(s => s.LastActivity)
             .FirstOrDefault();

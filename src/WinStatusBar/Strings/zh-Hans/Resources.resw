@@ -2401,7 +2401,7 @@ Claude 5h {4} · 7d {5}</value>
     <value>选择如何阅读 AI 报告的使用限制。</value>
   </data>
   <data name="Uaf82abceda8874.Text" xml:space="preserve">
-    <value>所有 AI 共用一个设置。实时模式下，Codex 或 Claude 的每次回复都会立即更新百分比；Gemini、Copilot 和 Qira 从各自的账户页面读取，最短每 5 分钟一次。单击栏上的配额可查看每个周期的详细信息。</value>
+    <value>所有 AI 共用一个设置。实时模式下，Codex 或 Claude 的每次回复都会立即更新百分比；Gemini 从账户页面每分钟读取一次；Copilot 和 Qira 最短每 5 分钟一次。单击栏上的配额可查看每个周期的详细信息。</value>
   </data>
   <data name="Ub042851963ec95.Text" xml:space="preserve">
     <value>硬件</value>

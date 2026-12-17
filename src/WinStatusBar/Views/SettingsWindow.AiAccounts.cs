@@ -19,7 +19,9 @@ public sealed partial class SettingsWindow
         ApiTrackingHost.Children.Add(Toggle(Localization.T("Conversas feitas no chat da barra"), Localization.T("Inclui essas conversas na lista de tarefas e na escolha Automático. As preferências por serviço ficam abaixo."), s => s.ApiActivityEnabled, (s, v) => s.ApiActivityEnabled = v));
         var providers = new StackPanel { Margin = new Thickness(24, 0, 0, 0) };
         foreach (var provider in AdditionalAiAccounts.Providers)
-            providers.Children.Add(Toggle(provider.Name, "Acompanha respostas, erros e cancelamentos quando você usa esta IA no chat da barra.",
+            providers.Children.Add(Toggle(provider.Name, provider.Id == "gemini"
+                    ? "Acompanha respostas, erros e cancelamentos quando você usa esta IA no chat da barra, e as tarefas que o GemLatch Switch entrega ao Gemini."
+                    : "Acompanha respostas, erros e cancelamentos quando você usa esta IA no chat da barra.",
                 s => !s.DisabledApiActivityProviders.Contains(provider.Id), (s, on) => { s.DisabledApiActivityProviders.Remove(provider.Id); if (!on) s.DisabledApiActivityProviders.Add(provider.Id); }));
         providers.Children.Add(Pad(Help(Localization.T("Essas escolhas valem enquanto \"Conversas feitas no chat da barra\" estiver ativado. APIs personalizadas também são acompanhadas. Conversas feitas fora da barra não são observadas."))));
         ApiTrackingHost.Children.Add(providers);

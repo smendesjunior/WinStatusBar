@@ -7,6 +7,20 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.9.0] - 2026-12-17 · compilação 20261217141317
+
+### Novidades
+
+- A linha do Gemini mostra as tarefas que o GemLatch Switch entrega ao Gemini, como os pedidos do Antigravity: o projeto, o passo atual (tarefa recebida, lendo arquivos, pesquisando no código) e quando o Gemini espera a sua permissão. O Antigravity continua com as tarefas dele. Durante a delegação, a barra acompanha o Gemini, que é quem está trabalhando.
+
+### Alterações
+
+- As cotas do Gemini atualizam no mesmo intervalo do Codex e do Antigravity: a cada minuto no modo Tempo real, em vez de a cada 5 minutos. A barra também relê a cota quando uma tarefa do GemLatch termina.
+
+### Correções
+
+- O intervalo escolhido para as cotas vale para o Gemini desde a abertura da barra. Antes, um intervalo maior que 5 minutos só valia depois de salvar as configurações de novo.
+
 ## [2.8.4] - 2026-12-16 · compilação 20261216134650
 
 ### Correções

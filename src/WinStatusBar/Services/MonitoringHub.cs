@@ -46,6 +46,8 @@ public sealed class MonitoringHub : IDisposable
     public LocalAiProvider Local { get; } = new();
     public ApiActivityProvider ApiActivity { get; } = new();
     private AntigravityDesktopActivity AntigravityActivity { get; } = new();
+    /// <summary>Tarefas que o GemLatch Switch entrega ao Gemini (aparecem na linha do Gemini).</summary>
+    private WinStatusBar.Core.Ai.Gemini.GemLatchActivity GemLatchTasks { get; } = new();
     public TaskActivityService Activity { get; } = new();
     /// <summary>Conversas de chat em andamento (ChatGPT e Claude), lidas da janela dos aplicativos.</summary>
     public ChatActivityProvider ChatGptChat { get; }
@@ -93,6 +95,9 @@ public sealed class MonitoringHub : IDisposable
         Activity.Add(Local);
         Activity.Add(ApiActivity);
         Activity.Add(AntigravityActivity);
+        Activity.Add(GemLatchTasks);
+        // A tarefa terminou: o uso do plano acabou de mudar, então relê a cota do Gemini sem esperar o intervalo.
+        GemLatchTasks.TaskEnded += () => { if (GoogleUsageSession.Current?.SignedIn == true) GoogleUsageSession.Refresh(); };
         ChatGptChat = new ChatActivityProvider(ChatActivityProvider.App.ChatGpt, () => _settings.Current.CodexEnabled && _settings.Current.ChatActivityEnabled,
                                                () => Codex.Sessions.Where(x => x.State.IsActive() && !x.ObservationStale).Select(x => x.Title));
         ClaudeChat = new ChatActivityProvider(ChatActivityProvider.App.Claude, () => _settings.Current.ClaudeEnabled && _settings.Current.ChatActivityEnabled);
@@ -156,8 +161,9 @@ public sealed class MonitoringHub : IDisposable
         Codex.QuotaInterval = AppSettings.QuotaPoll(s.CodexQuotaIntervalMin);
         AntigravityQuotaSession.SetInterval(Codex.QuotaInterval);
         // Uma escolha só para todas as IAs (Configurações › Cotas e tarefas).
-        var web = AppSettings.WebQuotaInterval(s.CodexQuotaIntervalMin);
-        GoogleUsageSession.SetInterval(web); MicrosoftCreditsSession.SetInterval(web);
+        // Gemini: mesma cadência do Codex e do Antigravity (pedido de 17/12/2026). Copilot segue no mínimo de 5 min.
+        GoogleUsageSession.SetInterval(Codex.QuotaInterval);
+        MicrosoftCreditsSession.SetInterval(AppSettings.WebQuotaInterval(s.CodexQuotaIntervalMin));
         // Claude: "tempo real" consulta a conta a cada 3 min (o serviço bloqueia consultas por minuto); eventos atualizam entre elas.
         Claude.PollInterval = s.ClaudeQuotaIntervalMin <= 0 ? TimeSpan.FromMinutes(3) : AppSettings.QuotaPoll(s.ClaudeQuotaIntervalMin);
         Claude.Reschedule();
@@ -228,6 +234,7 @@ public sealed class MonitoringHub : IDisposable
         Task<HardwareReading?>? hardwareRead = null;
         var antigravityClock = Stopwatch.StartNew();
         bool firstAntigravity = true;
+        var gemLatchClock = Stopwatch.StartNew();
         bool firstGpu = true;
         while (!ct.IsCancellationRequested)
         {
@@ -355,6 +362,12 @@ public sealed class MonitoringHub : IDisposable
                     firstAntigravity = false;
                     antigravityClock.Restart();
                     AntigravityActivity.Poll();
+                }
+                // Tarefas do GemLatch Switch no Gemini: um arquivo pequeno de estado, lido a cada 2 s.
+                if (s.ApiActivityEnabled && !s.DisabledApiActivityProviders.Contains("gemini") && gemLatchClock.Elapsed >= TimeSpan.FromSeconds(2))
+                {
+                    gemLatchClock.Restart();
+                    GemLatchTasks.Poll();
                 }
                 if (expireClock.Elapsed > TimeSpan.FromSeconds(5))
                 {
@@ -942,7 +955,7 @@ public sealed class MonitoringHub : IDisposable
         foreach (var p in AdditionalAiAccounts.Providers.Where(p => p.Endpoint is not null))
         {
             bool configured = ApiKeyStore.Get(p.Resource) is not null
-                || p.Id == "gemini" && (GeminiWebSession.SignedIn || WinStatusBar.Core.Ai.Gemini.GeminiCli.Find() is not null && WinStatusBar.Core.Ai.Gemini.GeminiCli.HasLogin());
+                || p.Id == "gemini" && (GeminiWebSession.SignedIn || GemLatchTasks.Sessions.Count > 0 || WinStatusBar.Core.Ai.Gemini.GeminiCli.Find() is not null && WinStatusBar.Core.Ai.Gemini.GeminiCli.HasLogin());
             if (configured) list.Add((p.Id, p.Id == "gemini" ? "Gemini" : p.Name, ExtraLogo(p.Id)));
         }
         // Copilot: configurado quando há login no Copilot da barra.

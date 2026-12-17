@@ -303,8 +303,8 @@ public sealed partial class SettingsWindow : Window
             lines.Add($"Copilot: {m.Remaining} de {m.Total} créditos · lido às {m.Updated.LocalDateTime:HH:mm}");
         if (WinStatusBar.Core.Ai.QiraBridge.CurrentQuota is { Limit: > 0 } qira)
             lines.Add($"Qira: {qira.Limit - qira.Used} de {qira.Limit} créditos · lido às {qira.Updated.LocalDateTime:HH:mm}");
-        lines.Add(minutes <= 0 ? "No modo Tempo real, Codex e Claude atualizam a cada resposta, Antigravity a cada minuto e Gemini, Copilot e Qira a cada 5 min."
-            : $"A cada {minutes} min" + (minutes < 5 ? ". Gemini, Copilot e Qira atualizam a cada 5 min (mínimo)." : " para todas as IAs."));
+        lines.Add(minutes <= 0 ? "No modo Tempo real, Codex e Claude atualizam a cada resposta, Antigravity e Gemini a cada minuto e Copilot e Qira a cada 5 min."
+            : $"A cada {minutes} min" + (minutes < 5 ? ". Copilot e Qira atualizam a cada 5 min (mínimo)." : " para todas as IAs."));
         CodexQuotaText.Text = string.Join("\n", lines);
         RefreshClaudeButton.IsEnabled = CanRefreshQuotas;
     }

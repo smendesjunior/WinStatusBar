@@ -401,7 +401,7 @@ public sealed partial class SettingsWindow
             setGoogle(google, google ? "Conectado" : "Não conectado");
             googleHelp.Text = google
                 ? (g is { CurrentPercent: not null } ? $"Plano {g.Plan ?? "Gemini"} · uso atual {g.CurrentPercent:0} % (renova {g.CurrentReset ?? "—"}) · semanal {g.WeeklyPercent:0} % (renova {g.WeeklyReset ?? "—"}) · lido às {g.Updated.LocalDateTime:HH:mm}."
-                    : "Conectado. As cotas do plano aparecem após a primeira leitura (a cada 5 min).") + " Conversas pela conta usam o seu plano do Gemini."
+                    : "Conectado. As cotas do plano aparecem após a primeira leitura.") + " Conversas pela conta usam o seu plano do Gemini."
                 : "Um login só: entre na conta Google numa janela da barra para conversar com o Gemini do seu plano e ver as cotas (Uso atual e Limite semanal).";
             googleRefresh.IsEnabled = google;
             setKey(key, key ? "Configurada" : "Não configurada");

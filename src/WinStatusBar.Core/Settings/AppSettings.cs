@@ -197,7 +197,8 @@ public sealed class AppSettings
 
     public static TimeSpan QuotaPoll(int minutes) => minutes <= 0 ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(minutes);
     /// <summary>
-    /// Gemini, Copilot e Qira são lidos nas páginas das próprias contas: no mínimo a cada 5 min ("Tempo real" incluído),
+    /// Copilot e Qira são lidos nas páginas das próprias contas: no mínimo a cada 5 min ("Tempo real" incluído). O Gemini
+    /// saiu deste mínimo em 17/12/2026 e usa QuotaPoll, como o Codex e o Antigravity. O mínimo existe
     /// para não sobrecarregar os serviços. Segue a mesma escolha única de atualização das cotas.
     /// </summary>
     public static TimeSpan WebQuotaInterval(int minutes) => TimeSpan.FromMinutes(Math.Max(5, minutes));

@@ -2401,7 +2401,7 @@ Fuente: {0} · {1:HH:mm}</value>
     <value>Elija cómo leer los límites de uso informados por las IA.</value>
   </data>
   <data name="Uaf82abceda8874.Text" xml:space="preserve">
-    <value>Una sola opción para todas las IA. En tiempo real, cada respuesta de Codex o Claude actualiza los porcentajes al instante; Gemini, Copilot y Qira se leen en las páginas de sus propias cuentas, como mínimo cada 5 minutos. Haz clic en las cuotas de la barra para ver los detalles de cada período.</value>
+    <value>Una sola opción para todas las IA. En tiempo real, cada respuesta de Codex o Claude actualiza los porcentajes al instante; Gemini se lee en la página de la cuenta cada minuto; Copilot y Qira, como mínimo cada 5 minutos. Haz clic en las cuotas de la barra para ver los detalles de cada período.</value>
   </data>
   <data name="Ub042851963ec95.Text" xml:space="preserve">
     <value>Hardware</value>

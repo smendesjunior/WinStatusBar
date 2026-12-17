@@ -64,6 +64,8 @@ public sealed class AgentSession
     public bool ObservationStale { get; set; }
     public bool ScopeChanged { get; set; }
     public bool ExecutionEnded { get; set; }
+    /// <summary>Trabalho recebido de outro agente (o Antigravity delega ao Gemini pelo GemLatch): é quem está de fato trabalhando.</summary>
+    public bool Delegated { get; init; }
     public DateTimeOffset LastStateEvent { get; set; }
     public string ProgressBasis { get; set; } = "Etapas de mesmo peso";
     internal Dictionary<string, string> PendingPlans { get; set; } = new();

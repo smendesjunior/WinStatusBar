@@ -126,7 +126,7 @@
     <TextBlock x:Uid="SettingsBarQuotasTitle" Text="Cotas na barra" Style="{StaticResource GroupTitle}"  />
     <!-- Ordem das IAs e quais cotas aparecem na barra (montadas em código). -->
     <StackPanel x:Name="AiOrderHost" Spacing="12" />
-    <TextBlock x:Uid="Uaf82abceda8874" Text="Uma escolha para todas as IAs. Em tempo real, cada resposta do Codex ou do Claude atualiza os percentuais na hora; Gemini, Copilot e Qira são lidos nas páginas das próprias contas, no mínimo a cada 5 minutos. Clique nas cotas da barra para ver os detalhes de cada período." Style="{StaticResource SettingHelp}"  />
+    <TextBlock x:Uid="Uaf82abceda8874" Text="Uma escolha para todas as IAs. Em tempo real, cada resposta do Codex ou do Claude atualiza os percentuais na hora; o Gemini é lido na página da conta a cada minuto; Copilot e Qira, no mínimo a cada 5 minutos. Clique nas cotas da barra para ver os detalhes de cada período." Style="{StaticResource SettingHelp}"  />
     <Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>

@@ -7,6 +7,20 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.9.0] - 2026-12-17 · build 20261217141317
+
+### Added
+
+- The Gemini row now shows the tasks that GemLatch Switch hands to Gemini, such as requests from Antigravity: the project, the current step (task received, reading files, searching the code) and when Gemini is waiting for your permission. Antigravity keeps its own tasks. While a request is delegated, the bar follows Gemini, the agent doing the work.
+
+### Changed
+
+- Gemini quotas now refresh at the same interval as Codex and Antigravity: every minute in real-time mode instead of every 5 minutes. The bar also rereads the quota when a GemLatch task ends.
+
+### Fixed
+
+- The chosen quota interval now applies to Gemini as soon as the bar starts. Previously, an interval longer than 5 minutes only took effect after saving the settings again.
+
 ## [2.8.4] - 2026-12-16 · build 20261216134650
 
 ### Fixed

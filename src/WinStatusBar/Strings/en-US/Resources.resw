@@ -2401,7 +2401,7 @@ Source: {0} · {1:HH:mm}</value>
     <value>Choose how to read the usage limits reported by the AIs.</value>
   </data>
   <data name="Uaf82abceda8874.Text" xml:space="preserve">
-    <value>One choice for all AIs. In real time, each Codex or Claude response updates the percentages instantly; Gemini, Copilot and Qira are read from their own account pages, at least every 5 minutes. Click the quotas on the bar to see the details of each period.</value>
+    <value>One choice for all AIs. In real time, each Codex or Claude response updates the percentages instantly; Gemini is read from its account page every minute; Copilot and Qira, at least every 5 minutes. Click the quotas on the bar to see the details of each period.</value>
   </data>
   <data name="Ub042851963ec95.Text" xml:space="preserve">
     <value>Hardware</value>

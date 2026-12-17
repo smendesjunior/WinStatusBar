@@ -802,7 +802,7 @@ public sealed partial class BarWindow : Window
                 {
                     if (g.CurrentPercent is { } cur) host.Children.Add(Row("Uso atual", cur, g.CurrentReset is { } r1 ? "Renova " + r1 : ""));
                     if (g.WeeklyPercent is { } wk) host.Children.Add(Row("Limite semanal", wk, g.WeeklyReset is { } r2 ? "Renova " + r2 : ""));
-                    host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {g.Email ?? "conectada"} · lido às {g.Updated.LocalDateTime:HH:mm} em gemini.google.com/usage. Atualiza a cada 5 min.", 12));
+                    host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {g.Email ?? "conectada"} · lido às {g.Updated.LocalDateTime:HH:mm} em gemini.google.com/usage. {GoogleUsageSession.IntervalText}", 12));
                 }
                 else host.Children.Add(Views.Panels.PanelKit.Caption("Entre na conta Google em Configurações › IAs e contas › Gemini para ver as cotas do plano.", 12));
                 // Chave de API (Google AI Studio): pedidos do dia por modelo, com os limites por minuto.
