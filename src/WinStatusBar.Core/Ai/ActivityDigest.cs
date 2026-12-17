@@ -36,6 +36,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
     private sealed class Cursor
     {
         public long Offset;                      // fim da última linha completa já lida
+        public long Used;                        // ordem da última leitura: a menor sai quando passa de 20 conversas
         public List<ActivityStep> EarlierSteps = []; // plano das linhas que já saíram do trecho final
         public readonly LinkedList<Entry> Tail = new();
         public long TailChars;
@@ -45,6 +46,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
 
     private static readonly Dictionary<string, Cursor> Cursors = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Lock CursorGate = new();
+    private static long _reads; // contador de leituras, sob CursorGate
     // Reaproveitados sob CursorGate: as linhas são interpretadas direto do UTF-8, sem virar texto antes.
     private static readonly byte[] ReadBuffer = new byte[64 * 1024];
     private static byte[] _lineBuffer = new byte[64 * 1024];
@@ -60,9 +62,12 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
             string key = Path.GetFullPath(path);
             if (!Cursors.TryGetValue(key, out var cursor) || file.Length < cursor.Offset) // novo, ou trocado por um menor
             {
-                if (!Cursors.ContainsKey(key) && Cursors.Count >= 20) Cursors.Remove(Cursors.Keys.First());
+                // Sai a conversa há mais tempo sem leitura. A primeira chave do dicionário não serve: depois de uma
+                // remoção, a entrada nova ocupa o lugar vago e passa a ser a primeira, então a recém-aberta é que saía.
+                if (!Cursors.ContainsKey(key) && Cursors.Count >= 20) Cursors.Remove(Cursors.MinBy(c => c.Value.Used).Key);
                 Cursors[key] = cursor = new Cursor();
             }
+            cursor.Used = ++_reads;
             long before = cursor.Offset;
             file.Seek(cursor.Offset, SeekOrigin.Begin);
             ReadNewLines(file, cursor);

@@ -45,6 +45,19 @@ public class FileMediaConversionsTests
         => Assert.Throws<ArgumentException>(() => FileMediaConversions.Interval(range));
 
     [Fact]
+    public async Task FailedCleanupKeepsTheOriginalError()
+    {
+        // Se apagar a saída temporária falhar (arquivo ainda preso), quem chega à pessoa é o erro da conversão ou o
+        // cancelamento, não o erro da limpeza.
+        var error = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+        {
+            try { throw new OperationCanceledException("cancelado"); }
+            finally { await FileMediaConversions.DiscardAsync(() => Task.FromException(new IOException("temporário preso"))); }
+        });
+        Assert.Equal("cancelado", error.Message);
+    }
+
+    [Fact]
     public async Task CancellationStopsBeforeOpeningTheSource()
     {
         var target = Target("ausente.mp4");

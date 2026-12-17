@@ -74,6 +74,27 @@ public class TaskStepsTests
         finally { File.Delete(path); }
     }
 
+    [Fact] public void ManyTranscriptsDropTheOneReadLongestAgo()
+    {
+        // Só 20 conversas ficam com a posição de leitura guardada. Antes saía a primeira chave do dicionário, que depois
+        // da primeira troca passa a ser a conversa recém-aberta: duas conversas novas se expulsavam e cada volta relia o
+        // arquivo inteiro. Sai a que está há mais tempo sem leitura; a que acabou de ser lida fica.
+        string folder = Directory.CreateTempSubdirectory("wsb-digest-many-").FullName;
+        try
+        {
+            string At(int i) => Path.Combine(folder, $"conversa-{i:00}.jsonl");
+            for (int i = 1; i <= 46; i++) File.WriteAllText(At(i), PlanSet + "\n");
+            for (int i = 1; i <= 45; i++) ActivityDigest.Read(At(i)); // ficam as 20 últimas: 26 a 45
+            ActivityDigest.Read(At(26));                              // a mais antiga das guardadas volta a ser lida
+            ActivityDigest.Read(At(46));                              // uma conversa nova entra: sai a 27, não a 26
+            ActivityDigest.Read(At(26));
+            Assert.Equal(0, ActivityDigest.LastBytesRead);            // nada a reler: a posição continuou guardada
+            ActivityDigest.Read(At(45));
+            Assert.Equal(0, ActivityDigest.LastBytesRead);            // a penúltima aberta também continua
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Fact] public void InferredPlanParsesStatusLinesAndIgnoresNoise()
     {
         var steps = InferredPlan.Parse("Aqui está:\nc|Ler o código\n- i | Ajustar o painel\n2. p|Compilar\ni|Outra em andamento\nqualquer coisa");

@@ -7,6 +7,14 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.9.1] - 2026-12-17 · compilação 20261217215750
+
+### Correções
+
+- O acompanhamento de tarefas guarda a posição de leitura das 20 conversas lidas por último. Antes, depois da 20ª conversa desde a abertura da barra, as conversas novas se substituíam e a barra relia o arquivo inteiro a cada troca.
+- Encontrar duplicados continua quando um arquivo está aberto em outro programa, sem permissão de leitura ou foi apagado durante a busca. O resultado informa quantos arquivos ficaram fora da comparação.
+- Nas conversões de áudio e vídeo, se a saída temporária não puder ser apagada, a barra mostra o erro da conversão ou o cancelamento, e não o erro da limpeza.
+
 ## [2.9.0] - 2026-12-17 · compilação 20261217141317
 
 ### Novidades

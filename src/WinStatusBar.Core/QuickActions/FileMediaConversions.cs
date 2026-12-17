@@ -124,7 +124,17 @@ internal static class FileMediaConversions
         }
         finally
         {
-            if (!published) await temp.DeleteAsync(StorageDeleteOption.PermanentDelete);
+            if (!published) await DiscardAsync(() => temp.DeleteAsync(StorageDeleteOption.PermanentDelete).AsTask());
         }
+    }
+
+    /// <summary>
+    /// Apaga a saída temporária sem deixar a falha da limpeza tomar o lugar do erro da conversão ou do cancelamento.
+    /// Se o arquivo ainda estiver preso, ele fica na pasta com o nome temporário.
+    /// </summary>
+    internal static async Task DiscardAsync(Func<Task> delete)
+    {
+        try { await delete(); }
+        catch { }
     }
 }

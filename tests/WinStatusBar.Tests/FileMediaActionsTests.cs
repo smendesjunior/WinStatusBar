@@ -126,6 +126,19 @@ public sealed class FileMediaActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task DuplicatesSkipAFileThatCannotBeRead()
+    {
+        // Um arquivo aberto por outro programa (ou apagado no meio da varredura) não derruba a comparação dos demais.
+        string[] files = [Write("a", "igual"), Write("b", "igual"), Write("c", "preso")];
+        string report;
+        using (new FileStream(files[2], FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            report = await Run("duplicates", files);
+        Assert.Contains(files[0], report);
+        Assert.Contains(files[1], report);
+        Assert.Contains("1 arquivo(s) não puderam ser lidos", report);
+    }
+
+    [Fact]
     public async Task CancelledOperationWritesNothing()
     {
         var source = Write("a.txt", "teste");

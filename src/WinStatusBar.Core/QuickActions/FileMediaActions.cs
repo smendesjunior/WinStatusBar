@@ -202,19 +202,35 @@ public static class FileMediaActions
     private static async Task<string> Duplicates(ActionRun r)
     {
         var hashes = new Dictionary<string, List<string>>();
-        foreach (var group in Files(r).GroupBy(p => new FileInfo(p).Length).Where(g => g.Count() > 1))
+        // Arquivo aberto por outro programa, sem permissão ou apagado depois da listagem fica fora da comparação,
+        // sem derrubar a dos demais; o resultado diz quantos ficaram de fora.
+        int unread = 0;
+        static bool Unreadable(Exception e) => e is IOException or UnauthorizedAccessException;
+        long? Length(string path)
+        {
+            try { return new FileInfo(path).Length; }
+            catch (Exception e) when (Unreadable(e)) { unread++; return null; }
+        }
+        var sized = Files(r).Select(p => (Path: p, Length: Length(p))).Where(f => f.Length is not null).ToList();
+        foreach (var group in sized.GroupBy(f => f.Length, f => f.Path).Where(g => g.Count() > 1))
         {
             foreach (string path in group)
             {
                 r.Token.ThrowIfCancellationRequested();
-                await using var stream = File.OpenRead(path);
-                string hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, r.Token));
+                string hash;
+                try
+                {
+                    await using var stream = File.OpenRead(path);
+                    hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, r.Token));
+                }
+                catch (Exception e) when (Unreadable(e)) { unread++; continue; }
                 if (!hashes.TryGetValue(hash, out var matches)) hashes[hash] = matches = [];
                 matches.Add(path);
             }
         }
+        string skipped = unread == 0 ? "" : $"{Environment.NewLine}{Environment.NewLine}{unread} arquivo(s) não puderam ser lidos e ficaram fora da comparação.";
         var repeated = hashes.Values.Where(files => files.Count > 1).ToList();
-        if (repeated.Count == 0) return "Nenhum arquivo duplicado encontrado.";
+        if (repeated.Count == 0) return "Nenhum arquivo duplicado encontrado." + skipped;
         var summary = new StringBuilder($"{repeated.Count} grupo(s) de arquivos idênticos. Nenhum arquivo removido.");
         foreach (var group in repeated.Take(20))
         {
@@ -222,7 +238,7 @@ public static class FileMediaActions
             if (group.Count > 10) summary.Append($"Mais {group.Count - 10} cópia(s) neste grupo.");
         }
         if (repeated.Count > 20) summary.Append($"Mais {repeated.Count - 20} grupo(s) de duplicados.");
-        return summary.ToString().TrimEnd();
+        return summary.ToString().TrimEnd() + skipped;
     }
 
     private static async Task<string> Compress(ActionRun r)
