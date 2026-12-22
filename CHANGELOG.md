@@ -7,6 +7,15 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.9.3] - 2026-12-22 · compilação 20261222184653
+
+### Correções
+
+- Com a edição e o controle do computador ativos, a IA local organiza por extensão os arquivos da pasta anexada ou aberta no Explorador. A barra confere a aba e os arquivos movidos, preserva as subpastas e avisa se já houver um arquivo com o mesmo nome no destino.
+- O executor pede à IA local que corrija planos enviados como JSON comum e recusa comandos que poderiam mover uma pasta inteira ao tentar filtrar arquivos.
+- Ao criar, listar, copiar, mover ou renomear arquivos, a IA local mantém o caminho da pasta escolhida mesmo quando o Windows redireciona Documentos para o OneDrive. A barra interrompe tentativas idênticas após uma falha e mostra o motivo.
+- A lhama do Ollama volta a aparecer e a se movimentar na barra e no menu enquanto o modelo trabalha, inclusive com vários monitores.
+
 ## [2.9.2] - 2026-12-17 · compilação 20261217223348
 
 ### Correções

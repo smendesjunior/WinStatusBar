@@ -4,7 +4,6 @@ using System.Xml.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Path = Microsoft.UI.Xaml.Shapes.Path;
 
 namespace WinStatusBar.Views;
@@ -15,28 +14,47 @@ public sealed class OllamaLogo : Grid
     public static readonly DependencyProperty IsWorkingProperty = DependencyProperty.Register(nameof(IsWorking), typeof(bool),
         typeof(OllamaLogo), new PropertyMetadata(false, (obj, _) => ((OllamaLogo)obj).Sync()));
     public bool IsWorking { get => (bool)GetValue(IsWorkingProperty); set => SetValue(IsWorkingProperty, value); }
-    private sealed record Layer(Geometry Still, Geometry[] Frames, bool White);
+    // Geometry só pode pertencer a um Path. A barra, o menu e outros monitores compartilham apenas os dados SVG.
+    private sealed record Layer(string Still, string[] Frames, bool White);
     private static readonly Lazy<Layer[]> Layers = new(Load);
     /// <summary>Ondulação em 3 s, um quadro de cada camada por vez, pelo relógio único da barra (FrameClock).</summary>
     private const double Cycle = 3.0;
-    private readonly List<(Path Path, Layer Layer)> _paths = [];
-    private int[] _shown = [];
+    private sealed class Drawing(Layer layer)
+    {
+        public readonly Geometry Still = AgentLogoAssets.ToGeometry(layer.Still);
+        public readonly Path Path = new() { Fill = new SolidColorBrush(layer.White ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black) };
+        private readonly Geometry?[] _frames = new Geometry?[layer.Frames.Length];
+        private int _shown = -1;
+
+        public void Show(double phase)
+        {
+            if (_frames.Length == 0) return;
+            int i = Math.Min(_frames.Length - 1, (int)(phase * _frames.Length));
+            if (_shown == i) return;
+            Path.Data = _frames[i] ??= AgentLogoAssets.ToGeometry(layer.Frames[i]);
+            _shown = i;
+        }
+
+        public void Reset() { Path.Data = Still; _shown = -1; }
+    }
+    private readonly List<Drawing> _paths = [];
+    private readonly TranslateTransform _bounce = new();
     private Action<double>? _tick;
     private bool _running;
 
     public OllamaLogo()
     {
         IsHitTestVisible = false;
-        var canvas = new Canvas { Width = 512, Height = 512 }; // sem pincel de fundo
+        var canvas = new Canvas { Width = 512, Height = 512, RenderTransform = _bounce };
         try
         {
             foreach (var layer in Layers.Value)
             {
-                var path = new Path { Data = layer.Still, Fill = new SolidColorBrush(layer.White ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black) };
-                canvas.Children.Add(path);
-                _paths.Add((path, layer));
+                var drawing = new Drawing(layer);
+                drawing.Reset();
+                canvas.Children.Add(drawing.Path);
+                _paths.Add(drawing);
             }
-            _shown = Enumerable.Repeat(-1, _paths.Count).ToArray();
         }
         catch (Exception ex) { global::WinStatusBar.App.Log("Ícone Ollama: " + ex.Message); }
         Children.Add(new Viewbox { Child = canvas, Stretch = Stretch.Uniform });
@@ -54,14 +72,15 @@ public sealed class OllamaLogo : Grid
         return still.Select((path, index) =>
         {
             var values = wave[index].Elements().First(e => e.Name.LocalName == "animate").Attribute("values")!.Value.Split(';');
-            var frames = new List<Geometry>();
+            var frames = new List<string>();
+            string fill = path.Attribute("fill-rule")?.Value == "evenodd" ? "F0 " : "F1 ";
             // Amostra os próprios quadros e seus pontos médios: ~27 fps, mantendo a interpolação linear do SVG.
             for (int i = 0; i < values.Length - 1; i++)
             {
-                frames.Add(AgentLogoAssets.ToGeometry("F1 " + values[i]));
-                frames.Add(AgentLogoAssets.ToGeometry("F1 " + Midpoint(values[i], values[i + 1])));
+                frames.Add(fill + values[i]);
+                frames.Add(fill + Midpoint(values[i], values[i + 1]));
             }
-            return new Layer(AgentLogoAssets.ToGeometry("F1 " + path.Attribute("d")!.Value), frames.ToArray(),
+            return new Layer(fill + path.Attribute("d")!.Value, frames.ToArray(),
                 path.Attribute("fill")?.Value == "white");
         }).ToArray();
     }
@@ -84,22 +103,17 @@ public sealed class OllamaLogo : Grid
     private void OnFrame(double t)
     {
         double phase = FrameClock.Phase(t, Cycle);
-        for (int k = 0; k < _paths.Count; k++)
-        {
-            var (path, layer) = _paths[k];
-            if (layer.Frames.Length == 0) continue;
-            int i = Math.Min(layer.Frames.Length - 1, (int)(phase * layer.Frames.Length));
-            if (i == _shown[k]) continue;
-            _shown[k] = i;
-            path.Data = layer.Frames[i];
-        }
+        // Dois balanços por ciclo, dentro da margem do desenho de 512 unidades.
+        _bounce.Y = 16 * Math.Sin(2 * Math.Tau * phase);
+        foreach (var drawing in _paths) drawing.Show(phase);
     }
 
     private void Stop()
     {
         if (!_running) return;
         _running = false;
+        _bounce.Y = 0;
         if (_tick is not null) FrameClock.Remove(_tick);
-        for (int k = 0; k < _paths.Count; k++) { _paths[k].Path.Data = _paths[k].Layer.Still; _shown[k] = -1; }
+        foreach (var drawing in _paths) drawing.Reset();
     }
 }

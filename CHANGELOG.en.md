@@ -7,6 +7,15 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.9.3] - 2026-12-22 · build 20261222184653
+
+### Fixed
+
+- With editing and desktop control enabled, the local assistant can sort files by extension in an attached folder or the active File Explorer tab. The bar verifies the tab and each move, leaves nested files alone and reports name conflicts.
+- The desktop executor asks the local model to correct action plans returned as plain JSON and rejects filters that could cause a whole folder to move by mistake.
+- When creating, listing, copying, moving or renaming files, the local assistant keeps the selected folder path even if Windows redirects Documents to OneDrive. The bar stops identical retries after a failed operation and shows the reason.
+- The Ollama llama appears and animates again in the bar and agent menu while the model is working, including on multiple monitors.
+
 ## [2.9.2] - 2026-12-17 · build 20261217223348
 
 ### Fixed

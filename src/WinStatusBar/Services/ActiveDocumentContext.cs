@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text;
+using WinStatusBar.Core.QuickActions;
 
 namespace WinStatusBar.Services;
 
@@ -13,7 +14,8 @@ internal static class ActiveDocumentContext
 {
     /// <param name="Path">Arquivo salvo ou imagem da janela (anexo).</param>
     /// <param name="TextPath">Texto real lido do app (documento, planilha ou página inteira), num .txt anexado.</param>
-    public sealed record Context(string? Path, string Label, string Description, string? TextPath = null, IntPtr Window = default);
+    public sealed record Context(string? Path, string Label, string Description, string? TextPath = null, IntPtr Window = default,
+        ExplorerFolder? Folder = null);
     private static IntPtr _hook;
     private static readonly WinEventProc Callback = (_, _, _, _, _, _, _) => ObserveForeground();
     private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
@@ -240,6 +242,7 @@ internal static class ActiveDocumentContext
         var title = new StringBuilder(2048); GetWindowTextW(hwnd, title, title.Capacity);
         string titleText = title.ToString();
         string description = $"Janela em uso na tela onde o chat foi aberto: {app}. Título da janela: {titleText}.";
+        var explorer = app == "explorer" ? ExplorerFolder.CaptureAsync(hwnd, pid) : null;
 
         // 1) Texto real (seleção, Word/Excel abertos, página web inteira). Limite de 2,5 s: um app travado não segura o chat.
         var read = Task.Run(() => ScreenText.Read(hwnd, app, titleText));
@@ -273,9 +276,11 @@ internal static class ActiveDocumentContext
         try { capture = await CaptureWindowAsync(hwnd); }
         catch (Exception ex) { App.Log("Captura do contexto: " + ex.GetType().Name); }
         string label = kindLabel ?? (capture is null ? "Contexto · " + Friendly(pid, app) : "Janela · " + Friendly(pid, app));
-        return new(capture, label + selMark,
+        var folder = explorer is null ? null : await explorer;
+        if (folder is not null) label = "Pasta aberta · " + Shorten(new DirectoryInfo(folder.Path).Name, 40);
+        return new(capture, label + (folder is null ? selMark : ""),
             description + (capture is null ? " A captura visual não está disponível."
-                : " A imagem anexada mostra a parte visível desta janela; não inclui outras abas nem o que está fora da tela."), textPath, hwnd);
+                : " A imagem anexada mostra a parte visível desta janela; não inclui outras abas nem o que está fora da tela."), textPath, hwnd, folder);
     }
 
     private static string Shorten(string s, int max) => s.Length <= max ? s : s[..max].TrimEnd() + "…";

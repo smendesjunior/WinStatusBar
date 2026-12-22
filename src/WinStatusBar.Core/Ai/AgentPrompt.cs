@@ -426,6 +426,7 @@ public static class AgentPrompt
         /// A elevação continua passando pelo UAC do Windows.
         /// </summary>
         public bool Unrestricted => FullAccess && AllowEdits;
+        public LocalDesktopInput? LocalInput { get; init; }
         /// <summary>
         /// Instruções de sistema (executor do computador). Codex, Claude, APIs e IA local recebem como sistema/desenvolvedor,
         /// fora da mensagem do usuário; os demais recebem no início da primeira mensagem da conversa.
@@ -446,6 +447,8 @@ public static class AgentPrompt
     /// <summary>Executa o prompt (conversa nova ou continuação). <paramref name="onText"/> recebe o texto acumulado.</summary>
     public static async Task<Result> RunAsync(Target target, string prompt, string? model, string? effort, ApiConfig? api, Options options, Action<string> onText, CancellationToken ct)
     {
+        if (target == Target.Local && FolderOrganization.IsRequest(options.LocalInput?.Text ?? prompt))
+            return await FolderOrganization.RunAsync(options, onText, ct);
         if (options.Desktop is not { } desktop || !options.AllowEdits)
             return await RunOnceAsync(target, prompt, model, effort, api, options, onText, ct);
         // O executor faz várias rodadas; o aviso da primeira (ex.: imagem enviada como texto) chega à pessoa no fim.
@@ -455,7 +458,7 @@ public static class AgentPrompt
             var round = await RunOnceAsync(target, next, model, effort, api, current, stream, token);
             notice ??= round.Notice;
             return round;
-        }, desktop, onText, ct);
+        }, desktop, onText, ct, local: target == Target.Local);
         return result.Notice is null && notice is not null ? result with { Notice = notice } : result;
     }
 

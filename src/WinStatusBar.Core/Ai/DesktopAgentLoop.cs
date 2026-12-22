@@ -100,6 +100,8 @@ public static class DesktopAgentLoop
 
         AÇÕES EM SEGUNDO PLANO (preferidas)
         Arquivos e pastas: {"action":"file","op":"list|read|write|append|copy|move|rename|delete|mkdir|exists|info|search","path":"...","to":"...","text":"...","pattern":"*.pdf","recursive":true}
+          Confira a pasta com list antes de mover arquivos. Use o caminho completo de cada origem em path e do destino em to.
+          Não invente caminhos a partir de títulos. move/copy não aceitam text, filter nem pattern para selecionar arquivos.
           Não sobrescreve: se o destino existir, falha; com "overwrite":true o existente vai para a Lixeira antes. delete vai para a
           Lixeira; onde não há Lixeira (rede, unidade removível) delete e overwrite são recusados (bloqueada), nada é apagado.
           Arquivo aberto em outro programa é avisado (bloqueada). {"action":"zip","path":"pasta","to":"saida.zip"} /
@@ -216,6 +218,9 @@ public static class DesktopAgentLoop
 
     /// <summary>Lote + resposta final opcional ("final"), usada só se todas as etapas forem concluídas e conferidas.</summary>
     public static List<DesktopActionRequest>? ParseAll(string answer, out IReadOnlyList<string> plan, out string? final)
+        => ParseAll(answer, out plan, out final, null);
+
+    private static List<DesktopActionRequest>? ParseAll(string answer, out IReadOnlyList<string> plan, out string? final, LocalDesktopTurn? turn)
     {
         plan = []; final = null;
         var blocks = Regex.Matches(answer, @"```winstatusbar-desktop\s*([\s\S]*?)```", RegexOptions.IgnoreCase);
@@ -233,14 +238,31 @@ public static class DesktopAgentLoop
                 final = text.Trim();
         }
         var list = steps.ValueKind == JsonValueKind.Array
-            ? steps.EnumerateArray().Select(e => e.Deserialize<DesktopActionRequest>(JsonOptions)).ToList()
-            : [steps.Deserialize<DesktopActionRequest>(JsonOptions)];
+            ? steps.EnumerateArray().Select(ReadStep).ToList()
+            : [ReadStep(steps)];
         if (list.Count == 0) throw new InvalidOperationException("Lote vazio.");
         if (list.Count > MaxBatch) throw new InvalidOperationException($"Lote com mais de {MaxBatch} operações; divida em partes.");
         foreach (var a in list)
-            if (a is null || !DesktopActionCatalog.Contains(a.Action) || (a.Text?.Length ?? 0) > 200000 || (a.Arguments?.Length ?? 0) > 40 || (a.Paths?.Length ?? 0) > 500)
+            if (a?.Action is null || !DesktopActionCatalog.Contains(a.Action) || (a.Text?.Length ?? 0) > 200000 || (a.Arguments?.Length ?? 0) > 40 || (a.Paths?.Length ?? 0) > 500)
                 throw new InvalidOperationException("Operação inválida: " + (a?.Action ?? "vazia") + ". Ações válidas: " + string.Join(", ", DesktopActionCatalog.All.Select(x => x.Name)) + ".");
         return list!;
+
+        DesktopActionRequest? ReadStep(JsonElement step)
+        {
+            if (step.ValueKind == JsonValueKind.Object && step.TryGetProperty("op", out var op) &&
+                op.ValueKind == JsonValueKind.String && op.GetString() is "rename" or "copy" or "move" &&
+                step.TryGetProperty("values", out var values) && values.ValueKind != JsonValueKind.Null)
+                throw new InvalidOperationException("Não use values. Exemplo: {\"action\":\"file\",\"op\":\"rename\",\"path\":\"antes.txt\",\"to\":\"depois.txt\"}.");
+            var action = step.Deserialize<DesktopActionRequest>(JsonOptions);
+            if (turn is not null && action is { Action: "write" }) action = turn.NormalizeWrite(action);
+            if (action is { Action: "file", Op: "move" or "copy" or "rename" } &&
+                (action.Text is not null || action.Pattern is not null || action.Paths is not null ||
+                 step.EnumerateObject().Any(p => p.Name.Equals("filter", StringComparison.OrdinalIgnoreCase))))
+                throw new InvalidOperationException("Use file/list e indique cada origem em path e o destino em to. A operação moveria a pasta inteira.");
+            if (action is { Action: "file", Op: "organize_by_extension" })
+                throw new InvalidOperationException("A organização direta requer uma pasta confirmada pela barra.");
+            return action is { Action: "file" } ? action with { Cwd = null } : action;
+        }
     }
 
     /// <summary>Resumo curto e legível de uma operação, para o relatório.</summary>
@@ -283,13 +305,26 @@ public static class DesktopAgentLoop
     public static async Task<AgentPrompt.Result> RunAsync(string prompt, AgentPrompt.Options options,
         Func<string, AgentPrompt.Options, Action<string>, CancellationToken, Task<AgentPrompt.Result>> model,
         Func<DesktopActionRequest, CancellationToken, Task<DesktopActionResult>> execute,
-        Action<string> onText, CancellationToken ct)
+        Action<string> onText, CancellationToken ct, bool local = false)
     {
         var history = options.History.ToList();
         // Instruções como sistema (o pedido do usuário fica limpo no histórico dos apps oficiais); cada provedor que não
         // tem instrução de sistema as recebe no início da mensagem.
         var current = options with { SystemPrompt = Instructions + "\n\n" + Extensions + (options.SystemPrompt is { Length: > 0 } extra ? "\n\n" + extra : "") };
         string request = prompt;
+        LocalDesktopTurn? turn = null;
+        if (local)
+        {
+            var input = options.LocalInput ?? new LocalDesktopInput(prompt, options.Attachments, null);
+            ct.ThrowIfCancellationRequested();
+            if (LocalDesktopTurn.TextOnly(input.Text))
+            {
+                var answer = await model(prompt, options with { Desktop = null, AllowEdits = false }, onText, ct);
+                return answer with { Text = answer.Text.Replace("```winstatusbar-desktop", "```json", StringComparison.OrdinalIgnoreCase) };
+            }
+            turn = new(input.Text, await input.ConfirmFolderAsync(ct));
+            current = current with { SystemPrompt = current.SystemPrompt + turn.Hint() };
+        }
         string baseSystem = current.SystemPrompt!;
         // Retrato do PC na primeira rodada (janela ativa, Office, diálogo, outras janelas): poupa uma rodada de observação.
         ct.ThrowIfCancellationRequested();
@@ -316,7 +351,9 @@ public static class DesktopAgentLoop
             try { if (Memory.Remember(prompt, app, learned, avoid)) Trace?.Invoke($"Executor: caminho registrado ({learned.Count} passos, {avoid.Count} desvio(s) a evitar)"); }
             catch { }
         }
-        int done = 0, rounds = 0, background = 0, images = 0, failures = 0;
+        int done = 0, rounds = 0, background = 0, images = 0, failures = 0, formatErrors = 0;
+        DesktopActionRequest? lastFailed = null;
+        string? lastFailure = null;
         var aiTime = new Stopwatch(); var execTime = new Stopwatch(); var total = Stopwatch.StartNew();
         void Summary(string end) => Trace?.Invoke($"Executor: {end} · rodadas da IA {rounds} ({aiTime.Elapsed.TotalSeconds:N1} s) · operações {done} ({execTime.Elapsed.TotalSeconds:N1} s)"
             + $" · segundo plano {(done == 0 ? 0 : background * 100 / done)}% · imagens {images} · falhas {failures} · total {total.Elapsed.TotalSeconds:N1} s");
@@ -332,6 +369,7 @@ public static class DesktopAgentLoop
                     result = await model(request, current, partial =>
                     {
                         int block = partial.IndexOf("```winstatusbar-desktop", StringComparison.OrdinalIgnoreCase);
+                        if (block < 0 && turn?.HideDraft(partial) == true) { onText("Conferindo a resposta da IA local…"); return; }
                         onText(block >= 0 ? partial[..block] + "\nExecutando no computador…" : partial);
                     }, ct);
                 }
@@ -340,17 +378,45 @@ public static class DesktopAgentLoop
                 List<DesktopActionRequest>? batch;
                 IReadOnlyList<string> plan;
                 string? final;
-                try { batch = ParseAll(result.Text, out plan, out final); }
-                catch (Exception ex) when (ex is InvalidOperationException or JsonException)
+                try
                 {
+                    batch = ParseAll(result.Text, out plan, out final, turn);
+                    if (batch is null && turn?.NeedsCorrection(result.Text, done == 0) == true)
+                        throw new InvalidOperationException("Nenhuma ação nessa resposta. Use um único bloco ```winstatusbar-desktop com a operação solicitada. Não envie código comum, nem diga que fez antes de conferir.");
+                    if (turn is not null && batch is not null) batch = batch.Select(turn.Bind).ToList();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or JsonException or ArgumentException or NotSupportedException or PathTooLongException)
+                {
+                    if (local && ++formatErrors >= 2)
+                    {
+                        failures++;
+                        Summary("plano inválido");
+                        return result with { Text = "A IA local não enviou um plano válido. O último bloco não foi executado. " +
+                            (done == 0 ? "Nenhuma operação foi executada." : "Confira os resultados anteriores antes de tentar novamente.") };
+                    }
                     // Erro de formato não encerra a tarefa: a IA recebe o motivo e corrige o bloco.
                     history.Add(("user", request)); history.Add(("assistant", result.Text));
                     request = "[Resultado do WinStatusBar] O bloco não foi executado: " + ex.Message + " Envie o bloco corrigido.";
                     current = current with { ResumeSession = result.SessionId ?? current.ResumeSession, History = history.ToArray(), SystemPrompt = baseSystem, Attachments = Array.Empty<string>() };
-                    done++; failures++;
+                    if (!local) done++;
+                    failures++;
                     continue;
                 }
-                if (batch is null) { Learn(); Summary("concluído"); return result; }
+                if (batch is null)
+                {
+                    if (lastFailure is not null)
+                    {
+                        Summary("última operação falhou");
+                        return result with { Text = "O WinStatusBar não conseguiu concluir a última operação. " + lastFailure };
+                    }
+                    if (formatErrors > 0 && done == 0)
+                    {
+                        Summary("sem execução");
+                        return result with { Text = "O WinStatusBar não executou nenhuma operação.\n\n" + result.Text };
+                    }
+                    Learn(); Summary("concluído"); return result;
+                }
+                formatErrors = 0;
                 var report = new StringBuilder();
                 string? image = null;
                 int ok = 0;
@@ -360,6 +426,13 @@ public static class DesktopAgentLoop
                 foreach (var action in batch)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (local && action == lastFailed)
+                    {
+                        Summary("repetição interrompida");
+                        return result with { Text = "A IA local repetiu a operação que falhou. Interrompi a tentativa. " + lastFailure };
+                    }
+                    lastFailed = null;
+                    lastFailure = null;
                     done++;
                     onText($"Etapa {done}: {Describe(action)}…");
                     DesktopActionResult feedback;
@@ -376,6 +449,7 @@ public static class DesktopAgentLoop
                     if (feedback.ImagePath is not null) { image = feedback.ImagePath; images++; }
                     if (!feedback.Success)
                     {
+                        if (local) { lastFailed = action; lastFailure = feedback.Text.Trim(); }
                         failures++;
                         string why = feedback.Text.Trim().Split('\n')[0];
                         avoid.Add(Describe(action) + " → " + (why.Length > 100 ? why[..99] + "…" : why));
@@ -423,4 +497,5 @@ public static class DesktopAgentLoop
         }
         catch (OperationCanceledException) { Summary("cancelado"); throw; }
     }
+
 }

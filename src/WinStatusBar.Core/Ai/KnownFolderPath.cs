@@ -20,6 +20,17 @@ public static class KnownFolderPath
     /// <summary>Expande %VARIÁVEIS% e leva "&lt;perfil&gt;\Desktop\…" (e afins) para a pasta real quando ela está em outro lugar.</summary>
     public static string Resolve(string path) => Resolve(path, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), f => Environment.GetFolderPath(f));
 
+    // A pessoa escolheu uma pasta real. Não a troque pelo atalho conhecido do Windows nem expanda %VAR% em nomes literais.
+    public static string ForAction(string path, string? confirmedFolder) =>
+        confirmedFolder is not null && Within(confirmedFolder, path) ? path : Resolve(path);
+
+    internal static bool Within(string folder, string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !Path.IsPathFullyQualified(folder)) return false;
+        string relative = Path.GetRelativePath(folder, path);
+        return !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(@"..\", StringComparison.Ordinal);
+    }
+
     /// <summary>Testável: perfil e pastas reais informados.</summary>
     public static string Resolve(string path, string profile, Func<Environment.SpecialFolder, string> real)
     {

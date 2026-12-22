@@ -103,6 +103,8 @@ internal sealed partial class DesktopRuntime
                 return new(hits.Count == 0 ? $"Nenhum controle com \"{r.Name}\" em {Label(h)}."
                     : $"Controles em {Label(h)}: " + string.Join("; ", hits.Select(c => $"#{c.Id} {Cap(c.Name, 40)}" + (c.Value.Length > 0 ? $" = \"{Cap(c.Value, 50)}\"" : "") + (c.Actions.Length > 0 ? " (" + string.Join("/", c.Actions) + ")" : ""))));
             }
+            case "file" when r.Op == "organize_by_extension":
+                return FolderOrganization.Execute(r.Path, ct, path => InUse(path) is not null);
             case "file": return FileOp(r);
             case "zip": return ZipOp(r);
             case "office": return await RunStaAsync(() => OfficeOp(r));
@@ -300,8 +302,8 @@ internal sealed partial class DesktopRuntime
     // ------------------------------------------------------------------ arquivos e pastas
     private static DesktopActionResult FileOp(DesktopActionRequest r)
     {
-        string path = WinStatusBar.Core.Ai.KnownFolderPath.Resolve(r.Path ?? throw new InvalidOperationException("Informe path."));
-        string? to = r.To is null ? null : WinStatusBar.Core.Ai.KnownFolderPath.Resolve(r.To);
+        string path = KnownFolderPath.ForAction(r.Path ?? throw new InvalidOperationException("Informe path."), r.Cwd);
+        string? to = r.To is null ? null : KnownFolderPath.ForAction(r.To, r.Cwd);
         bool overwrite = r.Overwrite == true;
         if (r.Op is "write" or "append" or "move" or "rename" or "delete" && InUse(path) is { } user)
             return new($"O arquivo está aberto em outro programa ({user}); nada foi alterado. Salve/feche-o ou edite na instância aberta (office).",

@@ -2,6 +2,20 @@ using System.Runtime.InteropServices;
 
 namespace WinStatusBar.Core.QuickActions;
 
+/// <summary>Identidade da pasta aberta na aba visível. Nomes da árvore de navegação não são caminhos.</summary>
+public sealed record ExplorerFolder(nint Window, uint Pid, nint Tab, string Path)
+{
+    public static async Task<ExplorerFolder?> CaptureAsync(nint window, uint pid, CancellationToken ct = default)
+    {
+        try
+        {
+            return await ActionSta.Run(() => SelectionExplorer.Folder(new(window, pid, "explorer", "", [])), ct)
+                .WaitAsync(TimeSpan.FromSeconds(2), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
+    }
+}
+
 /// <summary>Consulta a seleção do Explorador sem ativar a janela nem usar a área de transferência.</summary>
 internal static class SelectionExplorer
 {
@@ -11,18 +25,7 @@ internal static class SelectionExplorer
         try
         {
             nint tab = VisibleTab(t.Window);
-            dynamic windows = new ShellWindows();
-            object? active = null;
-            for (int i = 0, count = windows.Count; i < count; i++)
-            {
-                dynamic? window = windows.Item(i);
-                if (window is null || (long)window.HWND != t.Window.ToInt64()) continue;
-                // No Windows 11 várias abas compartilham o mesmo HWND de nível superior.
-                // No Windows 10, sem abas, só aceitamos um único resultado para o HWND.
-                if (tab != 0 && BrowserWindow((IServiceProvider)window) != tab) continue;
-                if (active is not null) return t;
-                active = window;
-            }
+            object? active = ActiveWindow(t, tab);
             if (active is null) return t;
 
             dynamic selected = ((dynamic)active).Document.SelectedItems();
@@ -44,6 +47,40 @@ internal static class SelectionExplorer
             // O Explorador pode fechar uma aba ou trocar de pasta durante a consulta.
             return t;
         }
+    }
+
+    internal static ExplorerFolder? Folder(QuickTarget t)
+    {
+        if (!SameWindow(t)) return null;
+        nint tab = VisibleTab(t.Window);
+        if (ActiveWindow(t, tab) is not { } active) return null;
+        dynamic document = ((dynamic)active).Document;
+        dynamic folder = document.Folder.Self;
+        if (!(bool)folder.IsFileSystem) return null;
+        string path = folder.Path;
+        if (!Path.IsPathFullyQualified(path) || !Directory.Exists(path)) return null;
+        // Uma subpasta selecionada e a pasta aberta seriam dois destinos possíveis.
+        dynamic selected = document.SelectedItems();
+        for (int i = 0, count = selected.Count; i < count; i++)
+            if ((bool)selected.Item(i).IsFolder) return null;
+        return SameWindow(t) && tab == VisibleTab(t.Window) ? new(t.Window, t.Pid, tab, path) : null;
+    }
+
+    private static object? ActiveWindow(QuickTarget t, nint tab)
+    {
+        dynamic windows = new ShellWindows();
+        object? active = null;
+        for (int i = 0, count = windows.Count; i < count; i++)
+        {
+            dynamic? window = windows.Item(i);
+            if (window is null || (long)window.HWND != t.Window.ToInt64()) continue;
+            // No Windows 11 várias abas compartilham o mesmo HWND de nível superior.
+            // No Windows 10, sem abas, só aceitamos um único resultado para o HWND.
+            if (tab != 0 && BrowserWindow((IServiceProvider)window) != tab) continue;
+            if (active is not null) return null;
+            active = window;
+        }
+        return active;
     }
 
     internal static QuickTarget WithSelection(QuickTarget t, nint tab, string[] files)
