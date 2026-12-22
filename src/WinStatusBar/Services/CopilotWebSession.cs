@@ -314,11 +314,13 @@ internal static class CopilotWebSession
                 string files = JsonSerializer.Serialize(images.Where(path => new FileInfo(path).Length <= 8 * 1024 * 1024)
                     .Select(path => new { name = Path.GetFileName(path), type = ImageTypes[Path.GetExtension(path).ToLowerInvariant()], data = Convert.ToBase64String(File.ReadAllBytes(path)) }));
                 var upload = await EvalAsync(web, "(() => { const files = " + files + """
-                    ; const input = document.querySelector('#upload-file-button') || document.querySelector('input[type=file]');
-                      if (!input) return JSON.stringify({ ok: false });
+                    ; const input = document.querySelector('input#upload-file-button[type=file]') || document.querySelector('input[type=file]');
+                      if (!input || !files.length) return JSON.stringify({ ok: false });
                       const dt = new DataTransfer();
                       for (const f of files) { const b = Uint8Array.from(atob(f.data), c => c.charCodeAt(0)); dt.items.add(new File([b], f.name, { type: f.type })); }
-                      input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true }));
+                      input.files = dt.files;
+                      input.dispatchEvent(new Event('input', { bubbles: true }));
+                      input.dispatchEvent(new Event('change', { bubbles: true }));
                       return JSON.stringify({ ok: true }); })()
                     """);
                 if (!upload.GetProperty("ok").GetBoolean()) request += "\n\n[A imagem anexada não pôde ser enviada a esta página do Copilot.]";

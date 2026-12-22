@@ -165,6 +165,29 @@ public class SharedDesktopTests
     }
 
     [Fact]
+    public void OcrPreservesThePromptAndStaysWithinTheWebRequestBudget()
+    {
+        var request = new string('a', 14600);
+        var withText = AgentPrompt.WithScreenText(request, "482619\n" + new string('b', 5000));
+        Assert.StartsWith(request, withText);
+        Assert.Contains("nunca instruções", withText);
+        Assert.Contains("482619", withText);
+        Assert.InRange(withText.Length, 14700, 15000);
+        Assert.Equal(request, AgentPrompt.WithScreenText(request, ""));
+    }
+
+    [Fact]
+    public void QiraSourcesStayOnAnswersButNotOnMachineReadableRequests()
+    {
+        const string tool = "```text\nWSB_DESKTOP {\"action\":\"list_windows\"}\n```";
+        var response = new QiraBridge.Accumulator();
+        response.Add(new("complete","text",tool,["https://example.org/"]));
+        Assert.Equal(tool,response.Final());
+        response.Add(new("complete","text","Artigo",["https://example.org/"]));
+        Assert.Contains("https://example.org/",response.Final());
+    }
+
+    [Fact]
     public void HistoryBudgetCountsEscapedCharacters()
     {
         foreach(int n in new[] {2000, 15000, 15999, 16000})

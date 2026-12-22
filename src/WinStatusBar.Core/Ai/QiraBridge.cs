@@ -290,7 +290,10 @@ public static class QiraBridge
 
         public string Final()
         {
-            if (_links.Count == 0 || Text.Length == 0) return Text;
+            // As fontes pertencem à resposta de leitura, nunca ao envelope estruturado de ferramentas.
+            if (_links.Count == 0 || Text.Length == 0 || Text.TrimStart().StartsWith("WSB_DESKTOP", StringComparison.Ordinal)
+                || System.Text.RegularExpressions.Regex.IsMatch(Text, @"^\s*```(?:text|plaintext|json)?\s*WSB_DESKTOP\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return Text;
             var sb = new StringBuilder(Text).Append("\n\nFontes:\n");
             foreach (var l in _links.Take(8)) sb.Append("- ").Append(l).Append('\n');
             return sb.ToString().TrimEnd();

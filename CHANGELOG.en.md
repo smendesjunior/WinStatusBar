@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.11.1] - 2026-12-22 · build 20261222223013
+
+### Fixed
+
+- In Edit mode, Copilot and Qira also receive text recognized locally by Windows from the first image when available. Copilot now checks for a file input before attaching a screenshot.
+- Qira keeps citations in regular answers without appending them to Windows tool requests.
+
 ## [2.11.0] - 2026-12-22 · build 20261222222410
 
 ### Added

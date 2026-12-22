@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.11.1] - 2026-12-22 · compilação 20261222223013
+
+### Correções
+
+- No modo Editar, Copilot e Qira recebem também o texto reconhecido localmente pelo Windows na primeira imagem, para ajudar quando o chat não exibe a captura. O Copilot verifica se o campo de envio aceita arquivos.
+- O Qira mantém as fontes nas respostas de leitura sem acrescentá-las ao bloco de execução do Windows.
+
 ## [2.11.0] - 2026-12-22 · compilação 20261222222410
 
 ### Novidades
