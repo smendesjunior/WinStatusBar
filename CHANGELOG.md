@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.10.1] - 2026-12-22 · compilação 20261222214437
+
+### Correções
+
+- No Ollama, o pedido digitado aparece depois dos dados de contexto e dos anexos para ajudar o modelo a identificar o que deve executar.
+- Quando o usuário pede para recolher uma janela à barra de tarefas, a IA local pode corrigir uma tentativa de encaixe lateral antes de mover a janela.
+
 ## [2.10.0] - 2026-12-22 · compilação 20261222213740
 
 ### Adicionado

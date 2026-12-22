@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.10.1] - 2026-12-22 · build 20261222214437
+
+### Fixed
+
+- Ollama now receives the typed request after the context and attachment data to help the model identify the intended action.
+- When asked to minimize a window to the taskbar, the local assistant can correct a proposed side snap before moving the window.
+
 ## [2.10.0] - 2026-12-22 · build 20261222213740
 
 ### Added

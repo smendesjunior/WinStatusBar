@@ -759,6 +759,8 @@ public static class AgentPrompt
         var (user, notice) = await OllamaUserMessageAsync(prompt, model, o.Attachments, vision, ReadImageText, ct);
         messages.Add(user);
         var native = o.NativeTools;
+        if (native is not null && o.LocalInput is { Text.Length: > 0 } input && user["content"] is JsonValue content)
+            user["content"] = OllamaDesktopTools.WithContext(content.ToString(), input.Text);
         var body = new JsonObject { ["model"] = model, ["stream"] = true };
         if (native is null) body["messages"] = messages;
         else

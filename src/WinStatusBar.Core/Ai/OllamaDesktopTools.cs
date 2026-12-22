@@ -6,6 +6,13 @@ namespace WinStatusBar.Core.Ai;
 /// <summary>Uma conversa nativa por envio. Chamadas e resultados só vivem durante o pedido.</summary>
 internal sealed class OllamaDesktopTools
 {
+    // A janela e seus anexos são evidências. Preserve o pedido digitado como a última instrução da pessoa.
+    internal static string WithContext(string content, string typed)
+    {
+        if (!content.StartsWith(typed, StringComparison.Ordinal) || content.Length == typed.Length) return content;
+        return content[typed.Length..].Trim() + "\n\n[Pedido digitado pelo usuário]\n" + typed;
+    }
+
     internal const string Instructions = """
         Você é o assistente local do WinStatusBar no Windows. Interprete o pedido pelo histórico, janela de origem, seleção e pasta confirmada.
         Para executar algo no PC use as funções disponíveis, sem mostrar comandos, JSON ou tutoriais. Se for só uma pergunta, responda normalmente.

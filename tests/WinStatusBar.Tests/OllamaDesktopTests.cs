@@ -7,6 +7,29 @@ namespace WinStatusBar.Tests;
 public class OllamaDesktopTests
 {
     [Fact]
+    public void AttachedContextKeepsTheTypedRequestLast()
+    {
+        const string text = "Recolha a janela para a barra de tarefas.";
+        string withContext = OllamaDesktopTools.WithContext(text + "\n\n[Captura]\nDados da janela", text);
+        Assert.EndsWith(text, withContext);
+        Assert.StartsWith("[Captura]", withContext);
+        Assert.Equal(text, OllamaDesktopTools.WithContext(text, text));
+    }
+
+    [Theory]
+    [InlineData("snap_left")]
+    [InlineData("snap_right")]
+    public void ATaskbarRequestCannotSnapToTheSide(string op)
+    {
+        const string request = "Recolha essa janela para a barra de tarefas.";
+        var turn = new LocalDesktopTurn(request, null);
+        var snap = new DesktopActionRequest("window", Op: op);
+        Assert.Contains("minimize", Assert.Throws<InvalidOperationException>(() => turn.Bind(snap)).Message);
+        Assert.Equal("minimize", turn.Bind(new("window", Op: "minimize")).Op);
+        Assert.Equal(snap, new LocalDesktopTurn("Encaixe na lateral", null).Bind(snap));
+    }
+
+    [Fact]
     public async Task NativeCallsUseCapturedWindowAndReturnEvidenceBeforeAnswering()
     {
         var tools = new OllamaDesktopTools();

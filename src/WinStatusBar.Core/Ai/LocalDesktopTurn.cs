@@ -139,6 +139,10 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
 
     public DesktopActionRequest Bind(DesktopActionRequest action)
     {
+        if (action.Action == "window" && action.Op is "snap_left" or "snap_right" &&
+            Regex.IsMatch(text, @"\b(?:minimiz\w*|recolh\w*|baix\w*|ocult\w*)\b.*\bbarra de tarefas\b", Flags) &&
+            !Regex.IsMatch(text, @"\b(?:direita|esquerda|lado|lateral)\b", Flags))
+            throw new InvalidOperationException("Encaixar na lateral não recolhe a janela. Para minimizar na barra de tarefas, use window com op minimize.");
         if (action.Action != "file" || folder is null) return action;
         string Resolve(string value)
         {
