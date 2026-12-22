@@ -7,6 +7,18 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.10.0] - 2026-12-22 · build 20261222213740
+
+### Added
+
+- With editing and desktop control enabled, compatible Ollama models can now call Windows tools directly in chat. The local assistant receives the outcome of each step to decide what to do next.
+- The bar tracks the original window when chat takes focus. In File Explorer, it supplies the actual names of up to 40 selected items, including hidden extensions.
+
+### Fixed
+
+- The executor checks whether a window was minimized, maximized, restored or closed. It refuses an action if another process has taken over the window handle.
+- The local assistant can continue after inspecting Windows during a request to make changes. The bar avoids repeating completed operations and reports verified results when the model returns an empty reply.
+
 ## [2.9.4] - 2026-12-22 · build 20261222205535
 
 ### Fixed

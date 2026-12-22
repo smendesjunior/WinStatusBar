@@ -427,6 +427,7 @@ public static class AgentPrompt
         /// </summary>
         public bool Unrestricted => FullAccess && AllowEdits;
         public LocalDesktopInput? LocalInput { get; init; }
+        internal OllamaDesktopTools? NativeTools { get; init; }
         /// <summary>
         /// Instruções de sistema (executor do computador). Codex, Claude, APIs e IA local recebem como sistema/desenvolvedor,
         /// fora da mensagem do usuário; os demais recebem no início da primeira mensagem da conversa.
@@ -451,6 +452,19 @@ public static class AgentPrompt
             return await FolderOrganization.RunAsync(options, onText, ct);
         if (options.Desktop is not { } desktop || !options.AllowEdits)
             return await RunOnceAsync(target, prompt, model, effort, api, options, onText, ct);
+        if (target == Target.Local && _localOpenAiBase is null && !string.IsNullOrEmpty(model)
+            && !LocalDesktopTurn.TextOnly(options.LocalInput?.Text ?? prompt))
+        {
+            // Só o servidor local com suporte anunciado recebe o catálogo. Os demais mantêm o protocolo comum.
+            if (!OllamaCapabilities.TryGetValue(model, out var caps))
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                try { caps = await OllamaShowCapabilitiesAsync(model, timeout.Token); }
+                catch (Exception) when (!ct.IsCancellationRequested) { caps = []; }
+            }
+            if (caps.Contains("tools")) options = options with { NativeTools = new() };
+        }
         // O executor faz várias rodadas; o aviso da primeira (ex.: imagem enviada como texto) chega à pessoa no fim.
         string? notice = null;
         var result = await DesktopAgentLoop.RunAsync(prompt, options, async (next, current, stream, token) =>
@@ -744,7 +758,17 @@ public static class AgentPrompt
         bool vision = !o.Attachments.Any(IsImage) || await OllamaSeesImagesAsync(model, ct);
         var (user, notice) = await OllamaUserMessageAsync(prompt, model, o.Attachments, vision, ReadImageText, ct);
         messages.Add(user);
-        var body = new JsonObject { ["model"] = model, ["stream"] = true, ["messages"] = messages };
+        var native = o.NativeTools;
+        var body = new JsonObject { ["model"] = model, ["stream"] = true };
+        if (native is null) body["messages"] = messages;
+        else
+        {
+            var conversation = native.Begin(messages);
+            if (conversation != messages && o.Attachments.Count > 0) native.Continue(user["content"]?.ToString(), user["images"]);
+            body["messages"] = conversation.DeepClone();
+            body["tools"] = OllamaDesktopTools.Definitions();
+            body["options"] = new JsonObject { ["temperature"] = 0.1 };
+        }
         // Só nos modelos que pensam (o catálogo oferece os níveis); nos demais o Ollama recusaria "think".
         if (effort is "none" or "high") body["think"] = effort == "high";
         if (OllamaKeepAlive?.Invoke() is { Length: > 0 } keep)
@@ -754,8 +778,9 @@ public static class AgentPrompt
         {
             var n = JsonNode.Parse(line);
             if (n?["error"] is JsonValue err && err.TryGetValue<string>(out var message)) throw new InvalidOperationException(message);
+            if (n is not null) native?.Read(n);
             return n?["message"]?["content"]?.GetValue<string>();
-        });
+        }, native);
         return notice is null ? result : result with { Notice = notice };
     }
 
@@ -912,7 +937,7 @@ public static class AgentPrompt
     }
 
     /// <summary>Lê uma resposta HTTP em fluxo, linha a linha, acumulando o texto extraído por <paramref name="piece"/>.</summary>
-    private static async Task<Result> StreamAsync(HttpRequestMessage req, Action<string> onText, CancellationToken ct, Func<string, string?> piece)
+    private static async Task<Result> StreamAsync(HttpRequestMessage req, Action<string> onText, CancellationToken ct, Func<string, string?> piece, OllamaDesktopTools? native = null)
     {
         var text = new StringBuilder();
         try
@@ -930,12 +955,12 @@ public static class AgentPrompt
             {
                 if (line.Length == 0) continue;
                 string? p;
-                try { p = piece(line); } catch (JsonException) { continue; }
+                try { p = piece(line); } catch (JsonException) when (native is null) { continue; }
                 if (string.IsNullOrEmpty(p)) continue;
                 text.Append(p);
                 onText(text.ToString());
             }
-            return new(text.ToString().Trim(), null, text.Length == 0 ? LocalizedText.T("Sem resposta") : null);
+            return new(text.ToString().Trim(), null, text.Length == 0 && native?.HasCalls != true ? LocalizedText.T("Sem resposta") : null);
         }
         catch (OperationCanceledException) { return new(text.ToString().Trim(), null, LocalizedText.T("Interrompido")); }
         catch (Exception ex) { return new(text.ToString().Trim(), null, ex.Message); }

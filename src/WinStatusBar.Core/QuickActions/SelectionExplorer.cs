@@ -6,13 +6,22 @@ namespace WinStatusBar.Core.QuickActions;
 public sealed record ExplorerFolder(nint Window, uint Pid, nint Tab, string Path)
 {
     public static async Task<ExplorerFolder?> CaptureAsync(nint window, uint pid, CancellationToken ct = default)
+        => (await CaptureWithSelectionAsync(window, pid, ct, includeSelection: false)).Folder;
+
+    internal static async Task<(ExplorerFolder? Folder, string[] Names)> CaptureWithSelectionAsync(nint window, uint pid,
+        CancellationToken ct, bool includeSelection = true)
     {
         try
         {
-            return await ActionSta.Run(() => SelectionExplorer.Folder(new(window, pid, "explorer", "", [])), ct)
+            return await ActionSta.Run(() =>
+            {
+                List<string>? names = includeSelection ? [] : null;
+                var folder = SelectionExplorer.Folder(new(window, pid, "explorer", "", []), names);
+                return (folder, names?.ToArray() ?? Array.Empty<string>());
+            }, ct)
                 .WaitAsync(TimeSpan.FromSeconds(2), ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException) { return null; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { return (null, []); }
     }
 }
 
@@ -49,7 +58,7 @@ internal static class SelectionExplorer
         }
     }
 
-    internal static ExplorerFolder? Folder(QuickTarget t)
+    internal static ExplorerFolder? Folder(QuickTarget t, List<string>? names = null)
     {
         if (!SameWindow(t)) return null;
         nint tab = VisibleTab(t.Window);
@@ -66,6 +75,15 @@ internal static class SelectionExplorer
         int i = 0;
         while (i < count && (bool)selected.Item(i).IsFolder) i++;
         if (count > 0 && i == count) return null;
+        // Uma seleção grande não deve parecer uma seleção parcial. Nomes reais incluem extensões ocultas.
+        if (names is not null && count <= 40)
+            for (int index = 0; index < count; index++)
+            {
+                string item = selected.Item(index).Path;
+                if (!string.Equals(Path.GetDirectoryName(item), path, StringComparison.OrdinalIgnoreCase))
+                { names.Clear(); break; }
+                names.Add(Path.GetFileName(item));
+            }
         return SameWindow(t) && tab == VisibleTab(t.Window) ? new(t.Window, t.Pid, tab, path) : null;
     }
 

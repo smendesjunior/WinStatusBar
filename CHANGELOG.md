@@ -7,6 +7,18 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.10.0] - 2026-12-22 · compilação 20261222213740
+
+### Adicionado
+
+- Com edição e controle do computador ativos, modelos compatíveis do Ollama agora podem chamar ferramentas do Windows diretamente na conversa. A IA local recebe os resultados de cada etapa para decidir como continuar.
+- A barra identifica a janela de origem mesmo depois que o chat ganha foco. No Explorador, informa à IA os nomes reais de até 40 itens selecionados, incluindo extensões ocultas.
+
+### Correções
+
+- O executor confere se a janela foi minimizada, maximizada, restaurada ou fechada e recusa a ação se o identificador passou para outro processo.
+- Pedidos de alteração no Windows podem continuar após uma consulta. A barra evita repetir operações já concluídas e mostra o resultado confirmado se o modelo ficar sem resposta depois de agir.
+
 ## [2.9.4] - 2026-12-22 · compilação 20261222205535
 
 ### Correções

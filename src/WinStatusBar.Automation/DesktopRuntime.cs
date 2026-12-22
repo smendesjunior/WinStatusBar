@@ -32,6 +32,8 @@ internal sealed partial class DesktopRuntime
     public async Task<DesktopActionResult> ExecuteAsync(DesktopActionRequest r,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (r.ExpectedPid != 0 && (r.Window == 0 || GetWindowThreadProcessId(new IntPtr(r.Window), out uint owner) == 0 || owner != r.ExpectedPid))
+            return new("A janela original foi fechada ou mudou de processo. Atualize o contexto.", Success: false, Status: DesktopStatus.Blocked);
         if(r.Action=="run"&&r.Elevated!=true&&GuiExecutable(r.Application) is { } gui)
         {
             var psi=new ProcessStartInfo(gui){UseShellExecute=true};foreach(var arg in r.Arguments??[])psi.ArgumentList.Add(arg);
@@ -430,6 +432,7 @@ internal sealed partial class DesktopRuntime
     [DllImport("user32.dll")]private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")]private static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")]private static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")]private static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")]private static extern bool ShowWindow(IntPtr h,int command);
     [DllImport("user32.dll")]private static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")]private static extern IntPtr GetForegroundWindow();

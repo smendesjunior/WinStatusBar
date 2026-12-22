@@ -46,7 +46,8 @@ foreach ($name in $(if ($SandboxTest -or $OutputDirectory) { @() } else { 'CHANG
 }
 
 Write-Host '== Testes'
-& $dotnet test (Join-Path $root 'tests\WinStatusBar.Tests\WinStatusBar.Tests.csproj') -c Release -nologo -v q
+# Um testhost anterior ainda pode manter DLLs em uso no Windows. Isole cada compilação.
+& $dotnet test (Join-Path $root 'tests\WinStatusBar.Tests\WinStatusBar.Tests.csproj') -c Release --artifacts-path (Join-Path $art 'tests') -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'Testes falharam' }
 
 Write-Host '== Publish WinStatusBar'

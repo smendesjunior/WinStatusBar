@@ -24,12 +24,13 @@ internal sealed partial class DesktopRuntime
                 // A barra costuma estar em primeiro plano quando o pedido sai dela (e é omitida): vale a janela de cima.
                 Refresh();
                 long fg = GetForegroundWindow().ToInt64();
-                var top = _windows.ContainsKey(fg) ? _windows[fg] : _windows.Values.FirstOrDefault();
+                var top = r.ExpectedPid != 0 ? _windows.GetValueOrDefault(r.Window)
+                    : _windows.ContainsKey(fg) ? _windows[fg] : _windows.Values.FirstOrDefault();
                 var sb = new StringBuilder();
                 if (top is null) sb.Append("Nenhuma janela de aplicativo aberta.");
                 else
                 {
-                    sb.Append(top.Hwnd.ToInt64() == fg ? "Janela ativa: " : "Janela de cima (a barra estava em foco): ").Append(Label(top.Hwnd)).Append($" [{top.Hwnd.ToInt64()}]");
+                    sb.Append(r.ExpectedPid != 0 ? "Janela de origem: " : top.Hwnd.ToInt64() == fg ? "Janela ativa: " : "Janela de cima (a barra estava em foco): ").Append(Label(top.Hwnd)).Append($" [{top.Hwnd.ToInt64()}]");
                     if (DialogNote(top.Hwnd) is { } dialog) sb.Append('\n').Append(dialog);
                     if (OfficeContext(top.Hwnd) is { } office) sb.Append('\n').Append(office);
                 }
@@ -59,7 +60,7 @@ internal sealed partial class DesktopRuntime
                 IntPtr h = ResolveWindow(r); Activate(h); await WaitForInputFocusAsync(h, ct);
                 return new("Em primeiro plano: " + Label(h) + ".");
             }
-            case "window": return WindowOp(r);
+            case "window": return await WindowOpAsync(r, ct);
             case "open":
             {
                 string target = r.Path ?? r.Url ?? r.Application ?? throw new InvalidOperationException("Informe path, url ou application.");
@@ -262,7 +263,7 @@ internal sealed partial class DesktopRuntime
     }
 
     // ------------------------------------------------------------------ janelas e processos
-    private DesktopActionResult WindowOp(DesktopActionRequest r)
+    private async Task<DesktopActionResult> WindowOpAsync(DesktopActionRequest r, CancellationToken ct)
     {
         IntPtr h = ResolveWindow(r); string label = Label(h);
         switch (r.Op ?? "restore")
@@ -275,7 +276,17 @@ internal sealed partial class DesktopRuntime
             case "snap_right": Activate(h); SendKeys("Win+Right"); break;
             default: throw new InvalidOperationException("op de window inválida: " + r.Op);
         }
-        return new($"{r.Op}: {label}.");
+        bool Confirmed() => r.Op switch
+        {
+            "minimize" => IsIconic(h),
+            "maximize" => IsZoomed(h) && !IsIconic(h),
+            "restore" => IsWindow(h) && !IsIconic(h) && !IsZoomed(h),
+            "close" => !IsWindow(h) || !IsWindowVisible(h),
+            _ => true
+        };
+        for (int i = 0; i < 15 && !Confirmed(); i++) await Task.Delay(80, ct);
+        return Confirmed() ? new($"{r.Op}: {label}.")
+            : new($"Não foi possível confirmar {r.Op} em {label}. Confira a janela e possíveis diálogos antes de repetir.", Success: false, Status: DesktopStatus.Partial);
     }
 
     private DesktopActionResult ProcessOp(DesktopActionRequest r)

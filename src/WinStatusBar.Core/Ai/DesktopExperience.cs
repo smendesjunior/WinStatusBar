@@ -111,7 +111,7 @@ public sealed class DesktopExperience
 
     /// <summary>Processo da janela ativa a partir do retrato do PC ("Janela ativa: WINWORD — ...").</summary>
     public static string? AppFromContext(string? context)
-        => context is null ? null : Regex.Match(context, @"Janela (?:ativa|de cima[^:]*): (\S+)") is { Success: true } m ? m.Groups[1].Value : null;
+        => context is null ? null : Regex.Match(context, @"Janela (?:ativa|de origem|de cima[^:]*): (\S+)") is { Success: true } m ? m.Groups[1].Value : null;
 
     /// <summary>Campos de texto livre de um passo (onde pode haver conteúdo do usuário): os mesmos que Compact encurta.</summary>
     private static IEnumerable<string> FreeText(DesktopActionRequest a)
@@ -125,7 +125,7 @@ public sealed class DesktopExperience
             Arguments = a.Arguments?.Select(x => Cut(x ?? "", 80)).ToArray(),
             Value = a.Value is null ? null : Cut(a.Value, 80), Find = a.Find is null ? null : Cut(a.Find, 80),
             Replace = a.Replace is null ? null : Cut(a.Replace, 80),
-            Observation = a.Action == "system" && a.Op == "recipe" ? "novo GUID" : null, Window = 0,
+            Observation = a.Action == "system" && a.Op == "recipe" ? "novo GUID" : null, Window = 0, ExpectedPid = 0,
         };
         string json = JsonSerializer.Serialize(shortened, StepJson);
         return json.Replace(",\"window\":0", "").Replace("\"window\":0,", "");

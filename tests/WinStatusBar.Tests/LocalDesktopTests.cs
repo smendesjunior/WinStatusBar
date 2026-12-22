@@ -59,6 +59,9 @@ public class LocalDesktopTests
     [InlineData("Copie esta frase para a área de transferência", "Aqui está o código:\n```python\nprint(1)\n```")]
     [InlineData("Liste os arquivos", "Plano:\n```json\n[{\"action\":\"file\",\"op\":\"list\"}]\n```")]
     [InlineData("Renomeie a foto", "```\n{\"action\":\"file\",\"op\":\"rename\"}\n```")]
+    [InlineData("Minimize essa janela", "Pronto, minimizei a janela.")]
+    [InlineData("Ajuste o volume do Windows para 40%", "Abra as Configurações e siga estes passos.")]
+    [InlineData("Deixe essa janela na metade esquerda da tela", "Já movi a janela.")]
     public async Task InstructionsAndClaimsWithoutAnActionNeverCountAsExecution(string request, string reply)
     {
         var result = await DesktopAgentLoop.RunAsync(request, AgentPrompt.Options.None,
@@ -67,6 +70,22 @@ public class LocalDesktopTests
             _ => {}, default, local: true);
         Assert.Contains("Nenhuma operação", result.Text);
         Assert.DoesNotContain(reply, result.Text);
+    }
+
+    [Fact]
+    public async Task InspectingWindowsDoesNotFinishAWindowCommand()
+    {
+        int rounds = 0;
+        var executed = new List<string>();
+        await DesktopAgentLoop.RunAsync("Maximize essa janela", AgentPrompt.Options.None,
+            (_, _, _, _) => Task.FromResult(new AgentPrompt.Result(++rounds switch {
+                1 => "```winstatusbar-desktop\n{\"steps\":[{\"action\":\"list_windows\"}],\"final\":\"Pronto\"}\n```",
+                2 => "```winstatusbar-desktop\n{\"action\":\"window\",\"op\":\"maximize\"}\n```",
+                _ => "ok"
+            }, null, null)),
+            (r, _) => { executed.Add(r.Action); return Task.FromResult(new DesktopActionResult("ok")); },
+            _ => {}, default, local: true);
+        Assert.Contains("window", executed);
     }
 
     [Fact]

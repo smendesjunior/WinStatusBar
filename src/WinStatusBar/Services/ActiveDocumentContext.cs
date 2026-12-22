@@ -15,7 +15,7 @@ internal static class ActiveDocumentContext
     /// <param name="Path">Arquivo salvo ou imagem da janela (anexo).</param>
     /// <param name="TextPath">Texto real lido do app (documento, planilha ou página inteira), num .txt anexado.</param>
     public sealed record Context(string? Path, string Label, string Description, string? TextPath = null, IntPtr Window = default,
-        ExplorerFolder? Folder = null);
+        ExplorerFolder? Folder = null, uint WindowPid = 0);
     private static IntPtr _hook;
     private static readonly WinEventProc Callback = (_, _, _, _, _, _, _) => ObserveForeground();
     private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
@@ -213,7 +213,7 @@ internal static class ActiveDocumentContext
         var title = new StringBuilder(2048); GetWindowTextW(hwnd, title, title.Capacity);
         string? path = SaveText(selected, text, title.ToString());
         return new(null, "Seleção · " + Friendly(pid, app),
-            "Seleção explícita do usuário no aplicativo " + app + ". Esta seleção é o foco principal do pedido:\n\"\"\"\n" + text + "\n\"\"\"", path, hwnd);
+            "Seleção explícita do usuário no aplicativo " + app + ". Esta seleção é o foco principal do pedido:\n\"\"\"\n" + text + "\n\"\"\"", path, hwnd, WindowPid: pid);
     }
 
     /// <summary>Nome que a pessoa reconhece na etiqueta ("Outlook", "WhatsApp"), não o do processo ("olk", "WhatsApp.Root").</summary>
@@ -265,11 +265,11 @@ internal static class ActiveDocumentContext
         string selMark = text?.Selection is { Length: > 0 } ? " · seleção" : string.Empty;
 
         // Word/Excel lidos do app: o texto (com alterações não salvas) dispensa o arquivo e a imagem.
-        if (text?.Kind is "word" or "excel" && textPath is not null) return new(null, kindLabel + selMark, description, textPath, hwnd);
+        if (text?.Kind is "word" or "excel" && textPath is not null) return new(null, kindLabel + selMark, description, textPath, hwnd, WindowPid: pid);
 
         // 2) Arquivo salvo dos editores conhecidos.
         if (FindSavedFile(hwnd) is { } file)
-            return new(file, System.IO.Path.GetFileName(file) + selMark, description + " O arquivo salvo está anexado; alterações ainda não salvas podem diferir.", textPath, hwnd);
+            return new(file, System.IO.Path.GetFileName(file) + selMark, description + " O arquivo salvo está anexado; alterações ainda não salvas podem diferir.", textPath, hwnd, WindowPid: pid);
 
         // 3) Imagem só desta janela (a parte visível). Na web, vai junto com o texto da página inteira.
         string? capture = null;
@@ -280,7 +280,7 @@ internal static class ActiveDocumentContext
         if (folder is not null) label = "Pasta aberta · " + Shorten(new DirectoryInfo(folder.Path).Name, 40);
         return new(capture, label + (folder is null ? selMark : ""),
             description + (capture is null ? " A captura visual não está disponível."
-                : " A imagem anexada mostra a parte visível desta janela; não inclui outras abas nem o que está fora da tela."), textPath, hwnd, folder);
+                : " A imagem anexada mostra a parte visível desta janela; não inclui outras abas nem o que está fora da tela."), textPath, hwnd, folder, pid);
     }
 
     private static string Shorten(string s, int max) => s.Length <= max ? s : s[..max].TrimEnd() + "…";
