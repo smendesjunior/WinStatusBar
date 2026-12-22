@@ -63,7 +63,7 @@ public static class GeminiCli
     /// </summary>
     public static Func<string, string?, AgentPrompt.Options, Action<string>, CancellationToken, Task<AgentPrompt.Result>>? WebRunner { get; set; }
     public static Func<string?>? WebAvailable { get; set; }
-    private static bool UsesWeb => !UsesApiKey && WebRunner is not null;
+    internal static bool UsesWeb => !UsesApiKey && WebRunner is not null;
 
     private static string Home => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".gemini");
 

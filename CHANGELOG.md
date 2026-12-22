@@ -7,6 +7,20 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.11.0] - 2026-12-22 · compilação 20261222222410
+
+### Novidades
+
+- O terminal devolve a saída, os erros e o código de saída à IA antes da resposta final. Com uma pasta confirmada, o comando começa nela, salvo indicação de outro diretório.
+- A ferramenta de tela lista os monitores e permite ler a imagem de um deles ou da área de trabalho inteira sob demanda. Ações explícitas do Gemini e Copilot não são mais descartadas como chamadas de bastidores.
+- Todas as IAs integradas ao painel, inclusive o Qira, usam o contexto confirmado da janela, da pasta e da seleção. Pedidos diretos de organização por extensão, controle da janela e ajuste de volume podem ser executados e conferidos pelo Windows sem esperar o modelo.
+- Os atalhos de chat externo oferecem Ações locais para trocar para a IA local antes do envio.
+
+### Correções
+
+- Gemini pela conta Google e Copilot recebem instruções mais curtas. A barra preserva o lote inteiro e evita executar um exemplo de JSON como se fosse uma ordem.
+- O painel volta a um modelo disponível se o modelo local escolhido for removido.
+
 ## [2.10.1] - 2026-12-22 · compilação 20261222214437
 
 ### Correções

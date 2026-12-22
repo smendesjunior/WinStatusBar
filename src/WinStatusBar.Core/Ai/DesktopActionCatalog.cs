@@ -24,6 +24,7 @@ public static class DesktopActionCatalog
         new("select_all", 1, DesktopLayer.Interface, false, "sim", "nunca", "—", "observação"),
         new("undo", 1, DesktopLayer.Interface, false, "não", "nunca", "keys Ctrl+Y", "observação"),
         // Janelas e aplicativos
+        new("screen", 1, DesktopLayer.Background, false, "sim", "nunca", "escolha outro monitor", "imagem temporária da tela visível"),
         new("list_windows", 1, DesktopLayer.Background, false, "sim", "nunca", "—", "lista real"),
         new("focus", 1, DesktopLayer.Window, false, "sim", "nunca", "—", "janela em primeiro plano conferida"),
         new("activate", 1, DesktopLayer.Window, false, "sim", "nunca", "—", "janela em primeiro plano conferida"),

@@ -160,7 +160,9 @@ public sealed partial class BarWindow
                 if (string.IsNullOrWhiteSpace(reply.Text)) throw new InvalidOperationException("A IA retornou uma resposta vazia.");
                 return reply.Text;
             }
-            var isolated = AgentPrompt.Options.None with { Ephemeral = true };
+            // Ação pedida pela pessoa é uma conversa própria. As páginas recusam chamadas
+            // efêmeras de bastidores (resumos, roteamento), inclusive ao receber uma ferramenta.
+            var isolated = AgentPrompt.Options.None with { Ephemeral = turn?.Target is not (T.Copilot or T.Gemini) };
             var run = new ActionRun(target, input, (ask, token) => Call(ask, isolated, token), ct);
             string result = await Task.Run(async () =>
             {
@@ -173,7 +175,12 @@ public sealed partial class BarWindow
                 {
                     Attachments = files, AllowEdits = true,
                     WorkDir = files.Length == 0 ? null : Directory.Exists(files[0]) ? files[0] : Path.GetDirectoryName(files[0]),
-                    Desktop = turn?.Target == T.Qira ? null : desktop.ExecuteAsync, CodexRequest = HandleCodexRequestAsync
+                    Desktop = desktop.ExecuteAsync, CodexRequest = HandleCodexRequestAsync,
+                    LocalInput = new(action.Agent! + "\n" + input, files, null)
+                    {
+                        Window = ActionCatalog.FilesOnly(action) ? 0 : target.Window.ToInt64(),
+                        WindowPid = ActionCatalog.FilesOnly(action) ? 0 : target.Pid
+                    }
                 };
                 return await Call(ActionCatalog.AgentRequest(action, target, input), options, ct);
             }, ct);

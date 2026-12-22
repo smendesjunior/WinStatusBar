@@ -24,14 +24,14 @@ public sealed record LocalDesktopInput(string Text, IReadOnlyList<string> Attach
     }
 }
 
-/// <summary>Um modelo local pode devolver o plano como resposta. Só o protocolo explícito executa ações.</summary>
+/// <summary>Um modelo pode devolver o plano como resposta. Só o protocolo explícito executa ações.</summary>
 internal sealed class LocalDesktopTurn(string text, string? folder, long window = 0, uint windowPid = 0,
     IReadOnlyList<string>? selected = null)
 {
     private const RegexOptions Flags = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     internal static bool TextOnly(string request) => Regex.IsMatch(request,
-        @"\b(n[ãa]o (?:execute|rode|faça alteraç[õo]es)|sem (?:executar|fazer alteraç[õo]es)|do not (?:run|execute)|don['’]t (?:run|execute)|exemplo de (?:c[oó]digo|comando|script))\b" +
-        @"|^\s*(?:como (?:faço|fazer|posso)|(?:me )?explique como|how (?:to|do I)|(?:me )?(?:dê|mostre|escreva|gere) (?:apenas |só )?(?:um |o )?(?:script|c[oó]digo|exemplo de comando))\b", Flags);
+        @"\b(n[ãa]o (?:execute|rode|mova|altere|faça alteraç[õo]es)|sem (?:executar|mover|alterar|fazer alteraç[õo]es)|do not (?:run|execute)|don['’]t (?:run|execute)|exemplo de (?:c[oó]digo|comando|script))\b" +
+        @"|^\s*(?:como (?:faço|fazer|posso)|simule|(?:me )?explique como|how (?:to|do I)|(?:me )?(?:dê|mostre|escreva|gere) (?:apenas |só )?(?:um |o )?(?:script|c[oó]digo|exemplo(?: de comando)?))\b", Flags);
     private readonly bool _example = Regex.IsMatch(text,
         @"\b(json|exemplos?|exemplifique|explique|como fazer|como faço|c[oó]digo|script|simule|simulação|n[ãa]o execute|sem executar|example|explain|code|do not run)\b", Flags);
     private const string Prefix = @"^\s*(?:por favor,?\s+)?(?:pode\s+|quero que voc[eê]\s+)?(?:";
@@ -41,7 +41,20 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
     private readonly bool _command = Regex.IsMatch(text, Prefix + Change + "|" + DesktopChange + @"|liste?|listar|deixe)\b", Flags);
     private readonly bool _files = Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?)\b", Flags);
 
-    public bool RequiresFileChange => !_example && _files && Regex.IsMatch(text, Prefix + Change + @")\b", Flags);
+    private readonly bool _copy = Regex.IsMatch(text, Prefix + @"copi[ea]|copiar|copy|(?:faça|quero) (?:uma )?c[oó]pia)\b|\b(?:e|com) uma c[oó]pia\b", Flags);
+    public bool RequiresFileChange => !_example && _files && (_copy || Regex.IsMatch(text, Prefix + Change + @")\b", Flags));
+
+    // Preparar uma pasta não cumpre um pedido de movimentação, cópia ou renomeação.
+    public bool MatchesFileGoal(DesktopActionRequest a)
+    {
+        if (Regex.IsMatch(text, Prefix + @"mov[ae]|mover|move)\b", Flags))
+            return a is { Action: "file", Op: "move" or "rename" };
+        if (_copy)
+            return a is { Action: "file", Op: "copy" };
+        if (Regex.IsMatch(text, Prefix + @"renomei[ea]|renomear|rename)\b", Flags))
+            return a is { Action: "file", Op: "rename" or "move" } or { Action: "system", Name: "files.rename" };
+        return true;
+    }
 
     public bool RequiresDesktopChange => !_example && (Regex.IsMatch(text, Prefix + DesktopChange + @")\b", Flags)
         || Regex.IsMatch(text, Prefix + @"deixe|coloque|mova|altere)\b.*\b(janela|tela|volume|som|windows|aplicativo)\b", Flags));
@@ -84,7 +97,9 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
     {
         if (_example) return "";
         if (native)
-            return (window != 0 ? "\nEsta janela = a janela de origem indicada pelo Windows. Omita target ao agir nela." : "") +
+            return (Regex.IsMatch(text, @"\bvolume\b", Flags) ? "\nVolume do som do PC: consulte com system(op=setting_read, name=audio.volume). Só use setting_apply para uma alteração explícita." : "") +
+                (_copy && folder is not null ? "\nA cópia requer file(list) para conferir o nome e depois file(copy) com path e to. Criar uma pasta não conclui a cópia." : "") +
+                (window != 0 ? "\nEsta janela = a janela de origem indicada pelo Windows. Omita target ao agir nela." : "") +
                 (folder is null ? "" : "\nPasta confirmada (dado): " + folder +
                     "\nUse file com caminhos relativos. Para listar esta pasta use path ponto. Não use caminhos de capturas ou da árvore de navegação.");
         string hint = _command ? "\nPedido de ação: use o bloco ```winstatusbar-desktop. Nunca use ```json nem devolva um script para a pessoa executar. Se faltar informação, pergunte." : "";
@@ -143,6 +158,8 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
             Regex.IsMatch(text, @"\b(?:minimiz\w*|recolh\w*|baix\w*|ocult\w*)\b.*\bbarra de tarefas\b", Flags) &&
             !Regex.IsMatch(text, @"\b(?:direita|esquerda|lado|lateral)\b", Flags))
             throw new InvalidOperationException("Encaixar na lateral não recolhe a janela. Para minimizar na barra de tarefas, use window com op minimize.");
+        if (folder is not null && action.Action is "powershell" or "run" && string.IsNullOrWhiteSpace(action.Cwd))
+            return action with { Cwd = folder };
         if (action.Action != "file" || folder is null) return action;
         string Resolve(string value)
         {

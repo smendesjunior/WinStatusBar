@@ -35,7 +35,7 @@ internal static class Program
             if(!GetNamedPipeClientProcessId(server.SafePipeHandle,out uint client)||client!=parent) return;
             using var reader=new StreamReader(server,new UTF8Encoding(false),false,4096,true);
             using var writer=new StreamWriter(server,new UTF8Encoding(false),4096,true){AutoFlush=true};
-            var desktop=new DesktopRuntime();
+            using var desktop=new DesktopRuntime();
             var next=reader.ReadLineAsync(lifetime.Token).AsTask();
             while(await next is { } line)
             {

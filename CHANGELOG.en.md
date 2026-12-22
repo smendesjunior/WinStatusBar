@@ -7,6 +7,20 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.11.0] - 2026-12-22 · build 20261222222410
+
+### Added
+
+- The assistant receives terminal output, errors and exit status before answering. Commands start in the confirmed folder unless another working directory is specified.
+- Assistants can list displays and read one monitor or the entire desktop on demand. Gemini web and Copilot no longer treat explicit quick actions as background requests.
+- All in-panel assistants, including Qira, share verified window, folder and selection context. Direct requests for extension sorting, window controls and volume changes can run through Windows without waiting for a model.
+- External chat shortcuts offer a local action switch before sending a request.
+
+### Fixed
+
+- Gemini web and Copilot use shorter tool instructions. The panel preserves complete batches and avoids treating JSON examples as commands.
+- The local model selector falls back to an installed model when a saved choice is removed.
+
 ## [2.10.1] - 2026-12-22 · build 20261222214437
 
 ### Fixed

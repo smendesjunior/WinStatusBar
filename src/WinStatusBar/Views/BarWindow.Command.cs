@@ -415,7 +415,7 @@ public sealed partial class BarWindow
         string? model = _settings.Current.CommandModels.GetValueOrDefault(key) is { Length: > 0 } m ? m : c?.AppModel;
         string? effort = _settings.Current.CommandEfforts.GetValueOrDefault(key) is { Length: > 0 } e ? e : c?.AppEffort;
         // Escolha guardada que saiu da lista (ex.: modelo que o serviço passou a recusar): volta ao padrão.
-        if (t is T.Api or T.Gemini or T.Antigravity && c is { Models.Count: > 0 } && !c.Models.Any(x => x.Id == model)) model = c.AppModel;
+        if (t is T.Local or T.Api or T.Gemini or T.Antigravity && c is { Models.Count: > 0 } && !c.Models.Any(x => x.Id == model)) model = c.AppModel;
         var option = c?.Models.FirstOrDefault(x => x.Id == model);
         if (effort is not null && option is not null && option.Efforts.Count > 0 && !option.Efforts.Contains(effort)) effort = option.DefaultEffort;
         if (option is not null && option.Efforts.Count == 0) effort = null;
@@ -821,7 +821,20 @@ public sealed partial class BarWindow
 
         _editButton = new ToggleButton { Content = Labeled("", L.T("Editar")) };
         Pill(_editButton);
-        _editButton.Click += (_, _) => { _allowEdits = _editButton.IsChecked == true; UpdateEditUi(); };
+        _editButton.Click += (_, _) =>
+        {
+            if (IsChatDestination)
+            {
+                // Esses atalhos só enviam uma mensagem. Nunca trate a conversa de outro app como comandos.
+                if (!_settings.Current.LocalEnabled || !_settings.Current.ContextActionsEnabled) return;
+                _allowEdits = true;
+                SelectDestination("local");
+                SetNote(L.T("IA local selecionada para ações no Windows. Confira o pedido e envie pelo painel."));
+                return;
+            }
+            _allowEdits = _editButton.IsChecked == true;
+            UpdateEditUi();
+        };
 
         // Pílula com rótulo (não só ícone): fica claro se a tela vai ou não junto com a mensagem.
         var ctxContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
@@ -1068,11 +1081,15 @@ public sealed partial class BarWindow
     {
         if (_editButton is null) return;
         bool supported = !IsChatDestination;
-        _editButton.IsEnabled = supported;
+        bool localActions = !supported && _settings.Current.LocalEnabled && _settings.Current.ContextActionsEnabled;
+        _editButton.IsEnabled = supported || localActions;
+        if (_editButton.Content is StackPanel content && content.Children.OfType<TextBlock>().FirstOrDefault() is { } label)
+            label.Text = L.T(localActions ? "Ações locais" : "Editar");
         _editButton.IsChecked = supported && _allowEdits;
         _currentAnswer?.SetEdits(supported && _allowEdits);
         // Cores de ligado/desligado/desabilitado: estados nativos do ToggleButton (ChatFluentSkin.StylePill).
-        string tip = !supported ? "Edição indisponível para este destino" : _allowEdits ? "Edição de arquivos e ações no contexto ligadas" : "Edição e ações no contexto desligadas";
+        string tip = localActions ? "Trocar para a IA local com Editar ativado. O pedido não será enviado ao app externo."
+            : !supported ? "Edição indisponível para este destino" : _allowEdits ? "Edição de arquivos e ações no contexto ligadas" : "Edição e ações no contexto desligadas";
         ToolTipService.SetToolTip(_editButton, L.T(tip));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_editButton, L.T(tip));
     }
@@ -1698,7 +1715,7 @@ public sealed partial class BarWindow
         _contextRequest++;
         // Só o texto digitado pode solicitar uma ação direta. O conteúdo da janela nunca faz parte do comando.
         bool hasContext = _useContext && !string.IsNullOrEmpty(_contextDescription);
-        var localInput = new LocalDesktopInput(prompt, _attachments.Where(a => a != _activeFile && a != _contextTextFile).ToArray(),
+        var desktopInput = new LocalDesktopInput(prompt, _attachments.Where(a => a != _activeFile && a != _contextTextFile).ToArray(),
             hasContext ? _explorerFolder : null) { Window = hasContext ? _activeWindow.ToInt64() : 0, WindowPid = hasContext ? _activeWindowPid : 0 };
         // Desktop actions are executed by the provider-independent loop, not limited to a stale window snapshot.
         if (_useContext && !string.IsNullOrEmpty(_contextDescription))
@@ -1778,6 +1795,13 @@ public sealed partial class BarWindow
             ? (conv.Model, conv.Effort) : Effective(target, catalog);
         if (switching) { conv.Model = model; conv.Effort = effort; } // nada do modelo anterior vale para a IA nova
         else { conv.Model = model ?? conv.Model; conv.Effort = effort ?? conv.Effort; }
+        // Uma conversa automática pode guardar um modelo removido do Ollama.
+        if (target == T.Local && catalog is { Models.Count: > 0 } && !catalog.Models.Any(m => m.Id == model))
+        {
+            (model, effort) = Effective(target, catalog);
+            conv.Model = model;
+            conv.Effort = effort;
+        }
         var turn = new TurnAgent(target, model, effort);
         var api = target == T.Api ? ApiConfig() : null;
         var attachments = _attachments.ToList();
@@ -1789,11 +1813,10 @@ public sealed partial class BarWindow
             () => _settings.Current.ContextActionsEnabled && _allowEdits,
             token => ConfirmDesktopElevationAsync(token));
         var options = new AgentPrompt.Options(attachments, _web, _allowEdits, conv.Session, conv.Messages.ToList(), WorkDir: conv.WorkDir, ExtraDirs: conv.ProjectPaths,
-            // Qira: ações e conectores ficam com as ferramentas do próprio Qira; o executor da barra o confundia.
-            Desktop: _settings.Current.ContextActionsEnabled && _allowEdits && target != T.Qira ? desktop.ExecuteAsync : null,
+            Desktop: _settings.Current.ContextActionsEnabled && _allowEdits ? desktop.ExecuteAsync : null,
             CodexRequest: HandleCodexRequestAsync, FullAccess: _settings.Current.ContextActionsEnabled)
             { AllowedTools = conv.AllowedTools.Concat(_settings.Current.AllowedConnectors).Distinct().ToList(),
-              LocalInput = target == T.Local ? localInput : null };
+              LocalInput = desktopInput };
         App.Log($"Chat: enviando para {DestinationName(AgentPrompt.Key(target))} · anexos {attachments.Count} · contexto {(_contextDescription is null ? "não" : _contextLabel)} · preparo {submitClock.ElapsedMilliseconds} ms");
 
         if (_panelInput is not null) _panelInput.Text = string.Empty;

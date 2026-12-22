@@ -426,7 +426,9 @@ public static class AgentPrompt
         /// A elevação continua passando pelo UAC do Windows.
         /// </summary>
         public bool Unrestricted => FullAccess && AllowEdits;
+        /// <summary>Pedido original do painel antes da inclusão de anexos, para todos os provedores.</summary>
         public LocalDesktopInput? LocalInput { get; init; }
+        internal bool CompactDesktop { get; init; }
         internal OllamaDesktopTools? NativeTools { get; init; }
         /// <summary>
         /// Instruções de sistema (executor do computador). Codex, Claude, APIs e IA local recebem como sistema/desenvolvedor,
@@ -448,8 +450,11 @@ public static class AgentPrompt
     /// <summary>Executa o prompt (conversa nova ou continuação). <paramref name="onText"/> recebe o texto acumulado.</summary>
     public static async Task<Result> RunAsync(Target target, string prompt, string? model, string? effort, ApiConfig? api, Options options, Action<string> onText, CancellationToken ct)
     {
-        if (target == Target.Local && FolderOrganization.IsRequest(options.LocalInput?.Text ?? prompt))
-            return await FolderOrganization.RunAsync(options, onText, ct);
+        // Somente mensagens do painel e chamadas explícitas do executor. Resumos, títulos e roteamento
+        // também passam aqui, mas nunca devem interpretar o texto incorporado como ordem.
+        if ((options.LocalInput is not null || options.Desktop is not null || target == Target.Local && options.AllowEdits)
+            && await DesktopShortcuts.TryRunAsync(prompt, options, onText, ct) is { } direct)
+            return direct;
         if (options.Desktop is not { } desktop || !options.AllowEdits)
             return await RunOnceAsync(target, prompt, model, effort, api, options, onText, ct);
         if (target == Target.Local && _localOpenAiBase is null && !string.IsNullOrEmpty(model)
@@ -465,6 +470,9 @@ public static class AgentPrompt
             }
             if (caps.Contains("tools")) options = options with { NativeTools = new() };
         }
+        // Chats sem canal nativo de ferramentas podem perder o identificador de um bloco de código.
+        if (target is Target.Copilot or Target.Qira || target == Target.Gemini && Gemini.GeminiCli.UsesWeb)
+            options = options with { CompactDesktop = true };
         // O executor faz várias rodadas; o aviso da primeira (ex.: imagem enviada como texto) chega à pessoa no fim.
         string? notice = null;
         var result = await DesktopAgentLoop.RunAsync(prompt, options, async (next, current, stream, token) =>
@@ -485,10 +493,10 @@ public static class AgentPrompt
             int cut = fullSystem.IndexOf(DesktopAgentLoop.ContextMarker, StringComparison.Ordinal);
             string system = cut < 0 ? fullSystem : fullSystem[..cut].TrimEnd();
             string context = cut < 0 ? "" : fullSystem[cut..];
-            if (ProviderInstructionMemo.ShouldSend(target.ToString(), options.ResumeSession, system))
+            if (options.CompactDesktop || ProviderInstructionMemo.ShouldSend(target.ToString(), options.ResumeSession, system))
             {
                 prompt = fullSystem + "\n\n[Pedido do usuário]\n" + prompt;
-                delivered = system;
+                if (!options.CompactDesktop) delivered = system;
             }
             else if (context.Length > 0) prompt = context + "\n\n[Pedido do usuário]\n" + prompt;
             options = options with { SystemPrompt = null };

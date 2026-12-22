@@ -356,13 +356,21 @@ internal sealed partial class DesktopRuntime
             case "copy":
             {
                 string dest = Destination(path, to, overwrite);
-                if (Directory.Exists(path)) CopyDirectory(path, dest); else File.Copy(path, dest, overwrite: false);
+                bool directory = Directory.Exists(path);
+                long length = directory ? 0 : new FileInfo(path).Length;
+                if (directory) CopyDirectory(path, dest); else File.Copy(path, dest, overwrite: false);
+                if (!DestinationConfirmed(dest, directory, length))
+                    return new($"Cópia não confirmada em {dest}. Confira o destino antes de repetir.", Success: false, Status: DesktopStatus.Partial);
                 return new($"Copiado: {path} → {dest}");
             }
             case "move": case "rename":
             {
                 string dest = Destination(path, r.Op == "rename" && to is not null && !to.Contains('\\') && !to.Contains('/') ? Path.Combine(Path.GetDirectoryName(path)!, to) : to, overwrite);
-                if (Directory.Exists(path)) Directory.Move(path, dest); else File.Move(path, dest, overwrite: false);
+                bool directory = Directory.Exists(path);
+                long length = directory ? 0 : new FileInfo(path).Length;
+                if (directory) Directory.Move(path, dest); else File.Move(path, dest, overwrite: false);
+                if (Path.Exists(path) || !DestinationConfirmed(dest, directory, length))
+                    return new($"Movimentação não confirmada em {dest}. Confira a origem e o destino antes de repetir.", Success: false, Status: DesktopStatus.Partial);
                 return new($"{(r.Op == "rename" ? "Renomeado" : "Movido")}: {path} → {dest}");
             }
             case "delete":
@@ -371,6 +379,13 @@ internal sealed partial class DesktopRuntime
             default: throw new InvalidOperationException("op de file inválida: " + r.Op);
         }
     }
+    private static bool DestinationConfirmed(string dest, bool directory, long length)
+    {
+        if (directory) return Directory.Exists(dest);
+        try { return new FileInfo(dest).Length == length; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     private static string Destination(string source, string? to, bool overwrite = false)
     {
         if (string.IsNullOrWhiteSpace(to)) throw new InvalidOperationException("Informe to.");

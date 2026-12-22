@@ -12,7 +12,7 @@ namespace WinStatusBar.Automation;
 /// teclado, mouse e controles acessíveis, com conferência de foco e geometria. Ações prontas ficam em DesktopSkills.
 /// Observação é automática: sem "window"/"observation", usa a janela em primeiro plano ou a indicada em "target".
 /// </summary>
-internal sealed partial class DesktopRuntime
+internal sealed partial class DesktopRuntime : IDisposable
 {
     private sealed record Seen(IntPtr Hwnd,uint Process,Rect Bounds,DateTime Time,ContextActions.Snapshot? Controls);
     private sealed record WindowInfo(IntPtr Hwnd,string Title,string ClassName,string Process,Rect Bounds);
@@ -47,6 +47,7 @@ internal sealed partial class DesktopRuntime
         try{if(await SkillAsync(r,ct) is { } skill)return skill;}
         // Recusa por segurança (sem Lixeira no local, pasta dentro dela mesma): nada foi feito; "bloqueada", não "falhou".
         catch(BlockedException refused){return new(refused.Message,Success:false,Status:DesktopStatus.Blocked);}
+        if(r.Action=="screen")return ReadScreen(r,ct);
         if(r.Action=="list_windows")return ListWindowsText();
         if(r.Action=="observe_foreground")
         {

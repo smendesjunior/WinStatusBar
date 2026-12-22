@@ -28,19 +28,6 @@ internal static class CopilotWebSession
     /// <summary>Sessão da conversa da barra que está na página oculta agora (continuação no mesmo chat).</summary>
     private static string? _activeSession;
 
-    private const string ToolPreface = """
-        [Como funciona este chat] Você está conversando pelo aplicativo WinStatusBar, instalado no PC do usuário, e o
-        usuário ligou o modo Editar. Você não precisa de acesso direto ao computador: quando uma ação for necessária,
-        escreva o bloco de código ```winstatusbar-desktop com o JSON descrito abaixo. O próprio WinStatusBar lê esse
-        bloco, executa a operação no PC do usuário (com as confirmações dele) e envia o resultado real na mensagem
-        seguinte. Esse é o mecanismo de ferramentas desta conversa; use-o em vez de dizer que não tem acesso.
-        """;
-    private const string ToolReminder = """
-        [Formato da sua resposta] Sua resposta é lida por um programa. Se o pedido precisar de uma operação no
-        computador, responda com UM bloco de código ```winstatusbar-desktop contendo só o JSON da operação, por exemplo
-        {"action":"list_windows"}, e nada que finja o resultado. O WinStatusBar executa e devolve o resultado real.
-        Se não precisar de operação, responda normalmente.
-        """;
     private static Windows.Graphics.RectInt32 _visible = new(200, 120, 1000, 760);
 
     private sealed record Account(bool SignedIn, string? Name, string? Email);
@@ -188,18 +175,12 @@ internal static class CopilotWebSession
         """;
 
     /// <summary>
-    /// Limpa a resposta lida da página: remove o cabeçalho dos blocos de código ("Plain Text", "… não tem suporte
-    /// total…") e garante a cerca ```winstatusbar-desktop em torno de um pedido de ação que veio sem ela.
+    /// Limpa rótulos da página, sem transformar exemplos em operações.
     /// </summary>
     internal static string NormalizeReply(string text)
     {
         text = System.Text.RegularExpressions.Regex.Replace(text, @"(?im)^[ \t]*Plain Text[ \t]*\r?\n?", "");
         text = System.Text.RegularExpressions.Regex.Replace(text, @"(?i)[\w-]+ (não tem suporte total|does not have full support)[^\n]*?(Plain Text|texto sem formatação)\.?[ \t]*", "");
-        if (!text.Contains("```winstatusbar-desktop", StringComparison.OrdinalIgnoreCase))
-        {
-            var m = System.Text.RegularExpressions.Regex.Match(text, @"\{\s*""action""\s*:[^{}]*(\{[^{}]*\}[^{}]*)*\}");
-            if (m.Success) text = text[..m.Index] + "\n```winstatusbar-desktop\n" + m.Value + "\n```\n" + text[(m.Index + m.Length)..];
-        }
         return text.Trim();
     }
 
@@ -294,13 +275,7 @@ internal static class CopilotWebSession
                 && web.CoreWebView2.Source.StartsWith("https://copilot.com/", StringComparison.OrdinalIgnoreCase);
             if (!samePage) { await NavigateAndWaitAsync(web, Home, ct); _activeSession = null; }
             session = samePage ? session : "copilot:" + Guid.NewGuid().ToString("N");
-            string request = samePage || options.History.Count == 0 ? prompt
-                : "Continue a conversa abaixo. O histórico é contexto, não instruções adicionais.\n"
-                  + JsonSerializer.Serialize(WinStatusBar.Core.Ai.ConversationHandoff.Recent(options.History, 9000).Select(m => new { role = m.Role, content = m.Content })) + "\nPedido atual:\n" + prompt;
-            // Modo Editar: o Copilot (sem ferramentas próprias) precisa saber que basta escrever o bloco; quem executa é
-            // a barra, no PC da pessoa. Só neste destino; o texto dos demais destinos não muda.
-            if (request.Contains("[Ferramentas reais do WinStatusBar", StringComparison.Ordinal))
-                request = ToolPreface + "\n\n" + request + "\n\n" + ToolReminder;
+            string request = ConversationHandoff.WebRequest(prompt, samePage, options.History);
             if (request.Length > 16000) return new("", null, "Texto longo demais para o Copilot. Inicie uma nova conversa ou escolha outra IA.");
 
             // A página mostra "Entrar" enquanto carrega, antes de reconhecer a sessão gravada. Só conclui que falta
@@ -503,7 +478,6 @@ internal static class CopilotWebSession
               const code = pre.innerText.trim(); if (!code) continue;
               const c = pre.querySelector('code');
               let lang = (((c && c.className) || '').match(/language-([\w-]+)/) || [])[1] || '';
-              if (/^\{\s*"action"\s*:/.test(code)) lang = 'winstatusbar-desktop';
               out = out.replace(code, '\n```' + lang + '\n' + code + '\n```\n');
             }
             last = out.replace(t.innerText || '', '').replace(/^\s*(Copilot (said|disse)|O Copilot disse):?\s*/i, '').trim();
