@@ -16,6 +16,8 @@ internal static class DesktopShortcuts
     {
         var input = options.LocalInput ?? new LocalDesktopInput(prompt, options.Attachments, null);
         if (input.Text.Length > 300 || LocalDesktopTurn.TextOnly(input.Text)) return null;
+        if (NameRemoval.Parse(input.Text) is { } removal)
+            return await removal.RunAsync(input, options, onText, ct);
         if (FolderOrganization.IsRequest(input.Text))
         {
             var organized = await FolderOrganization.RunAsync(options, onText, ct);

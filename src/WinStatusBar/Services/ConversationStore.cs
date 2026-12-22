@@ -82,6 +82,7 @@ internal static class ConversationStore
     {
         ["claude"] = "Claude Code", ["codex"] = "Codex", ["gemini"] = "Gemini",
         ["copilot"] = "Microsoft Copilot", ["local"] = "IA local", ["api"] = "API",
+        ["deepseek-chat"] = "DeepSeek Chat",
         ["claude-chat"] = "Claude", ["claudechat"] = "Claude", ["chatgpt"] = "ChatGPT",
         ["chatgpt-work"] = "ChatGPT", ["qira"] = "qira", ["antigravity"] = "antigravity", [""] = "Outros"
     };

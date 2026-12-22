@@ -39,6 +39,7 @@ public sealed partial class SettingsWindow
             s => s.AiReleaseSeconds, (s, v) => s.AiReleaseSeconds = v)));
         BuildCliConnections(accounts);
         AddCopilotCard(accounts);
+        AddDeepSeekChatCard(accounts);
         AddAntigravityCard(accounts);
         foreach (var provider in AdditionalAiAccounts.Providers.Where(p => p.Endpoint is not null && p.Id != "gemini"))
             AddApiOnlyCard(accounts, provider);
@@ -123,10 +124,31 @@ public sealed partial class SettingsWindow
         Refresh(); _accountRefreshers.Add(Refresh);
     }
 
-    /// <summary>DeepSeek e Grok: só chave de API (os serviços não oferecem login de conta para apps de terceiros).</summary>
+    private void AddDeepSeekChatCard(StackPanel accounts)
+    {
+        var card = NewAccountCard("DeepSeek Chat", "deepseek.svg", "https://chat.deepseek.com/", "Site do DeepSeek");
+        card.SetNote("Entre no site oficial, espere o campo de mensagem aparecer e feche a janela. O chat usa a sessão do site e não consome sua chave da API. Imagens são lidas por reconhecimento de texto do Windows.");
+        void Refresh()
+        {
+            bool ready = DeepSeekWebSession.SignedIn;
+            card.Identity(null, null, ready ? "Conectado ao chat" : "Não conectado");
+            card.Action.Content = ready ? "Sair" : "Entrar";
+        }
+        card.Action.Click += async (_, _) =>
+        {
+            if (!DeepSeekWebSession.SignedIn) { DeepSeekWebSession.ShowSignIn(); return; }
+            if (!await ConfirmAsync("Sair do DeepSeek Chat?", "Remove desta barra a sessão do site. A chave da API será mantida.", "Sair")) return;
+            card.SetNote(await DeepSeekWebSession.SignOutAsync() ? "Sessão da barra encerrada." : "Feche o login ou aguarde a resposta antes de sair.");
+            Refresh();
+        };
+        Refresh(); _accountRefreshers.Add(Refresh);
+        accounts.Children.Add(card.Root);
+    }
+
+    /// <summary>Cartões de acesso por chave, separados das sessões dos sites.</summary>
     private void AddApiOnlyCard(StackPanel accounts, AdditionalAiAccounts.Provider provider)
     {
-        var card = NewAccountCard(provider.Name, provider.Id + ".svg", provider.KeysUrl, "Console da API");
+        var card = NewAccountCard(provider.Id == "deepseek" ? "DeepSeek · API" : provider.Name, provider.Id + ".svg", provider.KeysUrl, "Console da API");
         var (keyBadge, setKey) = Badge();
         var keyHelp = Help("");
         var configure = SmallButton("Configurar chave…", () => { });

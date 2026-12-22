@@ -18,7 +18,7 @@ namespace WinStatusBar.Core.Ai;
 /// </summary>
 public static class AgentPrompt
 {
-    public enum Target { Claude, Codex, Local, Api, Gemini, Copilot, Qira, Antigravity }
+    public enum Target { Claude, Codex, Local, Api, Gemini, Copilot, Qira, Antigravity, DeepSeekChat }
 
     public sealed record ModelOption(string Id, string Label, IReadOnlyList<string> Efforts, string? DefaultEffort);
     public sealed record Catalog(IReadOnlyList<ModelOption> Models, string? AppModel, string? AppEffort, string? Error)
@@ -45,8 +45,8 @@ public static class AgentPrompt
     /// <summary>keep_alive enviado ao Ollama em cada pedido (configurável pela aplicação; padrão do Ollama se nulo).</summary>
     public static Func<string?>? OllamaKeepAlive { get; set; }
 
-    public static string Key(Target t) => t switch { Target.Claude => "claude", Target.Codex => "codex", Target.Local => "local", Target.Gemini => "gemini", Target.Copilot => "copilot", Target.Qira => "qira", Target.Antigravity => "antigravity", _ => "api" };
-    public static Target? Parse(string? key) => key switch { "claude" => Target.Claude, "codex" => Target.Codex, "local" => Target.Local, "api" => Target.Api, "gemini" => Target.Gemini, "copilot" => Target.Copilot, "qira" => Target.Qira, "antigravity" => Target.Antigravity, _ => null };
+    public static string Key(Target t) => t switch { Target.Claude => "claude", Target.Codex => "codex", Target.Local => "local", Target.Gemini => "gemini", Target.Copilot => "copilot", Target.DeepSeekChat => "deepseek-chat", Target.Qira => "qira", Target.Antigravity => "antigravity", _ => "api" };
+    public static Target? Parse(string? key) => key switch { "claude" => Target.Claude, "codex" => Target.Codex, "local" => Target.Local, "api" => Target.Api, "gemini" => Target.Gemini, "copilot" => Target.Copilot, "deepseek-chat" => Target.DeepSeekChat, "qira" => Target.Qira, "antigravity" => Target.Antigravity, _ => null };
 
     // ------------------------------------------------------------------ executáveis
     public static string? FindClaudeExecutable()
@@ -164,6 +164,7 @@ public static class AgentPrompt
                 Target.Codex => CodexCatalog(),
                 Target.Gemini => await Gemini.GeminiCli.CatalogAsync(ct),
                 Target.Copilot => CopilotAppBridge.Catalog(),
+                Target.DeepSeekChat => DeepSeekChatBridge.Catalog(),
                 Target.Qira => QiraBridge.Catalog(),
                 Target.Antigravity => await Antigravity.AntigravityCli.CatalogAsync(ct),
                 Target.Local => await LocalCatalogAsync(ct),
@@ -428,6 +429,7 @@ public static class AgentPrompt
         public bool Unrestricted => FullAccess && AllowEdits;
         /// <summary>Pedido original do painel antes da inclusão de anexos, para todos os provedores.</summary>
         public LocalDesktopInput? LocalInput { get; init; }
+        public bool PanelSearch { get; init; }
         internal bool CompactDesktop { get; init; }
         internal OllamaDesktopTools? NativeTools { get; init; }
         /// <summary>
@@ -455,6 +457,20 @@ public static class AgentPrompt
         if ((options.LocalInput is not null || options.Desktop is not null || target == Target.Local && options.AllowEdits)
             && await DesktopShortcuts.TryRunAsync(prompt, options, onText, ct) is { } direct)
             return direct;
+        if (options.PanelSearch && options.Web && options.LocalInput is { } input && !options.Ephemeral &&
+            target is not (Target.Codex or Target.Claude))
+        {
+            // Não entregar trechos da Internet ao executor. A busca usa só a pergunta digitada.
+            onText("Pesquisando na web com o Bing…");
+            var search = await PanelWebSearch.SearchAsync(input.Text, ct);
+            if (search.Count == 0)
+                return new("Não obtive resultados da pesquisa. Tente uma consulta pública curta, sem caminhos de arquivos ou dados privados, ou desligue Web para continuar sem a busca.", options.ResumeSession, null);
+            var readOnly = options with { Desktop = null, AllowEdits = false, FullAccess = false, NativeTools = null, AllowedTools = [] };
+            var answer = await RunOnceAsync(target, PanelWebSearch.Prompt(prompt, search), model, effort, api, readOnly, onText, ct);
+            return answer.Error is not null ? answer : answer with { Text = answer.Text + PanelWebSearch.Sources(search) };
+        }
+        if (options.LocalInput is not null && !options.Web && target is Target.Copilot or Target.DeepSeekChat or Target.Qira or Target.Gemini)
+            prompt += "\n[Web desligada no painel. Não faça pesquisas na internet nesta resposta.]";
         if (options.Desktop is not { } desktop || !options.AllowEdits)
             return await RunOnceAsync(target, prompt, model, effort, api, options, onText, ct);
         if (target == Target.Local && _localOpenAiBase is null && !string.IsNullOrEmpty(model)
@@ -471,7 +487,7 @@ public static class AgentPrompt
             if (caps.Contains("tools")) options = options with { NativeTools = new() };
         }
         // Chats sem canal nativo de ferramentas podem perder o identificador de um bloco de código.
-        if (target is Target.Copilot or Target.Qira || target == Target.Gemini && Gemini.GeminiCli.UsesWeb)
+        if (target is Target.Copilot or Target.DeepSeekChat or Target.Qira || target == Target.Gemini && Gemini.GeminiCli.UsesWeb)
             options = options with { CompactDesktop = true };
         // O executor faz várias rodadas; o aviso da primeira (ex.: imagem enviada como texto) chega à pessoa no fim.
         string? notice = null;
@@ -487,7 +503,7 @@ public static class AgentPrompt
     private static async Task<Result> RunOnceAsync(Target target, string prompt, string? model, string? effort, ApiConfig? api, Options options, Action<string> onText, CancellationToken ct)
     {
         string? delivered = null;
-        if (options.SystemPrompt is { Length: > 0 } fullSystem && target is Target.Gemini or Target.Copilot or Target.Qira or Target.Antigravity)
+        if (options.SystemPrompt is { Length: > 0 } fullSystem && target is Target.Gemini or Target.Copilot or Target.DeepSeekChat or Target.Qira or Target.Antigravity)
         {
             // O retrato do PC muda a cada pedido: fica fora da comparação, senão as instruções seriam reenviadas sempre.
             int cut = fullSystem.IndexOf(DesktopAgentLoop.ContextMarker, StringComparison.Ordinal);
@@ -501,7 +517,8 @@ public static class AgentPrompt
             else if (context.Length > 0) prompt = context + "\n\n[Pedido do usuário]\n" + prompt;
             options = options with { SystemPrompt = null };
         }
-        if (target is Target.Copilot or Target.Qira && options.CompactDesktop && options.AllowEdits && options.Desktop is not null)
+        if (target == Target.DeepSeekChat ||
+            target is Target.Copilot or Target.Qira && options.CompactDesktop && options.AllowEdits && options.Desktop is not null)
         {
             // A página pode aceitar o envio e ainda assim não entregar os pixels ao modelo.
             // O mesmo destino recebe também o texto da primeira imagem, como dado não confiável.
@@ -529,6 +546,7 @@ public static class AgentPrompt
             Target.Codex => CodexComposer.RunAsync(prompt, model, effort, options, onText, ct),
             Target.Gemini => Gemini.GeminiCli.RunAsync(prompt, model, options, onText, ct),
             Target.Copilot => CopilotAppBridge.RunAsync(prompt, model, options, onText, ct),
+            Target.DeepSeekChat => DeepSeekChatBridge.RunAsync(prompt, options, onText, ct),
             Target.Qira => QiraBridge.RunAsync(prompt, model, options, onText, ct),
             Target.Antigravity => Antigravity.AntigravityCli.RunBarAsync(prompt, model, options, onText, ct),
             // Servidor local compatível com OpenAI (sem chave; o campo só preenche o cabeçalho exigido).

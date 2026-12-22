@@ -15,6 +15,7 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
             AgentPrompt.Target.Api => Begin(conversation, apiProvider ?? "custom", apiName, model, action),
             AgentPrompt.Target.Gemini => Begin(conversation, "gemini", "Gemini", model, action),
             AgentPrompt.Target.Copilot => Begin(conversation, "copilot", "Microsoft Copilot", model, action),
+            AgentPrompt.Target.DeepSeekChat => Begin(conversation, "deepseek", "DeepSeek Chat", model, action),
             AgentPrompt.Target.Qira => Begin(conversation, "qira", "Lenovo Qira", "híbrido", action),
             AgentPrompt.Target.Antigravity => Begin(conversation, "antigravity", "Google Antigravity", model, action),
             _ => null,

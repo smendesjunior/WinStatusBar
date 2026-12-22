@@ -26,7 +26,7 @@ public sealed partial class BarWindow
     /// </summary>
     private async Task<AgentPrompt.Catalog?> RouteCatalogAsync(T t, CancellationToken ct)
     {
-        bool fresh = t is not (T.Local or T.Qira or T.Copilot)
+        bool fresh = t is not (T.Local or T.Qira or T.Copilot or T.DeepSeekChat)
                      && _routeCatalogAt.TryGetValue(t, out var at) && DateTime.UtcNow - at < RouteCatalogTtl
                      && _catalogs.TryGetValue(t, out var cached) && cached.Error is null;
         try

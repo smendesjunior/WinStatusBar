@@ -7,6 +7,19 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.12.0] - 2026-12-22 · compilação 20261222225949
+
+### Novidades
+
+- DeepSeek Chat usa a conta do site oficial num perfil separado do acesso por API. O painel envia o contexto, recebe respostas e devolve à conversa o resultado das ferramentas do Windows. A leitura de imagens usa o texto reconhecido pelo Windows.
+- Web agora pode pesquisar no Bing com a IA local, Copilot, Qira, Gemini, API e Antigravity. A busca é opcional por destino e conversa. Apenas a pergunta digitada vai ao buscador. A resposta com os resultados da pesquisa usa modo de leitura.
+
+### Correções
+
+- O chat permanece aberto durante o envio e a resposta quando outra janela recebe o foco. Contexto, Web e Editar usam a cor de Ações quando ligados.
+- O Explorador identifica os itens selecionados na aba visível, mostra a quantidade no painel e confere a seleção antes da execução. A pasta destacada na árvore lateral deixa de ser tratada como arquivo selecionado.
+- Renomear preserva a pasta de origem e não substitui destinos existentes. Pedidos diretos para retirar um texto dos nomes de fotos e arquivos usam os nomes reais, preservam extensões e informam conflitos.
+
 ## [2.11.1] - 2026-12-22 · compilação 20261222223013
 
 ### Correções

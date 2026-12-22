@@ -105,7 +105,7 @@ internal sealed partial class DesktopRuntime
                     : $"Controles em {Label(h)}: " + string.Join("; ", hits.Select(c => $"#{c.Id} {Cap(c.Name, 40)}" + (c.Value.Length > 0 ? $" = \"{Cap(c.Value, 50)}\"" : "") + (c.Actions.Length > 0 ? " (" + string.Join("/", c.Actions) + ")" : ""))));
             }
             case "file" when r.Op == "organize_by_extension":
-                return FolderOrganization.Execute(r.Path, ct, path => InUse(path) is not null);
+                return FolderOrganization.Execute(r.Path, ct, path => InUse(path) is not null, r.Paths);
             case "file": return FileOp(r);
             case "zip": return ZipOp(r);
             case "office": return await RunStaAsync(() => OfficeOp(r));
@@ -365,9 +365,11 @@ internal sealed partial class DesktopRuntime
             }
             case "move": case "rename":
             {
-                string dest = Destination(path, r.Op == "rename" && to is not null && !to.Contains('\\') && !to.Contains('/') ? Path.Combine(Path.GetDirectoryName(path)!, to) : to, overwrite);
                 bool directory = Directory.Exists(path);
+                if (!directory && !File.Exists(path)) return new("Origem não encontrada: " + path, Success: false);
                 long length = directory ? 0 : new FileInfo(path).Length;
+                // Renomear nunca cria pastas, interpreta o destino como contêiner ou recicla outro item.
+                string dest = r.Op == "rename" ? RenameDestination.Resolve(path, to) : Destination(path, to, overwrite);
                 if (directory) Directory.Move(path, dest); else File.Move(path, dest, overwrite: false);
                 if (Path.Exists(path) || !DestinationConfirmed(dest, directory, length))
                     return new($"Movimentação não confirmada em {dest}. Confira a origem e o destino antes de repetir.", Success: false, Status: DesktopStatus.Partial);

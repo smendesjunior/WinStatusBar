@@ -29,19 +29,21 @@ public static class FolderOrganization
             return new("Para mover arquivos, ative Editar e o controle do computador nas configurações da barra. Nada foi alterado.", null, null);
 
         var input = options.LocalInput ?? new LocalDesktopInput("", options.Attachments, null);
-        string? path = await input.ConfirmFolderAsync(ct);
+        List<string> selected = [];
+        string? path = await input.ConfirmFolderAsync(ct, selected);
 
         if (path is null)
             return new("Não consegui confirmar uma única pasta. Anexe a pasta pelo botão + e repita o pedido. Nada foi alterado.", null, null);
 
         onText("Organizando por extensão em " + path + "…");
-        var result = await execute(new("file", Op: "organize_by_extension", Path: path, TimeoutSeconds: 300), ct);
+        var result = await execute(new("file", Op: "organize_by_extension", Path: path, TimeoutSeconds: 300,
+            Paths: selected.Count == 0 ? null : selected.ToArray()), ct);
         DesktopAgentLoop.Trace?.Invoke("Executor: file/organize_by_extension · " + result.Outcome());
         return new(result.Text, null, null);
     }
 
     // O auxiliar recebe o caminho literal do Explorer ou do seletor, sem expandir variáveis ou redirecionar pastas.
-    public static DesktopActionResult Execute(string? folder, CancellationToken ct, Func<string, bool> inUse)
+    public static DesktopActionResult Execute(string? folder, CancellationToken ct, Func<string, bool> inUse, string[]? selection = null)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
@@ -53,6 +55,11 @@ public static class FolderOrganization
             return new("Escolha uma pasta de arquivos dentro desse local. Nada foi alterado.", Success: false, Status: DesktopStatus.Blocked);
 
         var files = root.GetFiles("*", SearchOption.TopDirectoryOnly);
+        if (selection is not null)
+        {
+            var names = selection.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            files = files.Where(f => names.Contains(f.Name)).ToArray();
+        }
         var groups = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var reasons = new List<string>();
         int moved = 0, skipped = 0, protectedFiles = 0;

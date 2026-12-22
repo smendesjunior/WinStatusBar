@@ -162,7 +162,7 @@ public sealed partial class BarWindow
             }
             // Ação pedida pela pessoa é uma conversa própria. As páginas recusam chamadas
             // efêmeras de bastidores (resumos, roteamento), inclusive ao receber uma ferramenta.
-            var isolated = AgentPrompt.Options.None with { Ephemeral = turn?.Target is not (T.Copilot or T.Gemini) };
+            var isolated = AgentPrompt.Options.None with { Ephemeral = turn?.Target is not (T.Copilot or T.Gemini or T.DeepSeekChat) };
             var run = new ActionRun(target, input, (ask, token) => Call(ask, isolated, token), ct);
             string result = await Task.Run(async () =>
             {

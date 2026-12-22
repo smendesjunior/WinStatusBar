@@ -8,6 +8,10 @@ public sealed record LocalDesktopInput(string Text, IReadOnlyList<string> Attach
 {
     public long Window { get; init; }
     public uint WindowPid { get; init; }
+    public string[]? ExplorerSelection { get; init; }
+
+    internal bool MatchesSelection(string[] current) => ExplorerSelection is null ||
+        ExplorerSelection.Length == current.Length && current.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ExplorerSelection);
 
     internal async Task<string?> ConfirmFolderAsync(CancellationToken ct, List<string>? selected = null)
     {
@@ -15,8 +19,9 @@ public sealed record LocalDesktopInput(string Text, IReadOnlyList<string> Attach
             return Path.TrimEndingDirectorySeparator(Attachments[0]);
         if (Attachments.Count == 0 && Folder is { } folder)
         {
-            var capture = await ExplorerFolder.CaptureWithSelectionAsync(folder.Window, folder.Pid, ct, selected is not null);
-            if (capture.Folder != folder) return null;
+            var capture = await ExplorerFolder.CaptureWithSelectionAsync(folder.Window, folder.Pid, ct,
+                selected is not null || ExplorerSelection is not null);
+            if (capture.Folder != folder || !MatchesSelection(capture.Names)) return null;
             selected?.AddRange(capture.Names);
             return folder.Path;
         }
@@ -39,10 +44,13 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
         @"|cri[ea]|criar|copi[ea]|copiar|renomei[ea]|renomear|salve|salvar|compacte|altere|edite|exclua|apague|create|rename|move|copy";
     private const string DesktopChange = @"abr[ae]|abrir|execute|executar|cole|feche|instale|inicie|maximize|minimize|restaure|encaixe|posicione|ajuste|configure|ative|desative|aumente|diminua|reduza|silencie|open|run|close|restore";
     private readonly bool _command = Regex.IsMatch(text, Prefix + Change + "|" + DesktopChange + @"|liste?|listar|deixe)\b", Flags);
-    private readonly bool _files = Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?)\b", Flags);
+    private readonly bool _files = Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?|fotos?|imagens|imagem|documentos?|v[ií]deos?|pdfs?)\b", Flags);
+    private readonly bool _rename = Regex.IsMatch(text, Prefix + @"renomei[ea]|renomear|rename)\b", Flags);
+    public bool RenameOnly => _rename && !_example && !Regex.IsMatch(text,
+        @"\b(e|depois|tamb[eé]m|em seguida|mova|movendo|copie|copiando|criando|crie|powershell|terminal|cmd)\b|[;\n]", Flags);
 
     private readonly bool _copy = Regex.IsMatch(text, Prefix + @"copi[ea]|copiar|copy|(?:faça|quero) (?:uma )?c[oó]pia)\b|\b(?:e|com) uma c[oó]pia\b", Flags);
-    public bool RequiresFileChange => !_example && _files && (_copy || Regex.IsMatch(text, Prefix + Change + @")\b", Flags));
+    public bool RequiresFileChange => !_example && (_rename || _files && (_copy || Regex.IsMatch(text, Prefix + Change + @")\b", Flags)));
 
     // Preparar uma pasta não cumpre um pedido de movimentação, cópia ou renomeação.
     public bool MatchesFileGoal(DesktopActionRequest a)
@@ -51,8 +59,8 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
             return a is { Action: "file", Op: "move" or "rename" };
         if (_copy)
             return a is { Action: "file", Op: "copy" };
-        if (Regex.IsMatch(text, Prefix + @"renomei[ea]|renomear|rename)\b", Flags))
-            return a is { Action: "file", Op: "rename" or "move" } or { Action: "system", Name: "files.rename" };
+        if (_rename)
+            return a is { Action: "file", Op: "rename" } or { Action: "system", Op: "recipe", Name: "files.rename" };
         return true;
     }
 
@@ -96,6 +104,9 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
     public string Hint(bool native = false)
     {
         if (_example) return "";
+        if (RenameOnly)
+            return (folder is null ? "" : "\nPasta confirmada (dado): " + folder) +
+                "\nConfira os nomes reais com file/list (path ponto na pasta confirmada). Use apenas file/rename, path com o nome atual e to com o novo nome, incluindo extensão. Não crie pastas nem mova itens.";
         if (native)
             return (Regex.IsMatch(text, @"\bvolume\b", Flags) ? "\nVolume do som do PC: consulte com system(op=setting_read, name=audio.volume). Só use setting_apply para uma alteração explícita." : "") +
                 (_copy && folder is not null ? "\nA cópia requer file(list) para conferir o nome e depois file(copy) com path e to. Criar uma pasta não conclui a cópia." : "") +
@@ -154,6 +165,8 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
 
     public DesktopActionRequest Bind(DesktopActionRequest action)
     {
+        if (RenameOnly && action is { Action: "system", Name: "files.rename" } && folder is not null)
+            throw new InvalidOperationException("Use file/rename por item para conferir a origem e a seleção na pasta confirmada.");
         if (action.Action == "window" && action.Op is "snap_left" or "snap_right" &&
             Regex.IsMatch(text, @"\b(?:minimiz\w*|recolh\w*|baix\w*|ocult\w*)\b.*\bbarra de tarefas\b", Flags) &&
             !Regex.IsMatch(text, @"\b(?:direita|esquerda|lado|lateral)\b", Flags))
@@ -170,8 +183,10 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
         }
         if (string.IsNullOrWhiteSpace(action.Path)) throw new InvalidOperationException("Informe path. Para a pasta confirmada use ponto.");
         string source = Resolve(action.Path);
+        if (RenameOnly && action.Op == "rename" && !KnownFolderPath.Within(folder, source))
+            throw new InvalidOperationException("Use a origem real na pasta confirmada.");
         if (selected is { Count: > 0 } && action.Op is "move" or "copy" or "rename" or "delete" &&
-            Regex.IsMatch(text, @"\b(selecionad[oa]s?|marquei|marcad[oa]s?|es[st]e arquivo)\b", Flags) &&
+            (RenameOnly || Regex.IsMatch(text, @"\b(selecionad[oa]s?|marquei|marcad[oa]s?|es[st][ea]s? (?:arquivos?|fotos?|imagens|imagem|documentos?|v[ií]deos?|pdfs?))\b", Flags)) &&
             !selected.Any(name => Path.Combine(folder, name).Equals(source, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("Use como origem um dos arquivos selecionados no Explorador. Confira o nome e os acentos.");
         if (action.Op is "move" or "copy" or "rename" or "delete" &&

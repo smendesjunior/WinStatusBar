@@ -33,6 +33,7 @@ internal sealed class ChatPanelWindow : Window
     private bool _resizeQueued;
     private bool _preparingLayout;
     public bool IsOpen { get; private set; }
+    public Func<bool>? IsSending { get; init; }
     public bool HasInputFocus => IsOpen && !_cloaked && GetForegroundWindow() == _hwnd;
     public event Action? Opened;
     public event Action? Hidden;
@@ -205,12 +206,15 @@ internal sealed class ChatPanelWindow : Window
         AppWindow.Closing += (_, e) => { if (!_disposing) { e.Cancel = true; Hide(); } };
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState != WindowActivationState.Deactivated || !IsOpen || _disposing) return;
+            if (e.WindowActivationState != WindowActivationState.Deactivated || !IsOpen || _disposing || IsSending?.Invoke() == true) return;
+            // A inicialização da IA (ex.: Qira) e as ferramentas podem ativar outra janela.
+            // Não feche ao perder foco durante o envio nem aplique um evento de uma abertura anterior.
+            int opening = _showToken;
             // Aguarda a troca de foco para identificar a nova janela. Menus e diálogos
             // pertencentes ao chat continuam funcionando sem fechar o painel por engano.
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (!IsOpen || _disposing) return;
+                if (!IsOpen || _disposing || opening != _showToken || IsSending?.Invoke() == true) return;
                 var foreground = GetForegroundWindow();
                 if (foreground == hwnd || (foreground != IntPtr.Zero && GetAncestor(foreground, 3 /* GA_ROOTOWNER */) == hwnd)) return;
                 Hide();

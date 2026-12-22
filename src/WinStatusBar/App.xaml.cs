@@ -312,6 +312,7 @@ public partial class App : Application
         yield return ("métricas da OpenAI", StartApiUsageAutoRefresh);
         // Sessões web separadas: cada uma pode criar uma janela WebView2 oculta.
         yield return ("Copilot web", () => CopilotWebSession.Install(_dispatcher!));
+        yield return ("DeepSeek Chat", () => DeepSeekWebSession.Install(_dispatcher!));
         yield return ("Qira", () => QiraHubSession.Install());
         yield return ("cotas do Google", () => GoogleUsageSession.Install(_dispatcher!));
         yield return ("Gemini web", () => GeminiWebSession.Install(_dispatcher!));

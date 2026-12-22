@@ -4,6 +4,12 @@ using Xunit;
 
 namespace WinStatusBar.Tests;
 
+// Estes testes alteram variáveis do processo e criam handles herdáveis. Não coincidir com
+// outros testes que iniciam programas e acabam mantendo abertos os arquivos temporários.
+[CollectionDefinition(nameof(DetachedProcessCollection), DisableParallelization = true)]
+public class DetachedProcessCollection { }
+
+[Collection(nameof(DetachedProcessCollection))]
 public class DetachedProcessTests
 {
     private static readonly string FakeKey = "sk-" + new string('k', 30);

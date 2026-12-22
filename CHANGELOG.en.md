@@ -7,6 +7,19 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.12.0] - 2026-12-22 · build 20261222225949
+
+### Added
+
+- DeepSeek Chat connects to the official site in its own browser profile, separate from API access. The panel shares context and returns Windows tool results to the conversation. Images use Windows text recognition.
+- Optional Bing search for local AI, Copilot, Qira, Gemini, API and Antigravity. Search is opt-in per provider and conversation. Only the typed question goes to the search engine. Responses using these search results run in read-only mode.
+
+### Fixed
+
+- The panel stays open when another app takes focus during a request. Enabled Context, Web and Edit controls use the Actions accent color.
+- Explorer context shows the number of selected items from the active tab, ignores navigation tree highlights and checks the selection again before acting.
+- Rename stays in the original directory and preserves existing destinations. Requests to remove text from photo or file names use actual filenames, preserve extensions and report conflicts.
+
 ## [2.11.1] - 2026-12-22 · build 20261222223013
 
 ### Fixed

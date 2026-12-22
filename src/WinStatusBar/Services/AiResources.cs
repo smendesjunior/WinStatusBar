@@ -18,6 +18,7 @@ internal static class AiResources
         if (current == "auto") return; // a IA só é conhecida no envio
         if (current != "gemini") Run("Gemini", async () => await GeminiWebSession.ReleaseAsync());
         if (current != "copilot") Run("Copilot", async () => await CopilotWebSession.ReleaseAsync());
+        if (current != "deepseek-chat") Run("DeepSeek Chat", async () => await DeepSeekWebSession.ReleaseAsync());
         if (current != "qira") Run("Qira", async () => await QiraHubSession.ReleaseAsync());
         if (current != "local") Run("IA local", ReleaseLocalAsync);
     }

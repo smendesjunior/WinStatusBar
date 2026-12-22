@@ -15,8 +15,7 @@ using WinStatusBar.Services;
 namespace WinStatusBar.Views;
 
 /// <summary>
-/// O painel usa os modelos nativos do WinUI. Os botões de alternância recebem uma versão suave
-/// da cor do Windows, reservando o destaque sólido para as ações principais.
+/// O painel usa os modelos nativos do WinUI. As opções ativas usam o mesmo destaque de Ações.
 /// </summary>
 internal static class ChatFluentSkin
 {
@@ -66,8 +65,7 @@ internal static class ChatFluentSkin
         button.MinWidth = 0;
         button.Padding = new Thickness(11, 0, 11, 0);
         button.CornerRadius = new CornerRadius(16);
-        var accent = B("AccentFillColorDefaultBrush") as SolidColorBrush;
-        if (IsHighContrast || accent is null)
+        if (IsHighContrast)
         {
             foreach (string state in new[] { "", "PointerOver", "Pressed" })
             {
@@ -82,16 +80,15 @@ internal static class ChatFluentSkin
         button.BorderThickness = new Thickness(0);
         button.Padding = new Thickness(12, 0, 12, 0);
         var ink = App.IsDarkTheme ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
-        var color = accent.Color;
-        void Tone(string state, byte off, byte on)
+        void Tone(string state, byte off, string fill, string foreground)
         {
             button.Resources["ToggleButtonBackground" + state] = new SolidColorBrush(Color.FromArgb(off, ink.R, ink.G, ink.B));
-            button.Resources["ToggleButtonBackgroundChecked" + state] = new SolidColorBrush(Color.FromArgb(on, color.R, color.G, color.B));
-            button.Resources["ToggleButtonForegroundChecked" + state] = AccentText;
+            button.Resources["ToggleButtonBackgroundChecked" + state] = B(fill);
+            button.Resources["ToggleButtonForegroundChecked" + state] = B(foreground);
         }
-        Tone("", 10, 40);
-        Tone("PointerOver", 17, 54);
-        Tone("Pressed", 22, 66);
+        Tone("", 10, "AccentFillColorDefaultBrush", "TextOnAccentFillColorPrimaryBrush");
+        Tone("PointerOver", 17, "AccentFillColorSecondaryBrush", "TextOnAccentFillColorPrimaryBrush");
+        Tone("Pressed", 22, "AccentFillColorTertiaryBrush", "TextOnAccentFillColorSecondaryBrush");
     }
 
     /// <summary>Ícones secundários sem contorno em repouso, com realce nativo ao apontar.</summary>

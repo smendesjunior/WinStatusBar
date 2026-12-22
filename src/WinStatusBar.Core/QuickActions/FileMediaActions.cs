@@ -45,7 +45,7 @@ public static class FileMediaActions
         return $"{r.Target.Files.Length} caminho(s) copiado(s).";
     }, r.Token);
 
-    private static string CheckName(string name)
+    internal static string CheckName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.EndsWith('.') || name.EndsWith(' ') ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||

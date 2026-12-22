@@ -15,7 +15,7 @@ internal static class ActiveDocumentContext
     /// <param name="Path">Arquivo salvo ou imagem da janela (anexo).</param>
     /// <param name="TextPath">Texto real lido do app (documento, planilha ou página inteira), num .txt anexado.</param>
     public sealed record Context(string? Path, string Label, string Description, string? TextPath = null, IntPtr Window = default,
-        ExplorerFolder? Folder = null, uint WindowPid = 0);
+        ExplorerFolder? Folder = null, uint WindowPid = 0, string[]? ExplorerSelection = null);
     private static IntPtr _hook;
     private static readonly WinEventProc Callback = (_, _, _, _, _, _, _) => ObserveForeground();
     private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
@@ -206,6 +206,12 @@ internal static class ActiveDocumentContext
         string app;
         try { using var process = Process.GetProcessById((int)pid); app = process.ProcessName; }
         catch { return null; }
+        if (app.Equals("explorer", StringComparison.OrdinalIgnoreCase))
+        {
+            var (folder, names) = await ExplorerFolder.CaptureWithSelectionAsync(hwnd, pid, default);
+            return folder is null || names.Length == 0 ? null :
+                new(null, ExplorerLabel(folder, names), ExplorerFolder.DescribeSelection(names), null, hwnd, folder, pid, names);
+        }
         var read = Task.Run(() => ScreenText.ReadSelection(hwnd, app));
         if (await Task.WhenAny(read, Task.Delay(2000)) != read) return null;
         var selected = await read;
@@ -229,6 +235,10 @@ internal static class ActiveDocumentContext
         catch { return app; }
     }
 
+    private static string ExplorerLabel(ExplorerFolder folder, string[] names) =>
+        (names.Length switch { 0 => "Pasta aberta", 1 => "1 selecionado", _ => $"{names.Length} selecionados" })
+        + " · " + Shorten(new DirectoryInfo(folder.Path).Name, 40);
+
     public static async Task<Context> CaptureAsync(Rect? monitor = null)
     {
         PurgeCacheIfDue();
@@ -242,10 +252,13 @@ internal static class ActiveDocumentContext
         var title = new StringBuilder(2048); GetWindowTextW(hwnd, title, title.Capacity);
         string titleText = title.ToString();
         string description = $"Janela em uso na tela onde o chat foi aberto: {app}. Título da janela: {titleText}.";
-        var explorer = app == "explorer" ? ExplorerFolder.CaptureAsync(hwnd, pid) : null;
+        // A árvore lateral do Explorer também expõe a pasta atual como selecionada via UIA.
+        // Apenas a vista da aba visível fornece os itens da lista e suas extensões reais.
+        var explorer = app.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+            ? ExplorerFolder.CaptureWithSelectionAsync(hwnd, pid, default) : null;
 
         // 1) Texto real (seleção, Word/Excel abertos, página web inteira). Limite de 2,5 s: um app travado não segura o chat.
-        var read = Task.Run(() => ScreenText.Read(hwnd, app, titleText));
+        var read = explorer is null ? Task.Run(() => ScreenText.Read(hwnd, app, titleText)) : Task.FromResult<ScreenText.Result?>(null);
         ScreenText.Result? text = await Task.WhenAny(read, Task.Delay(2500)) == read ? read.Result : null;
         if (text is null && !read.IsCompleted) App.Log("Contexto (texto): o aplicativo não respondeu a tempo");
         string? textPath = text?.Body is { Length: > 0 } body ? SaveText(text, body, titleText) : null;
@@ -276,11 +289,20 @@ internal static class ActiveDocumentContext
         try { capture = await CaptureWindowAsync(hwnd); }
         catch (Exception ex) { App.Log("Captura do contexto: " + ex.GetType().Name); }
         string label = kindLabel ?? (capture is null ? "Contexto · " + Friendly(pid, app) : "Janela · " + Friendly(pid, app));
-        var folder = explorer is null ? null : await explorer;
-        if (folder is not null) label = "Pasta aberta · " + Shorten(new DirectoryInfo(folder.Path).Name, 40);
+        (ExplorerFolder? folder, string[]? names) = explorer is null ? (null, null) : await explorer;
+        if (folder is not null && names is not null)
+        {
+            label = ExplorerLabel(folder, names);
+            description += "\n" + ExplorerFolder.DescribeSelection(names);
+        }
+        else if (explorer is not null)
+        {
+            label = "Explorador · seleção não confirmada";
+            description += "\nA pasta e a seleção não foram confirmadas. Não deduza caminhos da imagem.";
+        }
         return new(capture, label + (folder is null ? selMark : ""),
             description + (capture is null ? " A captura visual não está disponível."
-                : " A imagem anexada mostra a parte visível desta janela; não inclui outras abas nem o que está fora da tela."), textPath, hwnd, folder, pid);
+                : " A imagem anexada mostra a parte visível desta janela; não inclui outras abas nem o que está fora da tela."), textPath, hwnd, folder, pid, names);
     }
 
     private static string Shorten(string s, int max) => s.Length <= max ? s : s[..max].TrimEnd() + "…";

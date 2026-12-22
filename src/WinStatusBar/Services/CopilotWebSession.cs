@@ -75,8 +75,7 @@ internal static class CopilotWebSession
             _window = window; _web = web;
             // Fora de todas as telas, sem ativar: o WebView2 precisa de um hospedeiro XAML carregado.
             window.AppWindow.IsShownInSwitchers = false;
-            SetNoActivate(window, true);
-            window.AppWindow.MoveAndResize(Offscreen(_visible));
+            WebChatWindow.Prepare(window, _visible);
             window.AppWindow.Show(false);
             Directory.CreateDirectory(Folder);
             var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(Folder, "Profile"), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = WinStatusBar.Core.Ai.HiddenWebPage.BrowserArguments });
@@ -101,20 +100,7 @@ internal static class CopilotWebSession
     /// Janela oculta nunca recebe ativação (WS_EX_NOACTIVATE): ao inserir o texto na página, o foco do Windows fica
     /// onde estava e o painel da barra não fecha. Só a janela de login, exibida à pessoa, pode ser ativada.
     /// </summary>
-    private static void SetNoActivate(Window window, bool on)
-    {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        long ex = WinStatusBar.Interop.Win32.GetWindowLongPtr(hwnd, WinStatusBar.Interop.Win32.GWL_EXSTYLE);
-        long flags = WinStatusBar.Interop.Win32.WS_EX_NOACTIVATE | WinStatusBar.Interop.Win32.WS_EX_TOOLWINDOW;
-        long next = on ? ex | flags : ex & ~flags;
-        if (next != ex) WinStatusBar.Interop.Win32.SetWindowLongPtr(hwnd, WinStatusBar.Interop.Win32.GWL_EXSTYLE, next);
-    }
-
-    private static Windows.Graphics.RectInt32 Offscreen(Windows.Graphics.RectInt32 b)
-    {
-        var monitors = WinStatusBar.Interop.Win32.GetMonitors();
-        return new(monitors.Select(m => m.Work.Left).DefaultIfEmpty(0).Min() - b.Width - 1024, monitors.Select(m => m.Work.Top).DefaultIfEmpty(0).Min() - b.Height - 1024, b.Width, b.Height);
-    }
+    private static void SetNoActivate(Window window, bool on) => WebChatWindow.SetNoActivate(window, on);
 
     public static void ShowSignIn() => _ = OnUi(async () => { var web = await EnsureAsync(true); web.CoreWebView2.Navigate(Login); return true; });
 
