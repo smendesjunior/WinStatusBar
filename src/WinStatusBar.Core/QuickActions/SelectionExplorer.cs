@@ -59,10 +59,13 @@ internal static class SelectionExplorer
         if (!(bool)folder.IsFileSystem) return null;
         string path = folder.Path;
         if (!Path.IsPathFullyQualified(path) || !Directory.Exists(path)) return null;
-        // Uma subpasta selecionada e a pasta aberta seriam dois destinos possíveis.
+        // Ctrl+A costuma incluir subpastas. A seleção mista não muda a pasta da aba.
+        // Somente pastas selecionadas ainda deixam o destino ambíguo.
         dynamic selected = document.SelectedItems();
-        for (int i = 0, count = selected.Count; i < count; i++)
-            if ((bool)selected.Item(i).IsFolder) return null;
+        int count = selected.Count;
+        int i = 0;
+        while (i < count && (bool)selected.Item(i).IsFolder) i++;
+        if (count > 0 && i == count) return null;
         return SameWindow(t) && tab == VisibleTab(t.Window) ? new(t.Window, t.Pid, tab, path) : null;
     }
 

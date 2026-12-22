@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.9.4] - 2026-12-22 · build 20261222205535
+
+### Fixed
+
+- The local assistant understands more ways to ask for files to be grouped by extension in Portuguese. Selecting files and subfolders together in File Explorer now keeps the active folder in context. Only top-level files are moved.
+- When a request requires a file change, the local assistant can continue after inspecting a window or listing a folder. If the change fails, the bar keeps the error and avoids reporting a successful inspection as task completion.
+
 ## [2.9.3] - 2026-12-22 · build 20261222184653
 
 ### Fixed

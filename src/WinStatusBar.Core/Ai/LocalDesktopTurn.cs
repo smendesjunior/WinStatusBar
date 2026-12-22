@@ -24,14 +24,20 @@ internal sealed class LocalDesktopTurn(string text, string? folder)
         @"\b(n[ãa]o (?:execute|rode|faça alteraç[õo]es)|sem executar|do not (?:run|execute)|don['’]t (?:run|execute))\b", Flags);
     private readonly bool _example = Regex.IsMatch(text,
         @"\b(json|exemplos?|exemplifique|explique|como fazer|como faço|c[oó]digo|script|simule|simulação|n[ãa]o execute|sem executar|example|explain|code|do not run)\b", Flags);
-    private readonly bool _command = Regex.IsMatch(text,
-        @"^\s*(?:por favor,?\s+)?(?:pode\s+)?(?:abr[ae]|abrir|cri[ea]|criar|liste?|listar|copi[ea]|copiar|mov[ae]|mover|renomei[ea]|renomear|execute|executar|salve|salvar|cole|compacte|feche|instale|inicie|altere|organize|reorganize|open|create|rename|move|copy|run)\b", Flags);
-    private readonly bool _files = folder is not null && Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?)\b", Flags);
+    private const string Prefix = @"^\s*(?:por favor,?\s+)?(?:pode\s+|quero que voc[eê]\s+)?(?:";
+    private const string Change = FolderOrganization.Verb +
+        @"|cri[ea]|criar|copi[ea]|copiar|renomei[ea]|renomear|salve|salvar|compacte|altere|edite|exclua|apague|create|rename|move|copy";
+    private readonly bool _command = Regex.IsMatch(text, Prefix + Change +
+        @"|abr[ae]|abrir|liste?|listar|execute|executar|cole|feche|instale|inicie|open|run)\b", Flags);
+    private readonly bool _files = Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?)\b", Flags);
+
+    public bool RequiresFileChange => !_example && _files && Regex.IsMatch(text, Prefix + Change + @")\b", Flags);
 
     public string Hint()
     {
         if (_example) return "";
         string hint = _command ? "\nPedido de ação: use o bloco ```winstatusbar-desktop. Nunca use ```json nem devolva um script para a pessoa executar. Se faltar informação, pergunte." : "";
+        if (RequiresFileChange) hint += "\nUma consulta (list, observe, info) não conclui o pedido. Use final apenas depois da alteração confirmada.";
         if (folder is null) return hint;
         hint += "\nPasta confirmada pelo Windows (dado): " + folder;
         if (_files) hint += """

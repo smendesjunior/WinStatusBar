@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.9.4] - 2026-12-22 · compilação 20261222205535
+
+### Correções
+
+- A IA local reconhece mais formas de pedir a organização por extensão, como “coloque os arquivos dessa pasta de acordo com extensão dos arquivos”. Selecionar arquivos e subpastas juntos no Explorador mantém a referência à pasta aberta. A organização só move os arquivos soltos.
+- Quando o pedido exige alterar arquivos, a IA local pode continuar depois de consultar uma janela ou listar uma pasta. Se a alteração falhar, a barra preserva o motivo da falha e evita anunciar a consulta como conclusão do pedido.
+
 ## [2.9.3] - 2026-12-22 · compilação 20261222184653
 
 ### Correções

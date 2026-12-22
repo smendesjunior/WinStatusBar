@@ -137,6 +137,14 @@ public class LocalDesktopTests
 
     [Theory]
     [InlineData(Request)]
+    [InlineData("coloque os arquivos dessa pasta de acordo com extensão dos arquivos")]
+    [InlineData("Por favor, distribua os arquivos em subpastas por extensão.")]
+    [InlineData("Mova os arquivos desta pasta para pastas de acordo com o formato")]
+    [InlineData("Colocar cada arquivo na sua pasta conforme a extensão")]
+    [InlineData("separe em pastas por tipo de arquivo")]
+    [InlineData("Organize os arquivos por extensão, por favor")]
+    [InlineData("Organize por extensão")]
+    [InlineData("Separe os arquivos da pasta aberta por tipo")]
     [InlineData("Reorganize esta pasta por tipo de arquivo.")]
     [InlineData("separe os arquivos desta pasta por extensão")]
     [InlineData("Organizar a pasta de acordo com o formato dos arquivos")]
@@ -177,8 +185,56 @@ public class LocalDesktopTests
     [InlineData("organize essa pasta por tipo exceto pdf")]
     [InlineData("exemplo de código para organizar essa pasta por tipo")]
     [InlineData("execute")]
+    [InlineData("coloque os arquivos dessa pasta por extensão sem mover os originais")]
+    [InlineData("coloque os arquivos dessa pasta por extensão menos os do Revit")]
+    [InlineData("coloque os arquivos dessa pasta por extensão e depois apague as pastas vazias")]
+    [InlineData("coloque apenas os arquivos selecionados em pastas por extensão")]
+    [InlineData("coloque os arquivos dessa pasta por extensão na pasta backup")]
     public void IndirectOrQualifiedRequestsDoNotTriggerAutomaticMoves(string text)
         => Assert.False(FolderOrganization.IsRequest(text));
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task AWindowObservationCannotCompleteAFileChange(bool recover, bool mkdirFirst)
+    {
+        const string observe = "```winstatusbar-desktop\n{\"steps\":[{\"action\":\"observe\"}],\"final\":\"Iniciando observação\"}\n```";
+        const string move = "```winstatusbar-desktop\n{\"steps\":[{\"action\":\"file\",\"op\":\"move\",\"path\":\"a.pdf\",\"to\":\"b.pdf\"}],\"final\":\"Movido\"}\n```";
+        const string mkdir = "```winstatusbar-desktop\n{\"action\":\"file\",\"op\":\"mkdir\",\"path\":\"PDF\"}\n```";
+        const string list = "```winstatusbar-desktop\n{\"action\":\"file\",\"op\":\"list\",\"path\":\".\"}\n```";
+        int calls = mkdirFirst ? -1 : 0, attempts = 0;
+        var result = await DesktopAgentLoop.RunAsync("Mova o arquivo a.pdf para b.pdf", AgentPrompt.Options.None,
+            (_, _, _, _) => Task.FromResult(new AgentPrompt.Result(++calls switch
+            {
+                0 => mkdir, 1 => move, 2 => list, 3 => observe, 4 when recover => move, _ => "Pronto, arquivo movido."
+            }, null, null)),
+            (r, _) => Task.FromResult(r.Op switch
+            {
+                "move" when ++attempts == 1 => new DesktopActionResult("Falha ao mover", Success: false),
+                "list" => new DesktopActionResult("Falha ao listar", Success: false),
+                _ => new DesktopActionResult("ok")
+            }),
+            _ => {}, default, local: true);
+        Assert.DoesNotContain("Iniciando observação", result.Text);
+        Assert.DoesNotContain("Pronto", result.Text);
+        Assert.Contains(recover ? "Movido" : "Falha ao mover", result.Text);
+        Assert.Equal(recover ? 2 : 1, attempts);
+    }
+
+    [Fact]
+    public async Task RepeatedObservationsStopWithoutInventingAnOutcome()
+    {
+        int calls = 0;
+        var result = await DesktopAgentLoop.RunAsync("Renomeie o arquivo de orçamento", AgentPrompt.Options.None,
+            (_, _, _, _) => Task.FromResult(++calls <= 4
+                ? new AgentPrompt.Result("```winstatusbar-desktop\n{\"steps\":[{\"action\":\"file\",\"op\":\"list\",\"path\":\".\"}],\"final\":\"Tudo pronto\"}\n```", null, null)
+                : throw new Exception("loop")),
+            (_, _) => Task.FromResult(new DesktopActionResult("apenas leitura")), _ => {}, default, local: true);
+        Assert.DoesNotContain("Tudo pronto", result.Text);
+        Assert.Contains("alteração", result.Text);
+    }
 
     [Fact]
     public async Task EditingDisabledAndAmbiguousFoldersFailClosed()

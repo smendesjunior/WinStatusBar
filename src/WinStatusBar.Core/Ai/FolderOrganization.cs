@@ -6,10 +6,18 @@ namespace WinStatusBar.Core.Ai;
 public static class FolderOrganization
 {
     // Aceita só um pedido direto e completo. Explicações e condições extras ficam com o modelo.
-    private const string Request = @"^(?:por favor,? )?(?:pode |quero que voc[eê] )?(?:(?:re)?organiz(?:e|a|ar)|separ(?:e|a|ar)|agrup(?:e|a|ar)) " +
-        @"(?:(?:(?:todos )?os )?arquivos(?: (?:dessa|desta|da) pasta)?|(?:essa|esta|a|minha) pasta(?: aberta| atual| anexada)?)" +
-        @"(?: (?:pra|para) mim)? (?:em (?:sub)?pastas )?(?:por|pel[oa]|de acordo com|conforme|segundo) (?:[oa] )?" +
-        @"(?:tipos?|formatos?|extens(?:[aã]o|[oõ]es))(?: (?:de|dos) arquivos?)?(?:,? por favor)?[.!?]*$";
+    // Verbo, escopo, destino e critério são independentes. Nunca procure só palavras soltas:
+    // "exceto PDF", "só os selecionados" e outros qualificadores mudam o alcance da operação.
+    internal const string Verb = @"(?:(?:(?:re)?organiz|separ|agrup|arrum)(?:e|ar?)|(?:classifi|colo)(?:que|car?)|mov[ae]|mover|distribu[ai]|distribuir|divid[ae]|dividir)";
+    private const string Folder = @"pasta(?: aberta| atual| anexada)?";
+    private const string Scope = @"(?:(?:(?:(?:todos )?os )?arquivos|cada arquivo)(?: (?:dessa|desta|da|nessa|nesta|na) " +
+        Folder + @")?|(?:essa|esta|a|minha) " + Folder + ")";
+    private const string Destination = @"(?:(?:em|para|pra) (?:as |suas |diferentes )?(?:sub)?pastas(?: separadas)?|na (?:sua |respectiva )?(?:sub)?pasta)";
+    private const string Criterion = @"(?:por|pel[oa]s?|de acordo com|conforme|segundo) (?:(?:[oa]s?|suas?|cada) )?" +
+        @"(?:tipos?|formatos?|extens(?:[aã]o|[oõ]es))(?: (?:de|dos|do|de cada) arquivos?)?";
+    private const string Request = @"^(?:por favor,? )?(?:pode |quero que voc[eê] )?" + Verb + " " +
+        "(?:" + Scope + @"(?: (?:pra|para) mim)? )?(?:" + Destination + " )?" +
+        Criterion + @"(?:,? (?:por favor|pra mim|para mim))?[.!?]*$";
 
     internal static bool IsRequest(string text) => text.Length <= 300 && Regex.IsMatch(
         Regex.Replace(text.Trim(), @"\s+", " "), Request, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
