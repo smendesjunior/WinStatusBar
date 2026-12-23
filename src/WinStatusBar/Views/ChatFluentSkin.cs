@@ -53,42 +53,29 @@ internal static class ChatFluentSkin
         button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
     }
 
-    /// <summary>O modelo nativo mantém o foco, a transição de fundo e os estados desabilitados.</summary>
+    /// <summary>O WinUI fornece as cores de destaque, o foco e os estados desabilitados.</summary>
     public static void StylePill(ToggleButton button)
     {
-        button.ClearValue(Control.BackgroundProperty);
-        button.ClearValue(Control.ForegroundProperty);
-        button.ClearValue(Control.BorderBrushProperty);
-        button.ClearValue(Control.BorderThicknessProperty);
         button.Height = 32;
         button.MinHeight = 0;
         button.MinWidth = 0;
-        button.Padding = new Thickness(11, 0, 11, 0);
+        button.VerticalAlignment = VerticalAlignment.Center;
         button.CornerRadius = new CornerRadius(16);
-        if (IsHighContrast)
+
+        // Trocar os pincéis de fundo após aplicar o modelo pode sobrepor o estado Checked
+        // com o fundo de repouso até o próximo clique. Instale só as cores de repouso, uma vez.
+        var themes = button.Resources.ThemeDictionaries;
+        if (themes.ContainsKey("Light")) return;
+        themes["Light"] = RestingColors(0);
+        themes["Dark"] = RestingColors(255);
+        themes["HighContrast"] = new ResourceDictionary();
+
+        static ResourceDictionary RestingColors(byte ink) => new()
         {
-            foreach (string state in new[] { "", "PointerOver", "Pressed" })
-            {
-                button.Resources.Remove("ToggleButtonBackgroundChecked" + state);
-                button.Resources.Remove("ToggleButtonForegroundChecked" + state);
-                button.Resources.Remove("ToggleButtonBackground" + state);
-            }
-            return;
-        }
-        // O gradiente da borda padrão desenha uma linha mais escura na base. O próprio
-        // preenchimento distingue os estados e mantém o raio contínuo em DPI fracionário.
-        button.BorderThickness = new Thickness(0);
-        button.Padding = new Thickness(12, 0, 12, 0);
-        var ink = App.IsDarkTheme ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
-        void Tone(string state, byte off, string fill, string foreground)
-        {
-            button.Resources["ToggleButtonBackground" + state] = new SolidColorBrush(Color.FromArgb(off, ink.R, ink.G, ink.B));
-            button.Resources["ToggleButtonBackgroundChecked" + state] = B(fill);
-            button.Resources["ToggleButtonForegroundChecked" + state] = B(foreground);
-        }
-        Tone("", 10, "AccentFillColorDefaultBrush", "TextOnAccentFillColorPrimaryBrush");
-        Tone("PointerOver", 17, "AccentFillColorSecondaryBrush", "TextOnAccentFillColorPrimaryBrush");
-        Tone("Pressed", 22, "AccentFillColorTertiaryBrush", "TextOnAccentFillColorSecondaryBrush");
+            ["ToggleButtonBackground"] = new SolidColorBrush(Color.FromArgb(10, ink, ink, ink)),
+            ["ToggleButtonBackgroundPointerOver"] = new SolidColorBrush(Color.FromArgb(17, ink, ink, ink)),
+            ["ToggleButtonBackgroundPressed"] = new SolidColorBrush(Color.FromArgb(22, ink, ink, ink))
+        };
     }
 
     /// <summary>Ícones secundários sem contorno em repouso, com realce nativo ao apontar.</summary>

@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.12.2] - 2026-12-22 · build 20261223001651
+
+### Fixed
+
+- Context, Web and Edit keep the Actions accent color while enabled, including when reopening the chat or switching themes.
+
 ## [2.12.1] - 2026-12-22 · build 20261223000512
 
 ### Fixed

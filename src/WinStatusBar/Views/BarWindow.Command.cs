@@ -729,11 +729,15 @@ public sealed partial class BarWindow
         foreach (var b in _skinQuietButtons) ChatFluentSkin.StyleQuietButton(b);
         if (_panelSend is not null) ChatFluentSkin.StyleSendButton(_panelSend);
         if (_actionButton is not null) ChatFluentSkin.StyleActionsButton(_actionButton);
-        foreach (var pill in new[] { _contextButton, _webButton, _editButton })
-            if (pill is not null) ChatFluentSkin.StylePill(pill);
         // A sombra já delimita os cartões. Reserve o contorno explícito para alto contraste
         // e compense no recuo para não deslocar os centros das curvas.
         int stroke = ChatFluentSkin.IsHighContrast ? 1 : 0;
+        foreach (var pill in new[] { _contextButton, _webButton, _editButton })
+        {
+            if (pill is null) continue;
+            pill.BorderThickness = new Thickness(stroke);
+            pill.Padding = new Thickness(12 - stroke, 0, 12 - stroke, 0);
+        }
         var outline = stroke == 1 ? PanelKit.Res("TextFillColorPrimaryBrush") : null;
         if (_selectorGroup is not null)
         {
@@ -822,13 +826,7 @@ public sealed partial class BarWindow
             content.Children.Add(new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
             return content;
         }
-        static void Pill(ToggleButton b)
-        {
-            b.Height = 28; b.MinHeight = 0; b.MinWidth = 0; b.Padding = new Thickness(9, 0, 10, 0);
-            b.CornerRadius = new CornerRadius(14); b.VerticalAlignment = VerticalAlignment.Center; b.BorderThickness = new Thickness(1);
-        }
         _webButton = new ToggleButton { Content = Labeled("", L.T("Web")) };
-        Pill(_webButton);
         _web = WebFor(DestinationKey());
         _webButton.IsChecked = _web;
         _webButton.Click += (_, _) =>
@@ -840,7 +838,6 @@ public sealed partial class BarWindow
         };
 
         _editButton = new ToggleButton { Content = Labeled("", L.T("Editar")) };
-        Pill(_editButton);
         _editButton.Click += (_, _) =>
         {
             if (IsChatDestination)
@@ -857,14 +854,7 @@ public sealed partial class BarWindow
         };
 
         // Pílula com rótulo (não só ícone): fica claro se a tela vai ou não junto com a mensagem.
-        var ctxContent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        ctxContent.Children.Add(new FontIcon { Glyph = "\uE7F4", FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
-        ctxContent.Children.Add(new TextBlock { Text = L.T("Contexto"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
-        _contextButton = new ToggleButton
-        {
-            Content = ctxContent, Height = 28, MinHeight = 0, MinWidth = 0, Padding = new Thickness(9, 0, 10, 0),
-            CornerRadius = new CornerRadius(14), VerticalAlignment = VerticalAlignment.Center, BorderThickness = new Thickness(1),
-        };
+        _contextButton = new ToggleButton { Content = Labeled("\uE7F4", L.T("Contexto")) };
         _contextButton.Click += (_, _) => SetUseContext(_contextButton.IsChecked == true);
 
         var options = IconButton("", L.T("Opções"));
@@ -941,6 +931,7 @@ public sealed partial class BarWindow
         foreach (var b in _skinQuietButtons) _toolbarGlow.Add(b, ChatGlowLayer.Kind.Quiet);
         foreach (var pill in new ToggleButton[] { _contextButton, _webButton, _editButton })
         {
+            ChatFluentSkin.StylePill(pill);
             ChatFluentSkin.AttachHoverMotion(pill);
             _toolbarGlow.Add(pill, ChatGlowLayer.Kind.Toggle);
         }

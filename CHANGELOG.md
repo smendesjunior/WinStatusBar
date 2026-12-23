@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.12.2] - 2026-12-22 · compilação 20261223001651
+
+### Correções
+
+- Contexto, Web e Editar mantêm a cor de Ações enquanto estão ligados, inclusive ao reabrir o chat ou mudar o tema.
+
 ## [2.12.1] - 2026-12-22 · compilação 20261223000512
 
 ### Correções
