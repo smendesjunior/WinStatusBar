@@ -64,7 +64,8 @@ internal sealed class ChatPanelWindow : Window
     private readonly ClipShelfMotion _motion = new();
     /// <summary>Margem do conteúdo até a borda da janela.</summary>
     private const double FramePadding = 14;
-    private const double FrameRadius = 20;
+    // Moldura, recorte do HWND e sombra compartilham o centro da curva do campo.
+    private const double FrameRadius = ChatFluentSkin.CardRadius + FramePadding;
     private const double FrameExtra = FramePadding * 2;
 
     /// <summary>

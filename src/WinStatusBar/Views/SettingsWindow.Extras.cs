@@ -174,12 +174,12 @@ public sealed partial class SettingsWindow
     private void BuildCommandSettings()
     {
         var header = new StackPanel { Spacing = 4 };
-        header.Children.Add(new TextBlock { Text = Localization.T("Chat da barra"), Style = (Style)Root.Resources["PageTitle"] });
-        header.Children.Add(Help(global::WinStatusBar.Services.Localization.T("A caixa no centro da barra: pergunte ao Claude, Codex, Gemini, Copilot, Lenovo Qira, IA local ou à sua API, com histórico sincronizado no OneDrive.")));
+        header.Children.Add(new TextBlock { Text = Localization.T("Chat e voz"), Style = (Style)Root.Resources["PageTitle"] });
+        header.Children.Add(Help(global::WinStatusBar.Services.Localization.T("Ajuste os atalhos, o início das conversas e o histórico do chat.")));
         CommandPage.Children.Add(header);
         var previewChat = new Button { Content = Localization.T("Abrir o chat agora"), HorizontalAlignment = HorizontalAlignment.Left };
         previewChat.Click += (_, _) => (_app.Bars.FirstOrDefault(b => b.ContainsCursor()) ?? _app.Bars.FirstOrDefault())?.FocusCommandBar();
-        CommandPage.Children.Add(previewChat);
+        CommandPage.Children.Add(TopicStart(previewChat, Localization.T("Conversas")));
 
         CommandPage.Children.Add(GroupTitle(Localization.T("Chat")));
         CommandPage.Children.Add(Group(
@@ -187,26 +187,27 @@ public sealed partial class SettingsWindow
                 s => s.CommandBar, (s, v) => s.CommandBar = v),
             HotkeyRow()));
 
-        CommandPage.Children.Add(GroupTitle(Localization.T("Cada conversa nova começa com")));
+        CommandPage.Children.Add(GroupTitle(Localization.T("Novas conversas")));
         CommandPage.Children.Add(Group(
-            Toggle(global::WinStatusBar.Services.Localization.T("Pesquisa na web ligada por padrão"), global::WinStatusBar.Services.Localization.T("Cada conversa nova começa com o 🌐 ativo (Claude Code e Codex). Dá para desligar na própria conversa."),
+            Toggle(global::WinStatusBar.Services.Localization.T("Pesquisa na web ligada por padrão"), global::WinStatusBar.Services.Localization.T("Inicie novas conversas com a busca na web ativa. Você pode desligá-la no chat."),
                 s => s.CommandWebDefault, (s, v) => s.CommandWebDefault = v),
             Toggle("Usar o contexto da tela por padrão", Localization.T("Ao abrir o chat, leva junto a janela em uso: o texto selecionado, o documento ou a planilha abertos (mesmo sem salvar) e, no navegador, o endereço e o texto da página. Tudo aparece em etiquetas removíveis; o botão Contexto do chat liga ou desliga em cada conversa."),
                 s => s.CommandDetectActiveFile, (s, v) => s.CommandDetectActiveFile = v),
             Toggle("Respostas organizadas", "Pede à IA, na primeira mensagem de cada conversa, título quando a resposta é longa, passos numerados, termos-chave em negrito e uma nota final quando houver ressalva. Desligado, a IA responde no formato dela.",
                 s => s.CommandFormatHint, (s, v) => s.CommandFormatHint = v)));
 
-        CommandPage.Children.Add(GroupTitle(Localization.T("Permissões")));
-        CommandPage.Children.Add(Group(
-            Toggle("Permitir edição de arquivos por padrão", "Novas conversas começam com edição habilitada para Claude Code e Codex. Você pode mudar no botão de edição do chat.",
+        var permissions = _organizedPages["permissions"];
+        permissions.Children.Add(TopicTitle(Localization.T("Permissões"), Localization.T("Acesso ao PC")));
+        permissions.Children.Add(Group(
+            Toggle("Permitir edição de arquivos por padrão", "Inicie novas conversas com a edição de arquivos ativa. Você pode mudar essa opção no chat.",
                 s => s.CommandAllowEditsDefault, (s, v) => s.CommandAllowEditsDefault = v),
             Toggle(Localization.T("Permitir acesso amplo ao PC e à rede"), Localization.T("Deixa o chat agir no PC a seu pedido: aplicativos, janelas, arquivos e pastas (locais e de rede), comandos, scripts e dispositivos acessíveis. Vale para todas as IAs, com o lápis de edição ligado."),
                 s => s.ContextActionsEnabled, (s, v) => s.ContextActionsEnabled = v),
             Help(Localization.T("O conteúdo usado na tarefa pode ser enviado à IA escolhida. As permissões da sua conta do Windows e da rede continuam valendo, e o acesso de administrador pede sua autorização (UAC). Desligue para impedir novas ações; use Parar para interromper a tarefa atual.")),
             ConnectorsAccessRow()));
-        CommandPage.Children.Add(AllowedConnectorsGroup());
+        permissions.Children.Add(AllowedConnectorsGroup());
 
-        CommandPage.Children.Add(GroupTitle(global::WinStatusBar.Services.Localization.T("Histórico")));
+        CommandPage.Children.Add(TopicTitle(Localization.T("Histórico")));
         CommandPage.Children.Add(Group(
             Toggle(global::WinStatusBar.Services.Localization.T("Guardar histórico de conversas"), global::WinStatusBar.Services.Localization.T("Todas as IAs num histórico só, aberto pelo botão de relógio do painel. Cada conversa pode ser reaberta e continuada."),
                 s => s.CommandSaveHistory, (s, v) => s.CommandSaveHistory = v),
@@ -214,7 +215,7 @@ public sealed partial class SettingsWindow
             Toggle(global::WinStatusBar.Services.Localization.T("Registrar no histórico do app Claude"), global::WinStatusBar.Services.Localization.T("Ao terminar, a conversa do Claude Code é importada pelo app Claude e aparece no histórico dele."),
                 s => s.CommandClaudeHistory, (s, v) => s.CommandClaudeHistory = v)));
 
-        CommandPage.Children.Add(GroupTitle(Localization.T("Voz nos aplicativos oficiais")));
+        CommandPage.Children.Add(TopicTitle(Localization.T("Voz nos aplicativos oficiais"), Localization.T("Voz")));
         CommandPage.Children.Add(Help("O botão de ondas abre ChatGPT ou Claude. Para iniciar voz pelo atalho, informe abaixo a mesma combinação configurada no aplicativo oficial (Ctrl, Alt, Shift e tecla). Sem atalho, o aplicativo é aberto e você inicia a voz nele. Não é o ditado do Windows."));
         var chatGptVoice = ShortcutBox(S.CommandChatGptVoiceHotkey, v => Commit(s => s.CommandChatGptVoiceHotkey = v));
         var claudeVoice = ShortcutBox(S.CommandClaudeVoiceHotkey, v => Commit(s => s.CommandClaudeVoiceHotkey = v));
@@ -400,7 +401,7 @@ public sealed partial class SettingsWindow
         header.Children.Add(Help(global::WinStatusBar.Services.Localization.T("Histórico ilimitado e persistente, emojis e atalhos do Windows, integrados à barra. Itens fixados nunca são apagados pelos limites.")));
         ClipPage.Children.Add(header);
 
-        ClipPage.Children.Add(GroupTitle(global::WinStatusBar.Services.Localization.T("Uso")));
+        ClipPage.Children.Add(TopicTitle(Localization.T("Uso")));
         ClipPage.Children.Add(Group(
             Toggle(global::WinStatusBar.Services.Localization.T("Histórico e emojis"), global::WinStatusBar.Services.Localization.T("Desligado, nada é capturado e Win+V / Win+. voltam a abrir os painéis do Windows. O histórico salvo é mantido."),
                 s => s.ClipboardEnabled, (s, v) => s.ClipboardEnabled = v),
@@ -411,7 +412,7 @@ public sealed partial class SettingsWindow
             Toggle("Win+. e Win+; abrem os emojis", global::WinStatusBar.Services.Localization.T("No lugar do painel de emojis do Windows, com nomes em português e tons de pele."),
                 s => s.ClipboardEmojiKeys, (s, v) => s.ClipboardEmojiKeys = v)));
 
-        ClipPage.Children.Add(GroupTitle(Localization.T("Privacidade")));
+        ClipPage.Children.Add(TopicTitle(Localization.T("Privacidade")));
         var autoNames = new ToggleSwitch
         {
             IsOn = ClipHost.AutoNames, OnContent = Localization.T("Ativado"), OffContent = Localization.T("Desativado"),
@@ -433,7 +434,7 @@ public sealed partial class SettingsWindow
             Text(global::WinStatusBar.Services.Localization.T("Aplicativos ignorados"), global::WinStatusBar.Services.Localization.T("Nomes dos processos, separados por vírgula. Nada copiado neles entra no histórico. Conteúdo marcado como sensível pelo próprio app já é ignorado sempre."),
                 "ex.: KeePass, Bitwarden", s => s.ClipboardIgnoredApps, (s, v) => s.ClipboardIgnoredApps = v)));
 
-        ClipPage.Children.Add(GroupTitle(global::WinStatusBar.Services.Localization.T("O que guardar")));
+        ClipPage.Children.Add(TopicTitle(Localization.T("O que guardar")));
         ClipPage.Children.Add(Group(
             Toggle(global::WinStatusBar.Services.Localization.T("Imagens"), global::WinStatusBar.Services.Localization.T("Capturas de tela e imagens copiadas."), s => s.ClipboardCaptureImages, (s, v) => s.ClipboardCaptureImages = v),
             Choice(global::WinStatusBar.Services.Localization.T("Tamanho máximo de uma imagem"), global::WinStatusBar.Services.Localization.T("Imagens maiores não entram no histórico."),
@@ -442,7 +443,7 @@ public sealed partial class SettingsWindow
             Choice(global::WinStatusBar.Services.Localization.T("Cópia de segurança dos arquivos"), global::WinStatusBar.Services.Localization.T("Guarda uma cópia para você colar mesmo se o original for movido ou apagado."),
                 [(global::WinStatusBar.Services.Localization.T("Desligada"), 0), (global::WinStatusBar.Services.Localization.T("Até 10 MB"), 10), (global::WinStatusBar.Services.Localization.T("Até 25 MB"), 25), (global::WinStatusBar.Services.Localization.T("Até 100 MB"), 100), (global::WinStatusBar.Services.Localization.T("Até 500 MB"), 500)], s => s.ClipboardBackupLimitMb, (s, v) => s.ClipboardBackupLimitMb = v)));
 
-        ClipPage.Children.Add(GroupTitle(global::WinStatusBar.Services.Localization.T("Limites do histórico")));
+        ClipPage.Children.Add(TopicTitle(Localization.T("Limites do histórico"), Localization.T("Limites")));
         _clipStats = Help(string.Empty);
         var open = new HyperlinkButton { Content = global::WinStatusBar.Services.Localization.T("Abrir pasta do histórico"), Padding = new Thickness(0) };
         open.Click += (_, _) => ClipHost.OpenDataFolder();

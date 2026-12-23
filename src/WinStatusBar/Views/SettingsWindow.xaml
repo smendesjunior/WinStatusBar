@@ -7,20 +7,38 @@
   <Style x:Key="SettingHelp" TargetType="TextBlock"><Setter Property="FontSize" Value="12" /><Setter Property="LineHeight" Value="18" /><Setter Property="TextWrapping" Value="Wrap" /><Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" /></Style>
   <Style x:Key="SettingTitle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}"><Setter Property="TextWrapping" Value="Wrap" /></Style>
   <Style x:Key="PageTitle" TargetType="TextBlock" BasedOn="{StaticResource TitleTextBlockStyle}"><Setter Property="TextWrapping" Value="Wrap" /></Style>
-  <Style x:Key="GroupTitle" TargetType="TextBlock" BasedOn="{StaticResource SettingTitle}"><Setter Property="Margin" Value="0,10,0,0" /></Style>
+  <Style x:Key="GroupTitle" TargetType="TextBlock" BasedOn="{StaticResource SettingTitle}"><Setter Property="Margin" Value="0,12,0,0" /><Setter Property="FontSize" Value="16" /><Setter Property="AutomationProperties.HeadingLevel" Value="Level2" /></Style>
   <Style x:Key="SettingsGroup" TargetType="Border"><Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" /><Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="8" /></Style>
   <Style x:Key="SettingChoice" TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}"><Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Stretch" /></Style>
  </Grid.Resources>
  <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
- <StackPanel x:Name="TitleBarArea" Orientation="Horizontal" Spacing="10" Padding="16,0" VerticalAlignment="Center" Margin="0,0,140,0"><Image x:Name="TitleIcon" Width="18" Height="18" /><TextBlock x:Uid="U94a606517530b5" Text="WinStatusBar · Configurações" FontSize="12" VerticalAlignment="Center" /></StackPanel>
+ <Grid Margin="0,0,148,0">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+  <Grid x:Name="TitleBarArea" Padding="16,0,8,0" ColumnSpacing="10" Background="Transparent">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+   <Image x:Name="TitleIcon" Width="18" Height="18" />
+   <TextBlock Grid.Column="1" x:Uid="U94a606517530b5" Text="WinStatusBar · Configurações" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+  </Grid>
+  <AutoSuggestBox x:Name="SettingsSearch" Grid.Column="1" Width="384" VerticalAlignment="Center" QueryIcon="Find"
+                  MaxSuggestionListHeight="392" TextMemberPath="Label" TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted">
+   <AutoSuggestBox.ItemTemplate>
+    <DataTemplate>
+     <StackPanel Spacing="2" Padding="0,5">
+      <TextBlock Text="{Binding Label}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+      <TextBlock Text="{Binding Location}" Style="{StaticResource SettingHelp}" TextTrimming="CharacterEllipsis" MaxLines="2" />
+     </StackPanel>
+    </DataTemplate>
+   </AutoSuggestBox.ItemTemplate>
+  </AutoSuggestBox>
+ </Grid>
  <!-- O menu é completado em código (SettingsWindow.Organization.cs): páginas montadas lá entram aqui, na ordem de
       SettingsNavigation.Menu, e "Sobre e suporte" vai para o rodapé. -->
- <NavigationView x:Name="Nav" Grid.Row="1" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Left" OpenPaneLength="204" CompactPaneLength="48" SelectionChanged="OnNavSelectionChanged">
+ <NavigationView x:Name="Nav" Grid.Row="1" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" PaneDisplayMode="Left" OpenPaneLength="250" CompactPaneLength="48" SelectionChanged="OnNavSelectionChanged" IsPaneToggleButtonVisible="False">
  <NavigationView.MenuItems>
   <NavigationViewItem x:Uid="General" Content="Geral" Tag="system" IsSelected="True"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon></NavigationViewItem>
   <NavigationViewItem x:Uid="Appearance" Content="Barra e aparência" Tag="appearance"><NavigationViewItem.Icon><FontIcon Glyph="&#xE790;" /></NavigationViewItem.Icon></NavigationViewItem>
   <NavigationViewItem x:Uid="AiTasks" Content="Cotas e tarefas" Tag="ai"><NavigationViewItem.Icon><FontIcon Glyph="&#xE99A;" /></NavigationViewItem.Icon></NavigationViewItem>
-  <NavigationViewItem x:Uid="ChatBar" Content="Chat da barra" Tag="command"><NavigationViewItem.Icon><FontIcon Glyph="&#xE721;" /></NavigationViewItem.Icon></NavigationViewItem>
+  <NavigationViewItem x:Uid="ChatBar" Content="Chat e voz" Tag="command"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8BD;" /></NavigationViewItem.Icon></NavigationViewItem>
   <NavigationViewItem x:Uid="HardwareNetwork" Content="Hardware" Tag="gpu"><NavigationViewItem.Icon><FontIcon Glyph="&#xE770;" /></NavigationViewItem.Icon></NavigationViewItem>
   <NavigationViewItem x:Uid="Clipboard" Content="Área de transferência" Tag="clip"><NavigationViewItem.Icon><FontIcon Glyph="&#xE77F;" /></NavigationViewItem.Icon></NavigationViewItem>
  </NavigationView.MenuItems>
@@ -58,7 +76,7 @@
 
    <!-- ===== Barra e aparência ===== -->
    <StackPanel x:Name="AppearancePage" Spacing="12" Visibility="Collapsed"><StackPanel Spacing="4"><TextBlock x:Uid="Ued4f4a4ccdfc67" Text="Barra e aparência" Style="{StaticResource PageTitle}"  /><TextBlock x:Uid="Uffd7f06a380e46" Text="Ajuste a leitura, as cores e as informações que ficam à vista." Style="{StaticResource SettingHelp}"  /></StackPanel>
-    <TextBlock x:Uid="Uacafb033d2b3d8" Text="Itens da barra" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><StackPanel Padding="16,12" Spacing="10"><TextBlock x:Uid="U67774a617568c7" Text="Marque o que deseja ver. Segure a alça ≡ à esquerda e arraste o item até a posição desejada." Style="{StaticResource SettingHelp}"  /><ListView x:Name="ModulesList" CanReorderItems="False" AllowDrop="True" CanDragItems="False" SelectionMode="None" IsItemClickEnabled="False" IsSwipeEnabled="False" DragItemsCompleted="OnModulesReordered" Padding="0"><ListView.ItemTemplate><DataTemplate x:DataType="vm:ModuleOption">
+    <TextBlock x:Name="BarItemsStart" x:Uid="Uacafb033d2b3d8" Text="Itens da barra" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><StackPanel Padding="16,12" Spacing="10"><TextBlock x:Uid="U67774a617568c7" Text="Marque o que deseja ver. Segure a alça ≡ à esquerda e arraste o item até a posição desejada." Style="{StaticResource SettingHelp}"  /><ListView x:Name="ModulesList" CanReorderItems="False" AllowDrop="True" CanDragItems="False" SelectionMode="None" IsItemClickEnabled="False" IsSwipeEnabled="False" DragItemsCompleted="OnModulesReordered" Padding="0"><ListView.ItemTemplate><DataTemplate x:DataType="vm:ModuleOption">
 <Grid Background="Transparent" Tag="{x:Bind Key}" AllowDrop="True" DragOver="OnModuleDragOver" DragLeave="OnModuleDragLeave" Drop="OnModuleDrop">
     <Grid Padding="4,2" ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="28" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
         <Border x:Uid="Ud473ebcacd9f11" Background="Transparent" CanDrag="True" Tag="{x:Bind Key}" DragStarting="OnModuleDragStarting" DropCompleted="OnModuleDragCompleted" ToolTipService.ToolTip="Segure e arraste para reorganizar" AutomationProperties.Name="Arrastar módulo">
@@ -70,7 +88,7 @@
 </Grid></DataTemplate></ListView.ItemTemplate><ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="MinHeight" Value="36" /></Style></ListView.ItemContainerStyle></ListView><TextBlock x:Uid="U2a3ba2b6764264" Text="Quando falta espaço na tela, a barra recolhe os itens de menor prioridade para o menu ⋯." Style="{StaticResource SettingHelp}"  /></StackPanel></StackPanel></Border>
     <!-- Botões de atalho (montados em código). -->
     <StackPanel x:Name="ShortcutsHost" Spacing="12" />
-    <TextBlock x:Uid="Uc55fc76dc491d3" Text="Cores e tamanho" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
+    <TextBlock x:Name="BarColorsStart" x:Uid="Uc55fc76dc491d3" Text="Cores e tamanho" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="Ufe8ed6f1c3eb8b" Text="Tema" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="Ud0507fa29d5fea" Text="A opção automática acompanha as cores do Windows." Style="{StaticResource SettingHelp}"  /></StackPanel>
@@ -96,7 +114,7 @@
 
    <!-- ===== Cotas e tarefas ===== -->
    <StackPanel x:Name="AiPage" Spacing="12" Visibility="Collapsed"><StackPanel Spacing="4"><TextBlock x:Uid="U63a58a1d072bc9" Text="Cotas e tarefas" Style="{StaticResource PageTitle}"  /><TextBlock x:Uid="U9d5322f78c8dbf" Text="Escolha o que acompanhar e o que pode aparecer na sua tela." Style="{StaticResource SettingHelp}"  /></StackPanel>
-    <TextBlock x:Uid="SettingsTrackTitle" Text="O que acompanhar" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
+    <TextBlock x:Name="TrackStart" x:Uid="SettingsTrackTitle" Text="O que acompanhar" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="U525e279837de6b" Text="Codex" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="U2bd166d234b52c" Text="Acompanha tarefas, sessões e cotas disponíveis na sua conta." Style="{StaticResource SettingHelp}"  /></StackPanel>
@@ -123,7 +141,7 @@
     <!-- Conversas feitas no chat da barra e as escolhas por serviço (montadas em código). -->
     <StackPanel x:Name="ApiTrackingHost" />
     </StackPanel></Border>
-    <TextBlock x:Uid="SettingsBarQuotasTitle" Text="Cotas na barra" Style="{StaticResource GroupTitle}"  />
+    <TextBlock x:Name="QuotaStart" x:Uid="SettingsBarQuotasTitle" Text="Cotas na barra" Style="{StaticResource GroupTitle}"  />
     <!-- Ordem das IAs e quais cotas aparecem na barra (montadas em código). -->
     <StackPanel x:Name="AiOrderHost" Spacing="12" />
     <TextBlock x:Uid="Uaf82abceda8874" Text="Uma escolha para todas as IAs. Em tempo real, cada resposta do Codex ou do Claude atualiza os percentuais na hora; o Gemini é lido na página da conta a cada minuto; Copilot e Qira, no mínimo a cada 5 minutos. Clique nas cotas da barra para ver os detalhes de cada período." Style="{StaticResource SettingHelp}"  />
@@ -138,7 +156,7 @@
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="U43b6498e7ff8cf" Text="Atualizar as cotas" Style="{StaticResource SettingTitle}"  /><TextBlock x:Name="CodexQuotaText" Style="{StaticResource SettingHelp}"  /></StackPanel>
         <Grid Grid.Column="1" VerticalAlignment="Center"><ComboBox x:Name="CodexIntervalBox" Style="{StaticResource SettingChoice}" SelectionChanged="OnChanged" ><ComboBoxItem x:Uid="U15af553444061c" Content="Tempo real" Tag="0" /><ComboBoxItem x:Uid="U1ae461203985fb" Content="A cada 1 minuto" Tag="1" /><ComboBoxItem x:Uid="U79ee298ab82e95" Content="A cada 2 minutos" Tag="2" /><ComboBoxItem x:Uid="U6f5ce7bbab5d04" Content="A cada 5 minutos" Tag="5" /><ComboBoxItem x:Uid="Ub6090a0eee9a33" Content="A cada 10 minutos" Tag="10" /><ComboBoxItem x:Uid="U2406a0cecf20ba" Content="A cada 15 minutos" Tag="15" /><ComboBoxItem x:Uid="U56b0d03966fdbf" Content="A cada 30 minutos" Tag="30" /><ComboBoxItem x:Uid="U3896a524b250de" Content="A cada 60 minutos" Tag="60" /></ComboBox></Grid>
     </Grid><Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" /><StackPanel Padding="16,10"><HyperlinkButton x:Uid="U0dbf2f1afcf406" x:Name="RefreshClaudeButton" Content="Atualizar cotas agora" Click="OnRefreshClaudeUsage" Padding="0" /></StackPanel></StackPanel></Border>
-    <TextBlock x:Uid="U08e6a3c623a0c0" Text="Tarefa na barra" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
+    <TextBlock x:Name="TasksStart" x:Uid="U08e6a3c623a0c0" Text="Tarefa na barra" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="U4e60419281e6b6" Text="Título e atividade da tarefa" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="Ubca8db15bf668c" Text="Mostra o nome da conversa e uma descrição curta do trabalho atual." Style="{StaticResource SettingHelp}"  /></StackPanel>
@@ -172,7 +190,7 @@
    <StackPanel x:Name="GpuPage" Spacing="12" Visibility="Collapsed"><StackPanel Spacing="4"><TextBlock x:Uid="Ub042851963ec95" Text="Hardware" Style="{StaticResource PageTitle}"  /><TextBlock x:Uid="U8507e75db2bc1f" Text="Escolha as leituras exibidas. Valores indisponíveis aparecem como um traço." Style="{StaticResource SettingHelp}"  /></StackPanel>
     <!-- Painéis de detalhes (montados em código). -->
     <StackPanel x:Name="DetailPanelsHost" Spacing="12" />
-    <TextBlock x:Uid="Ua48ca52c191ba8" Text="Temperaturas" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
+    <TextBlock x:Name="TempsStart" x:Uid="Ua48ca52c191ba8" Text="Temperaturas" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="U1befac938abea8" Text="Mostrar CPU e GPU" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="U2446bff8632a28" Text="Atualiza a cada 10 segundos. O nome da fonte aparece ao passar o mouse sobre a temperatura." Style="{StaticResource SettingHelp}"  /></StackPanel>
@@ -180,7 +198,7 @@
     </Grid><Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" /><StackPanel Padding="16,12" Spacing="8"><TextBlock x:Name="TemperatureStatusText" Style="{StaticResource SettingTitle}" /><TextBlock x:Name="SensorAccessText" Style="{StaticResource SettingHelp}" /><Button x:Uid="Ub2b47aa68b7e4b" x:Name="SensorAccessButton" Content="Autorizar leitura permanentemente…" Click="OnEnableSensors" HorizontalAlignment="Left" /><Button x:Uid="Uf8e599ff7e4f0f" x:Name="DisableSensorAccessButton" Content="Remover autorização permanente…" Click="OnDisableSensors" HorizontalAlignment="Left" Visibility="Collapsed" /></StackPanel></StackPanel></Border>
     <!-- Sensores de hardware: LibreHardwareMonitor + PawnIO (montados em código). -->
     <StackPanel x:Name="HardwareSensorsHost" Spacing="12" />
-    <TextBlock x:Uid="U449ca61e6be36b" Text="Placa de vídeo (GPU)" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
+    <TextBlock x:Name="GpuStart" x:Uid="U449ca61e6be36b" Text="Placa de vídeo (GPU)" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="U5e5811e7831f5e" Text="Placa acompanhada" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="U64c7d928a63c22" Text="Automático prefere a placa dedicada quando ela está disponível." Style="{StaticResource SettingHelp}"  /></StackPanel>
@@ -203,7 +221,7 @@
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="Ud191f1407c4346" Text="Conexão acompanhada" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="Uebded84c250d4a" Text="Automático soma Ethernet e Wi-Fi ativos. A lista mostra apenas conexões físicas; filtros internos do Windows ficam ocultos." Style="{StaticResource SettingHelp}"  /></StackPanel>
         <Grid Grid.Column="1" VerticalAlignment="Center"><ComboBox x:Name="NetworkBox" Style="{StaticResource SettingChoice}" SelectionChanged="OnChanged" ></ComboBox></Grid>
     </Grid></StackPanel></Border></StackPanel>
-    <Expander x:Uid="U4ed7cffcb4e851" Header="Avançado" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"><StackPanel Spacing="12"><TextBlock x:Uid="Uddc0d6f5a96678" Text="Frequência das leituras" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
+    <Expander x:Name="SensorOptionsStart" x:Uid="U4ed7cffcb4e851" Header="Avançado" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"><StackPanel Spacing="12"><TextBlock x:Uid="Uddc0d6f5a96678" Text="Frequência das leituras" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><Grid Padding="16,12" ColumnSpacing="20" RowSpacing="8" SizeChanged="OnSettingRowSizeChanged">
         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="240" /></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
         <StackPanel Spacing="3" VerticalAlignment="Center"><TextBlock x:Uid="Ueee336d5cf0c4f" Text="CPU, memória e rede (segundos)" Style="{StaticResource SettingTitle}"  /><TextBlock x:Uid="U76fd156cc6f782" Text="1 segundo é o padrão. Um intervalo maior reduz a frequência das leituras." Style="{StaticResource SettingHelp}"  /></StackPanel>

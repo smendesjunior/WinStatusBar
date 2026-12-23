@@ -4306,7 +4306,7 @@ Fuente: {0} · {1:HH:mm}</value>
     <value>Inicia sesión con la cuenta de Google en Configuración › IA y cuentas › Gemini › Iniciar sesión</value>
   </data>
   <data name="ChatBar.Content" xml:space="preserve">
-    <value>Chat de la barra</value>
+    <value>Chat y voz</value>
   </data>
   <data name="SettingsNoticesTitle.Text" xml:space="preserve">
     <value>Avisos</value>
@@ -4844,5 +4844,83 @@ Fuente: {0} · {1:HH:mm}</value>
   </data>
   <data name="SAD781C188EE89792" xml:space="preserve">
     <value>Puedes editar este nombre automático.</value>
+  </data>
+  <data name="SB064A5322AD70E60" xml:space="preserve">
+    <value>iniciar sesión…</value>
+  </data>
+  <data name="S8CE0A3342F3E054C" xml:space="preserve">
+    <value>Buscar ajustes</value>
+  </data>
+  <data name="S02524E478ABA656E" xml:space="preserve">
+    <value>Inteligencia artificial</value>
+  </data>
+  <data name="S164100C936BAD4F4" xml:space="preserve">
+    <value>No se encontraron ajustes</value>
+  </data>
+  <data name="SF5CDC56D0940AB81" xml:space="preserve">
+    <value>Prueba con otro término</value>
+  </data>
+  <data name="SFB497BD7E93D9C48" xml:space="preserve">
+    <value>Nuevas conversaciones</value>
+  </data>
+  <data name="SFF8D0FB84C4DE7F1" xml:space="preserve">
+    <value>Permisos y plugins</value>
+  </data>
+  <data name="S89EE2209696671E4" xml:space="preserve">
+    <value>Elige qué puede hacer la IA en el equipo y qué servicios puede usar.</value>
+  </data>
+  <data name="S6547D1CDD44BA56A" xml:space="preserve">
+    <value>Instalados</value>
+  </data>
+  <data name="SCB94C4B7DB15F922" xml:space="preserve">
+    <value>Acceso al PC</value>
+  </data>
+  <data name="SC9566CA43BDCC78F" xml:space="preserve">
+    <value>Voz</value>
+  </data>
+  <data name="SFB0CE766AE844A53" xml:space="preserve">
+    <value>Límites</value>
+  </data>
+  <data name="SB378FF747EC2CFBA" xml:space="preserve">
+    <value>Reparaciones</value>
+  </data>
+  <data name="S23ECCE63EAEA0424" xml:space="preserve">
+    <value>Aplicación</value>
+  </data>
+  <data name="S35CD6BF40E33B973" xml:space="preserve">
+    <value>Equipo</value>
+  </data>
+  <data name="S35F45FF2EBD04F56" xml:space="preserve">
+    <value>Elementos de la barra</value>
+  </data>
+  <data name="S51879CE232590AE0" xml:space="preserve">
+    <value>Seguimiento</value>
+  </data>
+  <data name="SEF3C1DFF46095415" xml:space="preserve">
+    <value>Cuotas</value>
+  </data>
+  <data name="S4B2B8ACE4D3742F1" xml:space="preserve">
+    <value>Tareas</value>
+  </data>
+  <data name="S36E168ED8DD3220D" xml:space="preserve">
+    <value>Paneles</value>
+  </data>
+  <data name="S27964DE71AE4BF19" xml:space="preserve">
+    <value>Avanzado</value>
+  </data>
+  <data name="SB50CA7215E5E1B4A" xml:space="preserve">
+    <value>Chat y voz</value>
+  </data>
+  <data name="S4EF3F2F083E0E8BD" xml:space="preserve">
+    <value>Selecciona un servicio para gestionar tu cuenta, suscripción o clave de API.</value>
+  </data>
+  <data name="S91AD8906CE289F18" xml:space="preserve">
+    <value>Ajusta los atajos, las nuevas conversaciones y el historial de chat.</value>
+  </data>
+  <data name="S37F2F60622B2D390" xml:space="preserve">
+    <value>Plugins y conectores</value>
+  </data>
+  <data name="S47D0D13EDD78AD0C" xml:space="preserve">
+    <value>Inicia nuevas conversaciones con la búsqueda web activa. Puedes desactivarla en el chat.</value>
   </data>
 </root>

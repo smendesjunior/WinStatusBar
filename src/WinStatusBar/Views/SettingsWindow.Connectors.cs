@@ -14,12 +14,12 @@ namespace WinStatusBar.Views;
 /// </summary>
 public sealed partial class SettingsWindow
 {
-    /// <summary>Chat da barra › Permissões: conectores e plugins sem pedido de autorização.</summary>
+    /// <summary>Permissões e plugins › Acesso ao PC: conectores e plugins sem pedido de autorização.</summary>
     private Grid ConnectorsAccessRow() =>
         Toggle("Acesso total a plugins e conectores", "Todas as IAs usam seus plugins e conectores no chat da barra sem pedir autorização (Claude, Codex e Qira). Comandos no PC e edição de arquivos continuam dependendo do modo Editar.",
             s => s.ConnectorsFullAccess, (s, on) => s.ConnectorsFullAccess = on);
 
-    /// <summary>Chat da barra › Permissões: conectores do Claude marcados como "Sempre permitir" no chat, com "Remover".</summary>
+    /// <summary>Permissões e plugins › Acesso ao PC: conectores do Claude marcados como "Sempre permitir" no chat, com "Remover".</summary>
     private Border AllowedConnectorsGroup()
     {
         var allowed = new StackPanel { Spacing = 6, Margin = new Thickness(16, 12, 16, 12) };
@@ -77,14 +77,14 @@ public sealed partial class SettingsWindow
         RenderAllowed();
         _restoreControls.Add(RenderAllowed);
         // As regras são acrescentadas pelo chat ("Sempre permitir"): a lista é relida quando a página aparece.
-        CommandPage.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (CommandPage.Visibility == Visibility.Visible) RenderAllowed(); });
+        _organizedPages["permissions"].RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => { if (_organizedPages["permissions"].Visibility == Visibility.Visible) RenderAllowed(); });
         return Group(allowed);
     }
 
-    /// <summary>IAs e contas › Conectores e plugins instalados: o que cada IA tem neste PC, lido sob demanda.</summary>
+    /// <summary>Permissões e plugins › Conectores e plugins instalados: o que cada IA tem neste PC, lido sob demanda.</summary>
     private void BuildConnectors(StackPanel accounts)
     {
-        accounts.Children.Add(GroupTitle(WinStatusBar.Services.Localization.T("Conectores e plugins instalados")));
+        accounts.Children.Add(TopicTitle(WinStatusBar.Services.Localization.T("Conectores e plugins instalados"), WinStatusBar.Services.Localization.T("Plugins e conectores")));
         accounts.Children.Add(Help("Cada IA usa no chat da barra os conectores e plugins que você ativou no app dela. Claude: conectores da conta claude.ai e plugins; na primeira vez que um conector for usado, a barra pede autorização. Codex: plugins, também com @ na caixa de mensagem. Qira: conectores ativados no Qira, usados por ele automaticamente. Copilot e Gemini (conta Google): recursos da conta, dentro da página oficial."));
 
         var rows = new List<FrameworkElement>();

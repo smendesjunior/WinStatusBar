@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -36,6 +36,7 @@ public sealed partial class SettingsWindow
             MinHeight = 40, BorderThickness = new Thickness(0), Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
         };
         var clear = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander, header);
         foreach (string key in new[] { "ExpanderHeaderBackground", "ExpanderHeaderBorderBrush", "ExpanderContentBackground", "ExpanderContentBorderBrush" })
             expander.Resources[key] = clear;
         expander.Resources["ExpanderHeaderBorderThickness"] = new Thickness(0);
@@ -149,6 +150,8 @@ public sealed partial class SettingsWindow
         var body = new StackPanel();
         body.Children.Add(header); body.Children.Add(identity); body.Children.Add(note); body.Children.Add(rows);
         var root = new Border { Style = (Style)Root.Resources["SettingsGroup"], Padding = new Thickness(16, 14, 16, 8), Child = body };
+        _accountTitles[root] = service;
+        _accountImages[root] = logo;
         return new AccountCard { Logo = logo, Root = root, Picture = picture, Name = name, Email = email, Note = note, Action = action, Rows = rows };
     }
 
@@ -156,6 +159,7 @@ public sealed partial class SettingsWindow
     private Grid AccountRow(string glyph, string label, FrameworkElement value, TextBlock? help = null, params Button[] actions)
     {
         var row = new Grid { ColumnSpacing = 12, RowSpacing = 6, Padding = new Thickness(0, 10, 0, 10), BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = ThemeBrushes.Get("DividerStrokeColorDefaultBrush") };
+        _accountRows[row] = label;
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(24) });
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -290,8 +294,6 @@ public sealed partial class SettingsWindow
 
     private void BuildCliConnections(StackPanel accounts)
     {
-        accounts.Children.Add(GroupTitle(Localization.T("Suas IAs")));
-        accounts.Children.Add(Help("Conta, plano e chave de cada IA, lidos neste PC. \"Sair\" e \"Entrar\" usam os comandos oficiais de cada serviço; o estado é atualizado ao voltar a esta janela."));
         AddClaudeOrCodexCard(accounts, "claude", "Claude Code", "", "https://claude.ai/settings/account", "Conta Anthropic", "ANTHROPIC_API_KEY");
         AddClaudeOrCodexCard(accounts, "codex", "Codex", "chatgpt-estatico.svg", "https://chatgpt.com/#settings/Account", "Conta OpenAI", "OPENAI_API_KEY");
         AddGeminiCard(accounts);

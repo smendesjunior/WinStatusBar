@@ -7,6 +7,17 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.13.0] - 2026-12-22 · compilação 20261223012848
+
+### Novidades
+
+- As configurações agora têm uma barra lateral fixa, abas por assunto e busca com Ctrl+F. Permissões e plugins ganharam uma página própria, e as contas podem ser consultadas por serviço.
+- O seletor de IA reúne as opções de chat, API, aplicativos e sites de cada empresa, com as mesmas animações do menu Ações. O robô com visor colorido identifica o modo “Escolha por mim”.
+
+### Correções
+
+- Os cantos do campo de mensagem e da janela do chat agora são concêntricos, inclusive quando há avisos.
+
 ## [2.12.3] - 2026-12-22 · compilação 20261223004520
 
 ### Correções

@@ -69,7 +69,7 @@ public sealed partial class SettingsWindow
         var page = AddPage("models", Localization.T("Codex e modelos"),
             Localization.T("Verifique os modelos usados pela barra e pelo suplemento do Office."),
             "");
-        page.Children.Add(GroupTitle(Localization.T("Modelos")));
+        page.Children.Add(TopicTitle(Localization.T("Modelos")));
 
         // ------------------------------------------------------------ listas de modelos (barra e Codex)
         var check = BigButton("Verificar e atualizar modelos", accent: true);
@@ -87,7 +87,7 @@ public sealed partial class SettingsWindow
         listsCard.Children.Add(feedback);
         page.Children.Add(new Border { Style = (Style)Root.Resources["SettingsGroup"], Child = listsCard });
         // ------------------------------------------------------------ quando a cota do Codex acaba
-        page.Children.Add(GroupTitle(Localization.T("Quando a cota do Codex acabar")));
+        page.Children.Add(TopicTitle(Localization.T("Quando a cota do Codex acabar"), "Codex"));
         page.Children.Add(Group(
             Toggle(Localization.T("Continuar pela API"),
                 Localization.T("Ligado (padrão), o menu da cota do Codex mostra as conversas paradas pela cota e o botão Continuar pela API, que retoma cada uma pela sua chave da OpenAI, fora do app do Codex. Desligado, a seção e o acompanhamento somem; continuações em andamento seguem até terminar."),
@@ -142,7 +142,7 @@ public sealed partial class SettingsWindow
         repairCard.Children.Add(repairStatus);
         repairCard.Children.Add(repairResults);
         var repairBorder = new Border { Style = (Style)Root.Resources["SettingsGroup"], Child = repairCard };
-        page.Children.Add(GroupTitle(Localization.T("Corrigir problemas")));
+        page.Children.Add(TopicTitle(Localization.T("Corrigir problemas"), Localization.T("Reparos")));
         page.Children.Add(repairBorder);
 
 
@@ -277,7 +277,7 @@ public sealed partial class SettingsWindow
         repairAll.Click += async (_, _) => await RunRepairAsync(force: false);
         redoAll.Click += async (_, _) => await RunRepairAsync(force: true);
         // Menu "…" da barra › Corrigir problemas das IAs: abre esta página e já roda a correção.
-        _startRepair = () => { repairBorder.StartBringIntoView(); _ = RunRepairAsync(force: false); };
+        _startRepair = () => { SelectTopic(repairBorder); repairBorder.StartBringIntoView(); _ = RunRepairAsync(force: false); };
 
         check.Click += async (_, _) => await RunAsync("Verificando… Gemini e Copilot são lidos dos próprios sites (pode levar cerca de 1 minuto).", ["--verificar"], refreshBarLists: true);
     }

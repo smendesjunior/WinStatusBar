@@ -24,9 +24,9 @@ public class SettingsOrganizationTests
     private static string[] Partials() => Directory.GetFiles(Path.Combine(RepoSource.Root(), "src", "WinStatusBar", "Views"), "SettingsWindow*.cs");
 
     [Fact]
-    public void MenuHasNinePagesAndTheFooter()
+    public void MenuGroupsApplicationAiAndDevicePagesAndKeepsTheFooter()
     {
-        Assert.Equal(["system", "appearance", "accounts", "ai", "command", "models", "gpu", "connections", "clip"], SettingsNavigation.Menu);
+        Assert.Equal(["system", "appearance", "clip", "accounts", "command", "permissions", "ai", "models", "gpu", "connections"], SettingsNavigation.Menu);
         Assert.Equal("about", SettingsNavigation.Footer);
     }
 
@@ -38,6 +38,7 @@ public class SettingsOrganizationTests
     [InlineData("about", "about")]
     [InlineData("models", "models")]
     [InlineData("accounts", "accounts")]
+    [InlineData("permissions", "permissions")]
     [InlineData("nao-existe", "system")]
     [InlineData(null, "system")]
     public void OldPageNamesStillLeadSomewhere(string? asked, string shown) => Assert.Equal(shown, SettingsNavigation.Resolve(asked));

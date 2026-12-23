@@ -6,9 +6,7 @@ using WinStatusBar.Views.Panels;
 namespace WinStatusBar.Views;
 
 /// <summary>
-/// Páginas das Configurações montadas em código e a ordem do menu (SettingsNavigation). Organização de 11/11/2026:
-/// Geral · Barra e aparência · IAs e contas · Cotas e tarefas · Chat da barra · Codex e modelos · Hardware ·
-/// Rede e bateria · Área de transferência e, no rodapé, Sobre e suporte.
+/// Páginas montadas em código. SettingsNavigation define a ordem da barra lateral e BuildTopics agrupa as abas.
 /// Cada grupo montado em código entra num painel com nome declarado no XAML (ShortcutsHost, AiOrderHost…) ou numa
 /// página criada por AddPage; nada é localizado por posição nem pelo texto do título.
 /// </summary>
@@ -49,7 +47,8 @@ public sealed partial class SettingsWindow
         var clear = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
         Root.Resources["ExpanderChevronBackground"] = clear;
         Root.Resources["ExpanderChevronBorderBrush"] = clear;
-        AddPage("accounts", Localization.T("IAs e contas"), Localization.T("Entre nas suas IAs, guarde as chaves de API e veja os conectores e plugins de cada uma."), "");
+        AddPage("accounts", Localization.T("IAs e contas"), Localization.T("Selecione um serviço para gerenciar sua conta, assinatura ou chave de API."), "");
+        AddPage("permissions", Localization.T("Permissões e plugins"), Localization.T("Escolha o que a IA pode fazer no computador e quais serviços ela pode usar."), "\uE72E");
         BuildNetworkAndBatteryPage();
     }
 

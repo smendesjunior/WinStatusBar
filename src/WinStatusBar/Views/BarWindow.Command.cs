@@ -502,13 +502,10 @@ public sealed partial class BarWindow
         return _agentLogos[file] = logo;
     }
 
-    /// <summary>Ícone de menu com o logo da IA; sem logo disponível, o glifo informado.</summary>
-    private static IconElement LogoIcon(ImageSource? logo, string glyph)
-        => logo is null ? new FontIcon { Glyph = glyph } : new ImageIcon { Source = logo, Width = 16, Height = 16 };
-
     /// <summary>Ícone de cada IA: Claude, OpenAI (Codex/ChatGPT), Gemini, IA local; em "API", o do serviço conectado.</summary>
     private ImageSource? DestinationImage(string key) => key switch
     {
+        "auto" => AgentLogo("auto.svg"),
         "claude" or ClaudeChat => VM.ClaudeIcon,
         "codex" or ChatGpt or ChatGptWork => VM.CodexIcon,
         QiraChat => AgentLogo("qira.svg"),
@@ -530,7 +527,7 @@ public sealed partial class BarWindow
         ImageSource? img = DestinationImage(key);
         ThemeIcon.SetSource(_destIcon, img);
         _destIcon.Visibility = img is null ? Visibility.Collapsed : Visibility.Visible;
-        _destGlyph.Glyph = key switch { "auto" => "\uE945", "api" => "", "local" => "", _ => "" };
+        _destGlyph.Glyph = key switch { "api" => "", "local" => "", _ => "" };
         _destGlyph.Visibility = img is null ? Visibility.Visible : Visibility.Collapsed;
         if (_targetIcon is not null && _targetGlyph is not null)
         {
@@ -574,8 +571,8 @@ public sealed partial class BarWindow
         var body = new Grid { MaxWidth = ChatWidth, HorizontalAlignment = HorizontalAlignment.Stretch };
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // cabeçalho
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });   // conversa
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // campo
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // aviso
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                        // campo
 
         // Cabeçalho: nova conversa · destino · projeto ……… histórico · continuar no app · fechar.
         var header = new Grid { ColumnSpacing = 6, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
@@ -689,15 +686,15 @@ public sealed partial class BarWindow
             Padding = new Thickness(17, 16, 17, 16), Child = composer,
         };
         _composerCard = composerCard;
-        Grid.SetRow(composerCard, 2);
+        Grid.SetRow(composerCard, 3);
         body.Children.Add(composerCard);
         _bodyGlow = new ChatGlowLayer(body);
         _bodyGlow.Add(composerCard, ChatGlowLayer.Kind.Card);
 
         _note = PanelKit.Caption(string.Empty, 11);
-        _note.Margin = new Thickness(6, 11, 6, 1);
+        _note.Margin = new Thickness(6, 12, 6, 0);
         _note.Visibility = Visibility.Collapsed;
-        Grid.SetRow(_note, 3);
+        Grid.SetRow(_note, 2);
         body.Children.Add(_note);
 
         // Altura natural = partes fixas + conteúdo inteiro da conversa (o ScrollViewer mede a lista sem limite de altura).
@@ -868,7 +865,7 @@ public sealed partial class BarWindow
         var targetIconHost = new Grid { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
         targetIconHost.Children.Add(_targetGlyph); targetIconHost.Children.Add(_targetIcon);
         ((Grid)_targetButton.Content).Children.Insert(0, targetIconHost);
-        _targetButton.Flyout = BuildTargetMenu();
+        _targetButton.Flyout = ChatDestinationPicker.Create(BuildTargetMenu);
 
         _projectText = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 80, TextTrimming = TextTrimming.CharacterEllipsis, Foreground = PanelKit.Res("TextFillColorSecondaryBrush") };
         _projectButton = TextDropButton(_projectText, L.T("Projeto (pasta de trabalho)"));
@@ -941,91 +938,104 @@ public sealed partial class BarWindow
         return bar;
     }
 
-    private MenuFlyout BuildTargetMenu()
+    private ChatDestinationPicker BuildTargetMenu()
     {
-        var menu = new MenuFlyout();
-        PopupMaterial.Apply(menu); ChatFluentSkin.RoundMenu(menu);
-        menu.Opening += (_, _) =>
-        {
-            menu.Items.Clear();
-            string current = DestinationKey();
-            var settings = _settings.Current;
-            string? apiProvider = AdditionalAiAccounts.Providers.FirstOrDefault(p => p.Resource == settings.ApiCredentialResource)?.Id;
-            RadioMenuFlyoutItem Item(string text, ImageSource? logo, string glyph, bool isChecked, Action click)
-            {
-                // Logo oficial de cada IA (Claude, OpenAI, Gemini, Ollama…); glifo só quando não há logo.
-                var item = new RadioMenuFlyoutItem { Text = text, GroupName = "dest", IsChecked = isChecked, Icon = LogoIcon(logo, glyph) };
-                item.Click += (_, _) => click();
-                menu.Items.Add(item);
-                return item;
-            }
-            void Add(string key, string glyph) => Item(DestinationName(key), DestinationImage(key), glyph, key == current, () => SelectDestination(key));
-            void SwitchApi(AdditionalAiAccounts.Provider provider)
-            {
-                if (current == "api" && apiProvider == provider.Id) { SelectDestination("api"); return; }
-                // A conversa continua: o envio trata a outra conta de API como troca de IA (histórico vai junto).
-                AdditionalAiAccounts.Activate(settings, provider); _catalogs.Remove(T.Api); SaveSettingsQuietly(); SelectDestination("api"); UpdateTargetUi();
-            }
+        var menu = new ChatDestinationPicker();
+        string current = DestinationKey();
+        var settings = _settings.Current;
+        string? apiProvider = AdditionalAiAccounts.Providers.FirstOrDefault(p => p.Resource == settings.ApiCredentialResource)?.Id;
 
-            Add("auto", ""); Add("claude", ""); Add("codex", "");
-            // Gemini: um único bloco com os dois métodos de autenticação (conta Google do CLI ou chave do AI Studio).
-            bool geminiCli = WinStatusBar.Core.Ai.Gemini.GeminiCli.Find() is not null;
-            bool geminiKey = ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null;
-            var geminiLogo = AgentLogo("gemini.svg");
-            if (geminiCli)
-                Item("Gemini · " + L.T("conta Google"), geminiLogo, "", current == "gemini" && settings.GeminiAuth != "api", () => SelectGemini("login"));
-            if (geminiKey)
-                Item("Gemini · " + L.T("chave de API"), geminiLogo, "",
-                    current == "gemini" && settings.GeminiAuth == "api" || current == "api" && apiProvider == "gemini",
-                    () => { if (geminiCli) SelectGemini("api"); else SwitchApi(AdditionalAiAccounts.Gemini); });
-            if (!geminiCli && !geminiKey)
-            {
-                var setup = new MenuFlyoutItem { Text = "Gemini · " + L.T("configurar…"), Icon = LogoIcon(geminiLogo, "") };
-                setup.Click += (_, _) => App.Current.ShowSettings(page: "accounts");
-                menu.Items.Add(setup);
-            }
-            // Só IAs configuradas: Copilot com login feito na barra; IA local com servidor ativo (ou já escolhida).
-            if (CopilotWebSession.SignedIn || current == "copilot") Add("copilot", "");
-            Item(DeepSeekWebSession.SignedIn ? "DeepSeek Chat" : "DeepSeek Chat · entrar…",
-                AgentLogo("deepseek.svg"), "", current == "deepseek-chat", () =>
-                {
-                    SelectDestination("deepseek-chat");
-                    if (!DeepSeekWebSession.SignedIn) DeepSeekWebSession.ShowSignIn();
-                }).IsEnabled = !_running;
-            if (AntigravityQuotaSession.Installed && AntigravityQuotaSession.Current?.SignedIn != false || current == "antigravity") Add("antigravity", "");
-            if (_hub.Local.ServerDisplay is not null || current == "local") Add("local", "");
-            if (QiraAppBridge.IsInstalled && settings.QiraEnabled || current == QiraChat) Add(QiraChat, "");
-            // Outras APIs configuradas (chave salva): uma linha por serviço, sem repetir o destino "API".
-            foreach (var provider in AdditionalAiAccounts.Configured().Where(p => p.Id != "gemini"))
-            {
-                var p = provider;
-                Item(p.Id == "deepseek" ? "DeepSeek · API" : p.Name, AgentLogo(p.Id + ".svg"), "", current == "api" && apiProvider == p.Id, () => SwitchApi(p)).IsEnabled = !_running;
-            }
-            // APIs próprias cadastradas: uma linha por API, com o nome dado pela pessoa.
-            AdditionalAiAccounts.MigrateCustom(settings);
-            foreach (var custom in settings.CustomApis)
-            {
-                var api = custom;
-                bool active = current == "api" && settings.ApiCredentialResource == api.Resource;
-                Item(string.IsNullOrWhiteSpace(api.Name) ? L.T("API própria") : api.Name, null, "\uE774", active, () =>
-                {
-                    if (active) { SelectDestination("api"); return; }
-                    AdditionalAiAccounts.ActivateCustom(settings, api); settings.CommandTarget = "api"; // a conversa continua com a outra API
-                    _catalogs.Remove(T.Api); SaveSettingsQuietly(); SelectDestination("api"); UpdateTargetUi();
-                }).IsEnabled = !_running;
-            }
-            menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(new MenuFlyoutItem { Text = L.T("Abre no aplicativo oficial"), IsEnabled = false });
-            Add(ClaudeChat, ""); Add(ChatGpt, ""); Add(ChatGptWork, "");
-            var sites = new MenuFlyoutSubItem { Text = L.T("Sites oficiais"), Icon = new FontIcon { Glyph = "" } };
-            foreach (var provider in AdditionalAiAccounts.Providers)
-            {
-                var site = new MenuFlyoutItem { Text = provider.Name + " ↗", Icon = LogoIcon(AgentLogo(provider.Id + ".svg"), "") };
-                site.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri(provider.Website));
-                sites.Items.Add(site);
-            }
-            menu.Items.Add(sites);
+        ChatDestinationPicker.Choice Destination(string key, string glyph = "\uE99A") =>
+            new(DestinationName(key), DestinationImage(key), glyph, key == current, () => SelectDestination(key))
+            { Company = Company(key) };
+
+        static string Company(string key) => key switch
+        {
+            "codex" or ChatGpt or ChatGptWork => "OpenAI",
+            "claude" or ClaudeChat => "Anthropic",
+            "gemini" or "antigravity" => "Google",
+            "deepseek" or "deepseek-chat" => "DeepSeek",
+            "copilot" => "Microsoft",
+            "grok" => "xAI",
+            QiraChat => "Lenovo",
+            "local" => L.T("IA local"),
+            _ => L.T("API própria")
         };
+
+        void SwitchApi(AdditionalAiAccounts.Provider provider)
+        {
+            if (current == "api" && apiProvider == provider.Id) { SelectDestination("api"); return; }
+            AdditionalAiAccounts.Activate(settings, provider);
+            _catalogs.Remove(T.Api);
+            SaveSettingsQuietly();
+            SelectDestination("api");
+            UpdateTargetUi();
+        }
+
+        menu.Automatic = Destination("auto");
+        menu.Chat.Add(Destination("claude"));
+        menu.Chat.Add(Destination("codex"));
+        if (CopilotWebSession.SignedIn || current == "copilot") menu.Chat.Add(Destination("copilot", "\uE8BD"));
+        menu.Chat.Add(new(DeepSeekWebSession.SignedIn ? "DeepSeek Chat" : "DeepSeek Chat · " + L.T("entrar…"),
+            AgentLogo("deepseek.svg"), "\uE774", current == "deepseek-chat", () =>
+            {
+                SelectDestination("deepseek-chat");
+                if (!DeepSeekWebSession.SignedIn) DeepSeekWebSession.ShowSignIn();
+            }, !_running) { Company = Company("deepseek") });
+        if (_hub.Local.ServerDisplay is not null || current == "local") menu.Chat.Add(Destination("local"));
+        if (QiraAppBridge.IsInstalled && settings.QiraEnabled || current == QiraChat) menu.Chat.Add(Destination(QiraChat));
+
+        // As duas sessões do Gemini continuam independentes dentro do grupo Google.
+        bool geminiCli = WinStatusBar.Core.Ai.Gemini.GeminiCli.Find() is not null;
+        bool geminiKey = ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null;
+        var geminiLogo = AgentLogo("gemini.svg");
+        if (geminiCli)
+            menu.Chat.Add(new("Gemini · " + L.T("conta Google"), geminiLogo, "\uE99A",
+                current == "gemini" && settings.GeminiAuth != "api", () => SelectGemini("login")) { Company = Company("gemini") });
+        if (geminiKey)
+            menu.Chat.Add(new("Gemini · " + L.T("chave de API"), geminiLogo, "\uE99A",
+                current == "gemini" && settings.GeminiAuth == "api" || current == "api" && apiProvider == "gemini",
+                () => { if (geminiCli) SelectGemini("api"); else SwitchApi(AdditionalAiAccounts.Gemini); }) { Company = Company("gemini") });
+        if (!geminiCli && !geminiKey)
+            menu.Chat.Add(new("Gemini · " + L.T("configurar…"), geminiLogo, "\uE99A", false, () => App.Current.ShowSettings(page: "gemini")) { Company = Company("gemini") });
+
+        if (AntigravityQuotaSession.Installed && AntigravityQuotaSession.Current?.SignedIn != false || current == "antigravity")
+            menu.Chat.Add(Destination("antigravity"));
+
+        foreach (var provider in AdditionalAiAccounts.Configured().Where(p => p.Id != "gemini"))
+            menu.Apis.Add(new(provider.Name + " · API", AgentLogo(provider.Id + ".svg"), "\uE774",
+                current == "api" && apiProvider == provider.Id, () => SwitchApi(provider), !_running) { Company = Company(provider.Id) });
+
+        AdditionalAiAccounts.MigrateCustom(settings);
+        foreach (var api in settings.CustomApis)
+        {
+            bool active = current == "api" && settings.ApiCredentialResource == api.Resource;
+            string providerKey = Uri.TryCreate(api.BaseUrl, UriKind.Absolute, out var endpoint) ? endpoint.Host switch
+            {
+                "api.openai.com" => "codex",
+                "api.anthropic.com" => "claude",
+                "api.deepseek.com" => "deepseek-chat",
+                "generativelanguage.googleapis.com" => "gemini",
+                "api.x.ai" => "grok",
+                _ => "custom"
+            } : "custom";
+            menu.Apis.Add(new(string.IsNullOrWhiteSpace(api.Name) ? L.T("API própria") : api.Name, DestinationImage(providerKey), "\uE774", active, () =>
+            {
+                if (active) { SelectDestination("api"); return; }
+                AdditionalAiAccounts.ActivateCustom(settings, api);
+                settings.CommandTarget = "api";
+                _catalogs.Remove(T.Api);
+                SaveSettingsQuietly();
+                SelectDestination("api");
+                UpdateTargetUi();
+            }, !_running) { Company = Company(providerKey) });
+        }
+        menu.Apps.Add(Destination(ClaudeChat));
+        menu.Apps.Add(Destination(ChatGpt));
+        menu.Apps.Add(Destination(ChatGptWork));
+        foreach (var provider in AdditionalAiAccounts.Providers)
+            menu.Sites.Add(new(provider.Name, AgentLogo(provider.Id + ".svg"), "\uE774", false,
+                async () => await Windows.System.Launcher.LaunchUriAsync(new Uri(provider.Website))) { Company = Company(provider.Id) });
         return menu;
     }
 

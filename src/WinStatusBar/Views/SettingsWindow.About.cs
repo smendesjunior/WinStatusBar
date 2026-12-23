@@ -51,7 +51,7 @@ public sealed partial class SettingsWindow
         {
             try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dataFolder + "\"") { UseShellExecute = true }); } catch { }
         });
-        page.Children.Add(GroupTitle(Localization.T("Suporte")));
+        page.Children.Add(TopicTitle(Localization.T("Suporte")));
         page.Children.Add(Group(
             Row("Contato", "Dúvidas, sugestões e relatos de problemas.", mail),
             Row(Localization.T("Relatar um problema"), "Copie a versão e o sistema para enviar junto do relato, ou abra a pasta com o registro (log) do aplicativo.", Buttons(copy, openData)),
@@ -63,7 +63,7 @@ public sealed partial class SettingsWindow
         page.Children.Add(DiagnosticsPage);
 
         // ---- Sobre: ícone, nome, versão e descrição; autor; sistema; créditos.
-        page.Children.Add(GroupTitle(Localization.T("Sobre")));
+        page.Children.Add(TopicTitle(Localization.T("Sobre")));
         var header = new Grid { ColumnSpacing = 16, Padding = new Thickness(16) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition());

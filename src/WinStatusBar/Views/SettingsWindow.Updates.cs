@@ -36,7 +36,7 @@ public sealed partial class SettingsWindow
         string help = AppUpdater.SourceKind == UpdateSourceKind.Local
             ? "Procura novas versões sozinha a cada 15 minutos, pela pasta local Instalador, e se atualiza sem pedir administrador."
             : "Procura novas versões sozinha a cada 15 minutos, pelo GitHub, e se atualiza sem pedir administrador.";
-        page.Children.Add(GroupTitle(Localization.T("Atualizações")));
+        page.Children.Add(TopicTitle(Localization.T("Atualizações")));
         page.Children.Add(Group(
             Row(Localization.T("Versão instalada"), null, new TextBlock { Text = build is { Length: 14 } ? $"{version} · compilação {build}" : $"{version} · compilação local", TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }),
             Row(Localization.T("Novas versões"), help, panel)));

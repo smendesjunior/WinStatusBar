@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Collections.ObjectModel;
 using WinStatusBar.ViewModels;
 using System.Text;
@@ -77,6 +77,8 @@ public sealed partial class SettingsWindow : Window
         LoadValues();
         _loading = true;
         BuildExtraSettings();
+        BuildTopics();
+        BuildSettingsIndex();
         _loading = false;
         _saveTimer = DispatcherQueue.CreateTimer();
         _saveTimer.Interval = TimeSpan.FromMilliseconds(400);
@@ -120,12 +122,14 @@ public sealed partial class SettingsWindow : Window
     /// </summary>
     public void ShowPage(string tag)
     {
-        string page = SettingsNavigation.Resolve(tag);
+        string page = tag == "gemini" ? "accounts" : SettingsNavigation.Resolve(tag);
         if (NavItems().FirstOrDefault(i => (string)i.Tag == page) is not { } item) return;
         if (!ReferenceEquals(Nav.SelectedItem, item)) Nav.SelectedItem = item;
         else if (page == SettingsNavigation.Footer) RefreshDiagnostics();
-        FrameworkElement? section = tag switch { "diagnostics" => DiagnosticsPage, "shortcuts" => ShortcutsHost, "battery" => _batterySection, _ => null };
+        FrameworkElement? section = tag switch { "gemini" => _accountTitles.FirstOrDefault(p => p.Value == "Gemini").Key, "diagnostics" => DiagnosticsPage, "shortcuts" => ShortcutsHost, "battery" => _batterySection, _ => null };
         // Depois da troca de página (que volta a rolagem ao topo), leva o grupo pedido para a vista.
+        if (section is not null) SelectTopic(section);
+        else if (_topics.TryGetValue(page, out var tabs)) tabs(0);
         if (section is not null)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => section.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false }));
     }
@@ -512,7 +516,19 @@ public sealed partial class SettingsWindow : Window
 
     private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (Nav is not null) Nav.PaneDisplayMode = e.NewSize.Width < 860 ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Left;
+        if (SettingsSearch is not null)
+        {
+            SettingsSearch.Width = Math.Clamp(e.NewSize.Width - 390, 214, 384);
+            SettingsSearch.PlaceholderText = Localization.T("Pesquisar configurações") + (SettingsSearch.Width >= 320 ? "  ·  Ctrl+F" : "");
+        }
+        if (Nav is null) return;
+        var mode = e.NewSize.Width < 890 ? NavigationViewPaneDisplayMode.LeftCompact : NavigationViewPaneDisplayMode.Left;
+        if (Nav.PaneDisplayMode != mode)
+        {
+            Nav.IsPaneToggleButtonVisible = mode == NavigationViewPaneDisplayMode.LeftCompact;
+            Nav.PaneDisplayMode = mode;
+            Nav.IsPaneOpen = mode == NavigationViewPaneDisplayMode.Left;
+        }
     }
 
     private void UpdateCaptionTheme()
@@ -542,9 +558,10 @@ public sealed partial class SettingsWindow : Window
 
     private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (_loading) return;
+        if (_loading || args.SelectedItem is not NavigationViewItem item || item.Tag is not string tag) return;
         FlushPendingSave();
-        string tag = (args.SelectedItem as NavigationViewItem)?.Tag as string ?? "system";
+        _navigationRevision++;
+        _locationMarker.Visibility = Visibility.Collapsed;
         _visiblePage = tag;
         foreach (var pair in _organizedPages) pair.Value.Visibility = pair.Key == tag ? Visibility.Visible : Visibility.Collapsed;
         AppearancePage.Visibility = tag == "appearance" ? Visibility.Visible : Visibility.Collapsed;
@@ -560,6 +577,7 @@ public sealed partial class SettingsWindow : Window
         if (tag == "ai") UpdateClaudeQuotaText();
         if (tag == "connections") _refreshPower?.Invoke();
         PageScroll.ChangeView(null, 0, null, true);
+        if (_topics.TryGetValue(tag, out var tabs)) tabs(0);
     }
 
     private void OnInstallClaude(object sender, RoutedEventArgs e)

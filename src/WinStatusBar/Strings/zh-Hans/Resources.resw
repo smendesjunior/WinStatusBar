@@ -4306,7 +4306,7 @@ Claude 5h {4} · 7d {5}</value>
     <value>请在 设置 › AI 与账户 › Gemini › 登录 中使用 Google 账户登录</value>
   </data>
   <data name="ChatBar.Content" xml:space="preserve">
-    <value>栏内聊天</value>
+    <value>聊天和语音</value>
   </data>
   <data name="SettingsNoticesTitle.Text" xml:space="preserve">
     <value>通知</value>
@@ -4844,5 +4844,83 @@ Claude 5h {4} · 7d {5}</value>
   </data>
   <data name="SAD781C188EE89792" xml:space="preserve">
     <value>你可以修改自动生成的名称。</value>
+  </data>
+  <data name="SB064A5322AD70E60" xml:space="preserve">
+    <value>登录…</value>
+  </data>
+  <data name="S8CE0A3342F3E054C" xml:space="preserve">
+    <value>搜索设置</value>
+  </data>
+  <data name="S02524E478ABA656E" xml:space="preserve">
+    <value>人工智能</value>
+  </data>
+  <data name="S164100C936BAD4F4" xml:space="preserve">
+    <value>未找到设置</value>
+  </data>
+  <data name="SF5CDC56D0940AB81" xml:space="preserve">
+    <value>请尝试其他关键词</value>
+  </data>
+  <data name="SFB497BD7E93D9C48" xml:space="preserve">
+    <value>新对话</value>
+  </data>
+  <data name="SFF8D0FB84C4DE7F1" xml:space="preserve">
+    <value>权限与插件</value>
+  </data>
+  <data name="S89EE2209696671E4" xml:space="preserve">
+    <value>选择人工智能可以在电脑上执行的操作及可使用的服务。</value>
+  </data>
+  <data name="S6547D1CDD44BA56A" xml:space="preserve">
+    <value>已安装</value>
+  </data>
+  <data name="SCB94C4B7DB15F922" xml:space="preserve">
+    <value>电脑访问权限</value>
+  </data>
+  <data name="SC9566CA43BDCC78F" xml:space="preserve">
+    <value>语音</value>
+  </data>
+  <data name="SFB0CE766AE844A53" xml:space="preserve">
+    <value>限制</value>
+  </data>
+  <data name="SB378FF747EC2CFBA" xml:space="preserve">
+    <value>修复</value>
+  </data>
+  <data name="S23ECCE63EAEA0424" xml:space="preserve">
+    <value>应用</value>
+  </data>
+  <data name="S35CD6BF40E33B973" xml:space="preserve">
+    <value>计算机</value>
+  </data>
+  <data name="S35F45FF2EBD04F56" xml:space="preserve">
+    <value>栏项目</value>
+  </data>
+  <data name="S51879CE232590AE0" xml:space="preserve">
+    <value>监控</value>
+  </data>
+  <data name="SEF3C1DFF46095415" xml:space="preserve">
+    <value>配额</value>
+  </data>
+  <data name="S4B2B8ACE4D3742F1" xml:space="preserve">
+    <value>任务</value>
+  </data>
+  <data name="S36E168ED8DD3220D" xml:space="preserve">
+    <value>面板</value>
+  </data>
+  <data name="S27964DE71AE4BF19" xml:space="preserve">
+    <value>高级</value>
+  </data>
+  <data name="SB50CA7215E5E1B4A" xml:space="preserve">
+    <value>聊天和语音</value>
+  </data>
+  <data name="S4EF3F2F083E0E8BD" xml:space="preserve">
+    <value>选择服务来管理帐户、订阅或 API 密钥。</value>
+  </data>
+  <data name="S91AD8906CE289F18" xml:space="preserve">
+    <value>调整快捷方式、新对话默认设置和聊天记录。</value>
+  </data>
+  <data name="S37F2F60622B2D390" xml:space="preserve">
+    <value>插件和连接器</value>
+  </data>
+  <data name="S47D0D13EDD78AD0C" xml:space="preserve">
+    <value>新对话默认开启网络搜索。可在聊天中关闭。</value>
   </data>
 </root>

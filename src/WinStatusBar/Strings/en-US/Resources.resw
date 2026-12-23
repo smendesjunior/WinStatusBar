@@ -4306,7 +4306,7 @@ Source: {0} · {1:HH:mm}</value>
     <value>Sign in with your Google account in Settings › AIs and accounts › Gemini › Sign in</value>
   </data>
   <data name="ChatBar.Content" xml:space="preserve">
-    <value>Bar chat</value>
+    <value>Chat and voice</value>
   </data>
   <data name="SettingsNoticesTitle.Text" xml:space="preserve">
     <value>Notices</value>
@@ -4844,5 +4844,83 @@ Source: {0} · {1:HH:mm}</value>
   </data>
   <data name="SAD781C188EE89792" xml:space="preserve">
     <value>You can edit this automatic name.</value>
+  </data>
+  <data name="SB064A5322AD70E60" xml:space="preserve">
+    <value>sign in…</value>
+  </data>
+  <data name="S8CE0A3342F3E054C" xml:space="preserve">
+    <value>Search settings</value>
+  </data>
+  <data name="S02524E478ABA656E" xml:space="preserve">
+    <value>Artificial intelligence</value>
+  </data>
+  <data name="S164100C936BAD4F4" xml:space="preserve">
+    <value>No settings found</value>
+  </data>
+  <data name="SF5CDC56D0940AB81" xml:space="preserve">
+    <value>Try another term</value>
+  </data>
+  <data name="SFB497BD7E93D9C48" xml:space="preserve">
+    <value>New conversations</value>
+  </data>
+  <data name="SFF8D0FB84C4DE7F1" xml:space="preserve">
+    <value>Permissions and plugins</value>
+  </data>
+  <data name="S89EE2209696671E4" xml:space="preserve">
+    <value>Choose what AI can do on your computer and which services it can use.</value>
+  </data>
+  <data name="S6547D1CDD44BA56A" xml:space="preserve">
+    <value>Installed</value>
+  </data>
+  <data name="SCB94C4B7DB15F922" xml:space="preserve">
+    <value>PC access</value>
+  </data>
+  <data name="SC9566CA43BDCC78F" xml:space="preserve">
+    <value>Voice</value>
+  </data>
+  <data name="SFB0CE766AE844A53" xml:space="preserve">
+    <value>Limits</value>
+  </data>
+  <data name="SB378FF747EC2CFBA" xml:space="preserve">
+    <value>Repairs</value>
+  </data>
+  <data name="S23ECCE63EAEA0424" xml:space="preserve">
+    <value>Application</value>
+  </data>
+  <data name="S35CD6BF40E33B973" xml:space="preserve">
+    <value>Computer</value>
+  </data>
+  <data name="S35F45FF2EBD04F56" xml:space="preserve">
+    <value>Bar items</value>
+  </data>
+  <data name="S51879CE232590AE0" xml:space="preserve">
+    <value>Monitoring</value>
+  </data>
+  <data name="SEF3C1DFF46095415" xml:space="preserve">
+    <value>Quotas</value>
+  </data>
+  <data name="S4B2B8ACE4D3742F1" xml:space="preserve">
+    <value>Tasks</value>
+  </data>
+  <data name="S36E168ED8DD3220D" xml:space="preserve">
+    <value>Panels</value>
+  </data>
+  <data name="S27964DE71AE4BF19" xml:space="preserve">
+    <value>Advanced</value>
+  </data>
+  <data name="SB50CA7215E5E1B4A" xml:space="preserve">
+    <value>Chat and voice</value>
+  </data>
+  <data name="S4EF3F2F083E0E8BD" xml:space="preserve">
+    <value>Select a service to manage your account, subscription or API key.</value>
+  </data>
+  <data name="S91AD8906CE289F18" xml:space="preserve">
+    <value>Manage shortcuts, new conversation defaults and chat history.</value>
+  </data>
+  <data name="S37F2F60622B2D390" xml:space="preserve">
+    <value>Plugins and connectors</value>
+  </data>
+  <data name="S47D0D13EDD78AD0C" xml:space="preserve">
+    <value>Start new conversations with web search enabled. You can turn it off in the chat.</value>
   </data>
 </root>

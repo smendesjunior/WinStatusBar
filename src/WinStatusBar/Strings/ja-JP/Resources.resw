@@ -4306,7 +4306,7 @@ Claude 5h {4} · 7d {5}</value>
     <value>設定 › AI とアカウント › Gemini › サインイン で Google アカウントにサインインしてください</value>
   </data>
   <data name="ChatBar.Content" xml:space="preserve">
-    <value>バーのチャット</value>
+    <value>チャットと音声</value>
   </data>
   <data name="SettingsNoticesTitle.Text" xml:space="preserve">
     <value>通知</value>
@@ -4844,5 +4844,83 @@ Claude 5h {4} · 7d {5}</value>
   </data>
   <data name="SAD781C188EE89792" xml:space="preserve">
     <value>自動生成された名前は編集できます。</value>
+  </data>
+  <data name="SB064A5322AD70E60" xml:space="preserve">
+    <value>ログイン…</value>
+  </data>
+  <data name="S8CE0A3342F3E054C" xml:space="preserve">
+    <value>設定を検索</value>
+  </data>
+  <data name="S02524E478ABA656E" xml:space="preserve">
+    <value>人工知能</value>
+  </data>
+  <data name="S164100C936BAD4F4" xml:space="preserve">
+    <value>設定が見つかりません</value>
+  </data>
+  <data name="SF5CDC56D0940AB81" xml:space="preserve">
+    <value>別のキーワードをお試しください</value>
+  </data>
+  <data name="SFB497BD7E93D9C48" xml:space="preserve">
+    <value>新しい会話</value>
+  </data>
+  <data name="SFF8D0FB84C4DE7F1" xml:space="preserve">
+    <value>権限とプラグイン</value>
+  </data>
+  <data name="S89EE2209696671E4" xml:space="preserve">
+    <value>AI が PC で実行できる操作と使用できるサービスを選びます。</value>
+  </data>
+  <data name="S6547D1CDD44BA56A" xml:space="preserve">
+    <value>インストール済み</value>
+  </data>
+  <data name="SCB94C4B7DB15F922" xml:space="preserve">
+    <value>PC へのアクセス</value>
+  </data>
+  <data name="SC9566CA43BDCC78F" xml:space="preserve">
+    <value>音声</value>
+  </data>
+  <data name="SFB0CE766AE844A53" xml:space="preserve">
+    <value>上限</value>
+  </data>
+  <data name="SB378FF747EC2CFBA" xml:space="preserve">
+    <value>修復</value>
+  </data>
+  <data name="S23ECCE63EAEA0424" xml:space="preserve">
+    <value>アプリ</value>
+  </data>
+  <data name="S35CD6BF40E33B973" xml:space="preserve">
+    <value>コンピューター</value>
+  </data>
+  <data name="S35F45FF2EBD04F56" xml:space="preserve">
+    <value>バーの項目</value>
+  </data>
+  <data name="S51879CE232590AE0" xml:space="preserve">
+    <value>監視</value>
+  </data>
+  <data name="SEF3C1DFF46095415" xml:space="preserve">
+    <value>クォータ</value>
+  </data>
+  <data name="S4B2B8ACE4D3742F1" xml:space="preserve">
+    <value>タスク</value>
+  </data>
+  <data name="S36E168ED8DD3220D" xml:space="preserve">
+    <value>パネル</value>
+  </data>
+  <data name="S27964DE71AE4BF19" xml:space="preserve">
+    <value>詳細設定</value>
+  </data>
+  <data name="SB50CA7215E5E1B4A" xml:space="preserve">
+    <value>チャットと音声</value>
+  </data>
+  <data name="S4EF3F2F083E0E8BD" xml:space="preserve">
+    <value>アカウント、サブスクリプション、API キーを管理するサービスを選択します。</value>
+  </data>
+  <data name="S91AD8906CE289F18" xml:space="preserve">
+    <value>ショートカット、新しい会話の既定値、チャット履歴を設定します。</value>
+  </data>
+  <data name="S37F2F60622B2D390" xml:space="preserve">
+    <value>プラグインとコネクタ</value>
+  </data>
+  <data name="S47D0D13EDD78AD0C" xml:space="preserve">
+    <value>新しい会話でウェブ検索を有効にします。チャットでオフにできます。</value>
   </data>
 </root>

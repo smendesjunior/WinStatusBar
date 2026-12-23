@@ -7,6 +7,17 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.13.0] - 2026-12-22 · build 20261223012848
+
+### Added
+
+- Settings now has a fixed sidebar, tabs by topic and Ctrl+F search. Permissions and plugins have their own page, and accounts are grouped by service.
+- The AI picker groups chat, API, app and website options by company and uses the same animations as the Actions menu. A robot with a colorful visor identifies the automatic AI picker.
+
+### Fixed
+
+- The chat frame and message field now have concentric corners, including when a notice is visible.
+
 ## [2.12.3] - 2026-12-22 · build 20261223004520
 
 ### Fixed
