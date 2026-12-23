@@ -667,6 +667,7 @@ public sealed partial class BarWindow
         _panelInput.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_panelInput, L.T("Mensagem para a IA"));
         _panelInput.Paste += OnComposerPaste;
+        _ = new ChatTextSelection(_panelInput);
         _panelInput.TextChanged += (_, _) => { UpdateSendIcon(); RefreshPluginSuggestions(); };
         // PreviewKeyDown, não KeyDown: com AcceptsReturn o TextBox consome o Enter (vira quebra de linha)
         // e o KeyDown nunca chega aqui. Enter envia; Shift+Enter continua quebrando a linha.
@@ -2032,7 +2033,9 @@ public sealed partial class BarWindow
     {
         prompt = VisiblePrompt(prompt);
         var content = new StackPanel { Spacing = 6 };
-        content.Children.Add(new TextBlock { Text = prompt, FontSize = MarkdownView.BodyFontSize, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        var message = new TextBlock { Text = prompt, FontSize = MarkdownView.BodyFontSize, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        _ = new ChatTextSelection(message);
+        content.Children.Add(message);
         if (attachments.Count > 0)
         {
             // Anexos como ícone + nome legível (nunca o nome interno do arquivo, como "d8b1…png").
@@ -2382,6 +2385,7 @@ public sealed partial class BarWindow
         private readonly string _label;
         private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
         private string _raw = string.Empty;
+        private string? _rendered;
         private bool _dirty, _ended;
         private readonly Microsoft.UI.Dispatching.DispatcherQueue _queue;
         // Andamento enquanto a IA trabalha.
@@ -2423,10 +2427,20 @@ public sealed partial class BarWindow
             footer.Children.Add(_meta); footer.Children.Add(copy);
             Root.Children.Add(_header);
             Root.Children.Add(_content);
+            _ = new ChatTextSelection(_content, () => _rendered ?? string.Empty);
             Root.Children.Add(footer);
             _timer = queue.CreateTimer();
             _timer.Interval = TimeSpan.FromMilliseconds(150);
-            _timer.Tick += (_, _) => { if (_dirty) { _dirty = false; MarkdownView.Render(_content, _raw); } };
+            _timer.Tick += (_, _) => { if (_dirty) RenderAnswer(); };
+        }
+
+        private void RenderAnswer()
+        {
+            _dirty = false;
+            // Ao terminar o streaming, mantenha os controles e a seleção se o texto não mudou.
+            if (_rendered == _raw) return;
+            MarkdownView.Render(_content, _raw);
+            _rendered = _raw;
         }
 
         /// <summary>
@@ -2457,6 +2471,7 @@ public sealed partial class BarWindow
             Grid.SetColumn(_phase, 1);
             var detailsText = PanelKit.Caption(details, 12);
             detailsText.TextWrapping = TextWrapping.Wrap; detailsText.IsTextSelectionEnabled = true;
+            _ = new ChatTextSelection(detailsText);
             detailsText.Visibility = Visibility.Collapsed;
             var toggle = new HyperlinkButton { Content = L.T("Detalhes"), FontSize = 12, Padding = new Thickness(4, 0, 4, 0), MinHeight = 0, VerticalAlignment = VerticalAlignment.Center };
             toggle.Click += (_, _) =>
@@ -2540,13 +2555,13 @@ public sealed partial class BarWindow
             if (!_timer.IsRunning) _timer.Start();
         }
 
-        public void Finish(string text) { _timer.Stop(); _raw = text; _dirty = false; MarkdownView.Render(_content, _raw); }
+        public void Finish(string text) { _timer.Stop(); _raw = text; RenderAnswer(); }
 
         /// <summary>Resposta interrompida: aviso discreto e botão para retomar na mesma conversa.</summary>
         public void ShowResume(bool empty, Action resume)
         {
             _timer.Stop();
-            if (_dirty) { _dirty = false; MarkdownView.Render(_content, _raw); }
+            if (_dirty) RenderAnswer();
             if (empty) { _content.Children.Clear(); _content.Children.Add(PanelKit.Caption(L.T("Resposta interrompida."), 13)); }
             var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             sp.Children.Add(new FontIcon { Glyph = "", FontSize = 12 });
@@ -2572,6 +2587,7 @@ public sealed partial class BarWindow
         public void ShowError(AiErrorExplanation error)
         {
             _timer.Stop();
+            _rendered = null;
             _content.Children.Clear();
             AddError(error);
         }
@@ -2580,7 +2596,7 @@ public sealed partial class BarWindow
         public void ShowErrorBelow(AiErrorExplanation error)
         {
             _timer.Stop();
-            if (_dirty) { _dirty = false; MarkdownView.Render(_content, _raw); }
+            if (_dirty) RenderAnswer();
             AddError(error);
         }
 
@@ -2594,6 +2610,7 @@ public sealed partial class BarWindow
             row.Children.Add(new FontIcon { Glyph = "", FontSize = 12, Foreground = PanelKit.Res("TextFillColorSecondaryBrush"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) });
             var text = PanelKit.Caption(notice, 12);
             text.IsTextSelectionEnabled = true;
+            _ = new ChatTextSelection(text);
             Grid.SetColumn(text, 1);
             row.Children.Add(text);
             Root.Children.Insert(Math.Max(0, Root.Children.Count - 1), row);
@@ -2614,7 +2631,7 @@ public sealed partial class BarWindow
         {
             EndProgress();
             _timer.Stop();
-            if (_dirty) { _dirty = false; MarkdownView.Render(_content, _raw); }
+            if (_dirty) RenderAnswer();
             string t = took.TotalSeconds >= 60 ? $"{(int)took.TotalMinutes}m {took.Seconds}s" : $"{took.TotalSeconds:0} s";
             _header.Visibility = Visibility.Collapsed;
             _meta.Text = _label + "  ·  " + (error is null ? t : L.F("Parou após {0} · {1}", new object?[] { t, error }));

@@ -403,7 +403,9 @@ public static class DesktopAgentLoop
         string? lastFailure = null;
         var receipts = new List<string>();
         string? previousMutation = null;
-        string VerifiedSteps() => "O Windows confirmou as seguintes operações.\n" + string.Join("\n", receipts);
+        string VerifiedSteps() => (turn.SelectionRenamed
+            ? $"O Windows confirmou a renomeação de {receipts.Count} itens."
+            : "O Windows confirmou as seguintes operações.") + "\n\n• " + string.Join("\n• ", receipts);
         var aiTime = new Stopwatch(); var execTime = new Stopwatch(); var total = Stopwatch.StartNew();
         void Summary(string end) => Trace?.Invoke($"Executor: {end} · rodadas da IA {rounds} ({aiTime.Elapsed.TotalSeconds:N1} s) · operações {done} ({execTime.Elapsed.TotalSeconds:N1} s)"
             + $" · segundo plano {(done == 0 ? 0 : background * 100 / done)}% · imagens {images} · falhas {failures} · total {total.Elapsed.TotalSeconds:N1} s");
@@ -414,18 +416,37 @@ public static class DesktopAgentLoop
                 ct.ThrowIfCancellationRequested();
                 rounds++; aiTime.Start();
                 AgentPrompt.Result result;
+                // Uma rodada complementar de chat web pode ficar vários minutos sem devolver
+                // nada. Limite só o silêncio depois de uma operação confirmada, nunca a execução.
+                using var followUp = options.CompactDesktop && lastBatchOk && receipts.Count > 0
+                    ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
+                var silence = TimeSpan.FromMinutes(1);
+                string? previousPartial = null;
+                followUp?.CancelAfter(silence);
                 try
                 {
                     result = await model(request, current, partial =>
                     {
+                        if (followUp is not null && !string.IsNullOrWhiteSpace(partial) && previousPartial != partial)
+                        {
+                            previousPartial = partial;
+                            followUp.CancelAfter(silence);
+                        }
                         int block = partial.IndexOf("```winstatusbar-desktop", StringComparison.OrdinalIgnoreCase);
                         if (options.CompactDesktop && partial.TrimStart().StartsWith("WSB_DESKTOP", StringComparison.Ordinal))
                         { onText("Conferindo a ação no Windows…"); return; }
                         if (block < 0 && turn.HideDraft(partial)) { onText("Conferindo a resposta da IA…"); return; }
                         onText(block >= 0 ? partial[..block] + "\nExecutando no computador…" : partial);
-                    }, ct);
+                    }, followUp?.Token ?? ct);
+                    ct.ThrowIfCancellationRequested();
+                    followUp?.Token.ThrowIfCancellationRequested();
                 }
-                finally { aiTime.Stop(); }
+                catch (OperationCanceledException) when (followUp?.IsCancellationRequested == true && !ct.IsCancellationRequested)
+                {
+                    Summary("sem retorno após operação confirmada");
+                    return new(VerifiedSteps() + "\n\nA IA não respondeu em um minuto. Pode haver etapas pendentes.", current.ResumeSession, null);
+                }
+                finally { followUp?.CancelAfter(Timeout.Infinite); aiTime.Stop(); }
                 if (result.Error is not null)
                 {
                     if (receipts.Count > 0 && lastBatchOk && result.Error == LocalizedText.T("Sem resposta"))
@@ -498,6 +519,11 @@ public static class DesktopAgentLoop
                     {
                         Summary("última operação falhou");
                         return result with { Text = "O WinStatusBar não conseguiu concluir a última operação. " + lastFailure };
+                    }
+                    if (turn.RemainingRenames > 0)
+                    {
+                        Summary("renomeação parcial");
+                        return result with { Text = VerifiedSteps() + $"\n\nItens da seleção sem renomeação confirmada: {turn.RemainingRenames}." };
                     }
                     if (formatErrors > 0 && done == 0)
                     {
@@ -576,13 +602,8 @@ public static class DesktopAgentLoop
                     ok++;
                     if (status == DesktopStatus.Done && !ReadOnly(action))
                     {
-                        receipts.Add("• " + Short(feedback.Text.Trim(), 300));
-                        if (native is not null && batch.Count == 1 && turn.CompletesRequest(action))
-                        {
-                            lastBatchOk = true;
-                            Learn(); Summary("objetivo confirmado");
-                            return result with { Text = receipts.Count == 1 ? feedback.Text.Trim() : VerifiedSteps() };
-                        }
+                        receipts.Add(Short(feedback.Text.Trim(), 300)!);
+                        turn.ConfirmRename(action);
                     }
                 }
                 if (ok < batch.Count - 1)
@@ -598,6 +619,11 @@ public static class DesktopAgentLoop
                 }
                 if (final is not null && lastBatchOk && image is null && !batch.Any(a => a.Action is "powershell" or "run"))
                 {
+                    if (turn.RemainingRenames > 0)
+                    {
+                        Summary("renomeação parcial");
+                        return result with { Text = VerifiedSteps() + $"\n\nItens da seleção sem renomeação confirmada: {turn.RemainingRenames}." };
+                    }
                     Learn();
                     // Tudo concluído e conferido: responde com o "final" da IA + o que a barra conferiu, sem outra rodada.
                     string intro = result.Text[..Math.Max(0, result.Text.IndexOf("```winstatusbar-desktop", StringComparison.OrdinalIgnoreCase))].Trim();
@@ -605,6 +631,14 @@ public static class DesktopAgentLoop
                         .Select(l => l.Length > 160 ? l[..159] + "…" : l));
                     Summary("concluído com final da IA");
                     return result with { Text = (intro.Length > 0 ? intro + "\n\n" : "") + final + "\n\nConferido pelo WinStatusBar:\n" + checkedLines };
+                }
+                // Sites, APIs e ferramentas nativas usam a mesma prova de conclusão. Uma consulta,
+                // um lote parcial ou a mera criação de uma pasta de destino não bastam.
+                if (lastBatchOk && image is null && receipts.Count > 0 &&
+                    (turn.SelectionRenamed || batch.Count == 1 && turn.CompletesRequest(batch[0])))
+                {
+                    Learn(); Summary("objetivo confirmado");
+                    return result with { Text = receipts.Count == 1 ? receipts[0] : VerifiedSteps() };
                 }
                 // Depois de ações que mudam a tela, a barra observa sozinha a janela ativa (texto; imagem só quando pedida).
                 string? observed = null;
@@ -625,6 +659,8 @@ public static class DesktopAgentLoop
                 // Nos sites o limite de 16 mil caracteres inclui instruções, relatório e histórico.
                 // Preserve também o fim (stderr, status de falha) quando a saída de um comando for longa.
                 string output = report.ToString().TrimEnd();
+                if (receipts.Count > 0 && lastBatchOk)
+                    onText(VerifiedSteps() + "\n\nAguardando a IA verificar se faltam etapas…");
                 int budget = Math.Clamp(15000 - baseSystem.Length, 1200, 10000);
                 if (options.CompactDesktop && output.Length > budget)
                     output = output[..(budget * 2 / 3)] + "\n… saída parcial, filtre o comando para mais detalhes …\n" + output[^(budget / 3)..];

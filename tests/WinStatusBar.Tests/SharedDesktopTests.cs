@@ -7,6 +7,55 @@ namespace WinStatusBar.Tests;
 public class SharedDesktopTests
 {
     [Fact]
+    public void OnlyAllDistinctConfirmedSourcesFinishASelectedRename()
+    {
+        string[] names = Enumerable.Range(1, 12).Select(n => $"foto antiga {n}.png").ToArray();
+        var turn = new LocalDesktopTurn("renomeie esses arquivos como imagem 01, 02 etc", @"D:\Fotos", selected: names);
+        var compound = new LocalDesktopTurn("renomeie esses arquivos e copie para outra pasta", @"D:\Fotos", selected: names);
+        for (int i = 0; i < names.Length; i++)
+        {
+            var action = turn.Bind(new("file", Op: "rename", Path: names[i], To: $"imagem {i + 1:00}.png"));
+            Assert.False(turn.SelectionRenamed);
+            turn.ConfirmRename(action);
+            turn.ConfirmRename(action);
+            compound.ConfirmRename(action);
+        }
+        Assert.True(turn.SelectionRenamed);
+        Assert.False(compound.SelectionRenamed);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfirmedRenameNeedsNoExtraRoundForWebOrApi(bool compact)
+    {
+        using var dir = new TempFiles();
+        const string request = "Renomeie foto.png para capa.png";
+        var options = Options.None with { CompactDesktop = compact, LocalInput = new(request, [dir.Path], null) };
+        int rounds = 0;
+        const string json = """{"steps":[{"action":"file","op":"rename","path":"foto.png","to":"capa.png"}]}""";
+        var result = await DesktopAgentLoop.RunAsync(request, options, (_,_,_,_) =>
+        {
+            Assert.Equal(1, ++rounds);
+            return Task.FromResult(new Result(compact ? "WSB_DESKTOP " + json : "```winstatusbar-desktop\n" + json + "\n```", "sessao", null));
+        }, (a,_) =>
+        {
+            if (a.Op == "rename") File.Move(a.Path!, a.To!);
+            return Task.FromResult(new DesktopActionResult("Renomeado para capa.png"));
+        }, _ => {}, default);
+        Assert.True(File.Exists(System.IO.Path.Combine(dir.Path, "capa.png")));
+        Assert.Equal("Renomeado para capa.png", result.Text);
+        Assert.Equal("sessao", result.SessionId);
+    }
+
+    private sealed class TempFiles : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory().FullName;
+        public TempFiles() => File.WriteAllText(System.IO.Path.Combine(Path, "foto.png"), "teste");
+        public void Dispose() => Directory.Delete(Path, true);
+    }
+
+    [Fact]
     public async Task AllProvidersUseTheTypedRequestWithAnExplicitFolderAndAnExistingSession()
     {
         var dir = Directory.CreateTempSubdirectory();

@@ -47,7 +47,21 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
     private readonly bool _files = Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?|fotos?|imagens|imagem|documentos?|v[ií]deos?|pdfs?)\b", Flags);
     private readonly bool _rename = Regex.IsMatch(text, Prefix + @"renomei[ea]|renomear|rename)\b", Flags);
     public bool RenameOnly => _rename && !_example && !Regex.IsMatch(text,
-        @"\b(e|depois|tamb[eé]m|em seguida|mova|movendo|copie|copiando|criando|crie|powershell|terminal|cmd)\b|[;\n]", Flags);
+        @"\b(e|depois|tamb[eé]m|em seguida|mova|movendo|copie|copiando|criando|crie|powershell|terminal|cmd|and|then|also)\b|[;\n]", Flags);
+
+    // A seleção original muda no Explorer durante o lote. Conte origens distintas confirmadas
+    // pelo executor, inclusive quando a IA reparte as renomeações entre várias rodadas.
+    private HashSet<string>? _pendingRenames;
+    public bool SelectionRenamed => _pendingRenames is { Count: 0 };
+    public int RemainingRenames => _pendingRenames?.Count ?? 0;
+
+    public void ConfirmRename(DesktopActionRequest action)
+    {
+        if (action is not { Action: "file", Op: "rename", Path: { } source, To: { Length: > 0 } } ||
+            folder is null || selected is not { Count: > 0 } || !RenameOnly) return;
+        _pendingRenames ??= selected.Select(name => Path.Combine(folder, name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _pendingRenames.Remove(source);
+    }
 
     private readonly bool _copy = Regex.IsMatch(text, Prefix + @"copi[ea]|copiar|copy|(?:faça|quero) (?:uma )?c[oó]pia)\b|\b(?:e|com) uma c[oó]pia\b", Flags);
     public bool RequiresFileChange => !_example && (_rename || _files && (_copy || Regex.IsMatch(text, Prefix + Change + @")\b", Flags)));
@@ -149,8 +163,8 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
     // do Windows basta: não peça outro plano depois de cumprir o único objetivo.
     public bool CompletesRequest(DesktopActionRequest action)
     {
-        if (action.Action != "file" || _example || Regex.IsMatch(text,
-            @"\b(e|depois|com|também|então|para (?:cada|que)|arquivos|pastas|subpastas|em seguida)\b|[,;\n]", Flags)) return false;
+        if (action.Action != "file" || _example || selected is { Count: > 1 } || Regex.IsMatch(text,
+            @"\b(e|depois|com|também|então|para (?:cada|que)|arquivos|pastas|subpastas|em seguida|and|then|also)\b|[,;\n]", Flags)) return false;
         string? name = Path.GetFileName(action.Op == "mkdir" ? action.Path : action.To);
         if (string.IsNullOrWhiteSpace(name) || !text.Contains(name, StringComparison.OrdinalIgnoreCase)) return false;
         return action.Op switch

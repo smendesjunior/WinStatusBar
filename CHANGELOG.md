@@ -7,6 +7,14 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.12.3] - 2026-12-22 · compilação 20261223004520
+
+### Correções
+
+- No chat, dois cliques selecionam a palavra e três selecionam o texto inteiro da mensagem ou do campo de digitação.
+- A janela acompanha o ponteiro desde o primeiro movimento ao arrastar o cabeçalho.
+- O executor encerra a renomeação quando o Windows confirma todos os itens selecionados. Se um chat web ficar um minuto sem responder após uma ação confirmada, a barra mostra o resultado e avisa que pode haver etapas pendentes.
+
 ## [2.12.2] - 2026-12-22 · compilação 20261223001651
 
 ### Correções

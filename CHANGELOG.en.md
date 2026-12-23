@@ -7,6 +7,14 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.12.3] - 2026-12-22 · build 20261223004520
+
+### Fixed
+
+- In chat, double-click selects a word and triple-click selects the entire message or draft.
+- The chat window follows the pointer from the first movement when dragging its header.
+- The desktop agent finishes a rename request once Windows confirms all selected items. If a web chat goes silent for a minute after a confirmed action, the panel reports the results and flags possible unfinished steps.
+
 ## [2.12.2] - 2026-12-22 · build 20261223001651
 
 ### Fixed

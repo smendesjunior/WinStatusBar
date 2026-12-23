@@ -182,27 +182,7 @@ internal sealed class ChatPanelWindow : Window
             _acrylic?.Dispose();
         };
         _root.Loaded += (_, _) => App.Log($"Chat: conteúdo carregado {_root.ActualWidth:0}x{_root.ActualHeight:0}");
-        dragHandle.PointerPressed += (_, e) =>
-        {
-            var source = e.OriginalSource as DependencyObject;
-            while (source is not null && source != dragHandle)
-            {
-                if (source is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase) return;
-                source = VisualTreeHelper.GetParent(source);
-            }
-            if (source != dragHandle) return;
-            var before = AppWindow.Position;
-            _dragging = true;
-            try { ReleaseCapture(); SendMessageW(hwnd, 0x00A1, (IntPtr)2, IntPtr.Zero); }
-            finally { _dragging = false; }
-            var after = AppWindow.Position;
-            if (_disposing || (before.X == after.X && before.Y == after.Y)) return;
-            _dragged = (after.X, after.Y);
-            int cx = after.X + AppWindow.Size.Width / 2, cy = after.Y + AppWindow.Size.Height / 2;
-            _monitor = GetMonitors().FirstOrDefault(m => m.Bounds.Left <= cx && cx < m.Bounds.Right
-                && m.Bounds.Top <= cy && cy < m.Bounds.Bottom) ?? _monitor;
-            ResizeToContent();
-        };
+        AttachDrag(dragHandle);
         AppWindow.Closing += (_, e) => { if (!_disposing) { e.Cancel = true; Hide(); } };
         Activated += (_, e) =>
         {
@@ -222,7 +202,7 @@ internal sealed class ChatPanelWindow : Window
         };
         body.LayoutUpdated += (_, _) =>
         {
-            if (_resizeQueued || _monitor is null || _disposing || !IsOpen || _preparingLayout) return;
+            if (_resizeQueued || _monitor is null || _disposing || !IsOpen || _preparingLayout || _dragging) return;
             _resizeQueued = true;
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
@@ -237,6 +217,102 @@ internal sealed class ChatPanelWindow : Window
         AppWindow.Show(false);
         // Não medir/redimensionar dentro de SizeChanged: Measure com altura infinita
         // invalida o layout que acabou de ser calculado e pode impedir o primeiro frame.
+    }
+
+    private void AttachDrag(FrameworkElement dragHandle)
+    {
+        uint pointer = 0;
+        PointInt32 before = default;
+        PointInt32 last = default;
+        int dx = 0, dy = 0;
+        bool mouse = false;
+        var mouseDrag = DispatcherQueue.CreateTimer();
+        mouseDrag.Interval = TimeSpan.FromMilliseconds(8);
+        mouseDrag.Tick += (_, _) =>
+        {
+            if (_dragging && GetCursorPos(out var cursor)) MoveTo(cursor.X - dx, cursor.Y - dy);
+        };
+        dragHandle.PointerPressed += (_, e) =>
+        {
+            var point = e.GetCurrentPoint(_root);
+            if (_dragging || !point.Properties.IsLeftButtonPressed) return;
+            var source = e.OriginalSource as DependencyObject;
+            while (source is not null && source != dragHandle)
+            {
+                if (source is Microsoft.UI.Xaml.Controls.Primitives.ButtonBase) return;
+                source = VisualTreeHelper.GetParent(source);
+            }
+            if (source != dragHandle || !dragHandle.CapturePointer(e.Pointer)) return;
+            pointer = e.Pointer.PointerId;
+            before = last = AppWindow.Position;
+            double scale = _root.XamlRoot.RasterizationScale;
+            dx = (int)Math.Round(point.Position.X * scale);
+            dy = (int)Math.Round(point.Position.Y * scale);
+            mouse = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse;
+            if (mouse && GetCursorPos(out var cursor))
+                (dx, dy) = (cursor.X - before.X, cursor.Y - before.Y);
+            _dragging = true;
+            // A captura do WinUI pode agrupar movimentos do mouse. Acompanhe o cursor
+            // no intervalo de um quadro mesmo quando a ilha ainda não entregou o evento.
+            if (mouse) mouseDrag.Start();
+            e.Handled = true;
+        };
+        void MoveTo(int x, int y)
+        {
+            if (_disposing || !IsOpen || (last.X == x && last.Y == y)) return;
+            if (SetWindowPos(_hwnd, IntPtr.Zero, x, y, 0, 0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER))
+                last = new PointInt32(x, y);
+        }
+        // Primeiro deslocamento já move a janela. Coordenadas de tela evitam realimentar
+        // o deslocamento do HWND nos eventos seguintes. Sem laço modal nem espera de arraste.
+        void Move(PointerRoutedEventArgs e)
+        {
+            if (_disposing || !IsOpen) return;
+            int x, y;
+            if (mouse && GetCursorPos(out var pt))
+                (x, y) = (pt.X, pt.Y);
+            else
+            {
+                var pos = e.GetCurrentPoint(_root).Position;
+                var origin = AppWindow.Position;
+                double scale = _root.XamlRoot.RasterizationScale;
+                x = origin.X + (int)Math.Round(pos.X * scale);
+                y = origin.Y + (int)Math.Round(pos.Y * scale);
+            }
+            MoveTo(x - dx, y - dy);
+        }
+        dragHandle.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (!_dragging || e.Pointer.PointerId != pointer) return;
+            Move(e);
+            e.Handled = true;
+        }), true);
+        void Finish()
+        {
+            if (!_dragging) return;
+            _dragging = false;
+            mouseDrag.Stop();
+            if (_disposing || !IsOpen) return;
+            var after = last;
+            if (before.X == after.X && before.Y == after.Y) { ResizeToContent(); return; }
+            _dragged = (after.X, after.Y);
+            int cx = after.X + AppWindow.Size.Width / 2, cy = after.Y + AppWindow.Size.Height / 2;
+            _monitor = GetMonitors().FirstOrDefault(m => m.Bounds.Left <= cx && cx < m.Bounds.Right
+                && m.Bounds.Top <= cy && cy < m.Bounds.Bottom) ?? _monitor;
+            ResizeToContent();
+        }
+        dragHandle.PointerReleased += (_, e) =>
+        {
+            if (!_dragging || e.Pointer.PointerId != pointer) return;
+            Move(e);
+            Finish();
+            dragHandle.ReleasePointerCapture(e.Pointer);
+            e.Handled = true;
+        };
+        dragHandle.PointerCaptureLost += (_, e) => { if (e.Pointer.PointerId == pointer) Finish(); };
+        dragHandle.PointerCanceled += (_, e) => { if (e.Pointer.PointerId == pointer) Finish(); };
+        Hidden += () => { if (_dragging) { Finish(); dragHandle.ReleasePointerCaptures(); } };
     }
 
     public void ShowAt(FrameworkElement anchor, MonitorInfo monitor, bool center = false)
@@ -463,6 +539,4 @@ internal sealed class ChatPanelWindow : Window
     public void DisposePanel() { _disposing = true; Close(); }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ReleaseCapture();
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
 }
