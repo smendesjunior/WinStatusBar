@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.12.1] - 2026-12-22 · compilação 20261223000512
+
+### Correções
+
+- O DeepSeek Chat agora pode abrir a janela de autenticação durante o login e receber o resultado na página original. O chat em segundo plano continua bloqueando pop-ups.
+
 ## [2.12.0] - 2026-12-22 · compilação 20261222225949
 
 ### Novidades

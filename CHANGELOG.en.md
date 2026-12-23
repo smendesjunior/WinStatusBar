@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.12.1] - 2026-12-22 · build 20261223000512
+
+### Fixed
+
+- DeepSeek Chat can now open the sign-in popup and receive the authentication result on the original page. Background chats still block popups.
+
 ## [2.12.0] - 2026-12-22 · build 20261222225949
 
 ### Added

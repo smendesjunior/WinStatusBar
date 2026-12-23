@@ -11,7 +11,6 @@ namespace WinStatusBar.Services;
 /// <summary>Perfil exclusivo para o site oficial. Somente a pessoa interage com a página de login.</summary>
 internal static class DeepSeekWebSession
 {
-    private const string Home = "https://chat.deepseek.com/";
     private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinStatusBar", "DeepSeekWeb");
     private static readonly string Marker = Path.Combine(Folder, "connected");
     private static readonly IdleCloser Idle = new(IdleCloser.Configured, ReleaseAsync);
@@ -85,11 +84,11 @@ internal static class DeepSeekWebSession
         var core = web.CoreWebView2;
         core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.IsGeneralAutofillEnabled = false;
-        core.NewWindowRequested += (_, e) =>
+        core.NewWindowRequested += (sender, e) =>
         {
-            e.Handled = true;
-            if (_interactive && Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri) && uri.Scheme == "https")
-                core.Navigate(uri.AbsoluteUri);
+            // Deixe o WebView2 criar a janela nativa para preservar window.opener e o retorno do login.
+            // Redirecionar a janela principal interrompe a página que aguarda a autenticação.
+            e.Handled = !AllowLoginPopup(login && _interactive && _web == web, sender.Source, e.Uri);
         };
         return core;
     }
