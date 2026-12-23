@@ -7,6 +7,12 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.13.1] - 2026-12-23 · compilação 20261223165710
+
+### Correções
+
+- O chat do Codex consulta o catálogo de plugins quando o pedido inclui uma menção `@nome`. A sintaxe do PowerShell e os resultados automáticos do executor não disparam essa consulta.
+
 ## [2.13.0] - 2026-12-22 · compilação 20261223012848
 
 ### Novidades

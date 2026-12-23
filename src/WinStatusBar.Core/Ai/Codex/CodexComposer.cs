@@ -29,6 +29,7 @@ public static class CodexComposer
         AgentPrompt.Options options, Action<string> onText, CancellationToken ct)
     {
         string? session = options.ResumeSession;
+        var mentionNames = CodexComposerProtocol.PluginMentionNames(options.DesktopFeedback ? "" : options.LocalInput?.Text ?? prompt);
         // Thread nova no meio de uma conversa da barra (veio de outra IA): a conversa vai como contexto.
         if (session is null) prompt = ConversationHandoff.WithTranscript(prompt, options.History);
         var text = new StringBuilder();
@@ -73,9 +74,9 @@ public static class CodexComposer
             var opened = await rpc.CallAsync(session is null ? "thread/start" : "thread/resume", settings, ct);
             session = opened.GetProperty("thread").GetProperty("id").GetString();
             IReadOnlyList<CodexPluginMention> plugins = [];
-            if (prompt.Contains('@')) plugins = CodexComposerProtocol.ReadPlugins(await rpc.CallAsync("plugin/list", new JsonObject(), ct));
+            if (mentionNames.Count > 0) plugins = CodexComposerProtocol.ReadPlugins(await rpc.CallAsync("plugin/list", new JsonObject(), ct));
             string withFiles = options.Attachments.Count == 0 ? prompt : prompt + "\n\nAnexos:\n" + string.Join("\n", options.Attachments);
-            var turnArgs = new JsonObject { ["threadId"] = session, ["input"] = CodexComposerProtocol.BuildInput(withFiles, options.Attachments, plugins) };
+            var turnArgs = new JsonObject { ["threadId"] = session, ["input"] = CodexComposerProtocol.BuildInput(withFiles, options.Attachments, plugins, mentionNames) };
             if (model is not null) turnArgs["model"] = model;
             if (effort is not null) turnArgs["effort"] = effort;
             var started = await rpc.CallAsync("turn/start", turnArgs, ct);

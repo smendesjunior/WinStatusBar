@@ -431,6 +431,7 @@ public static class AgentPrompt
         public LocalDesktopInput? LocalInput { get; init; }
         public bool PanelSearch { get; init; }
         internal bool CompactDesktop { get; init; }
+        internal bool DesktopFeedback { get; init; }
         internal OllamaDesktopTools? NativeTools { get; init; }
         /// <summary>
         /// Instruções de sistema (executor do computador). Codex, Claude, APIs e IA local recebem como sistema/desenvolvedor,

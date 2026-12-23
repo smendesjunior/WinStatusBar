@@ -504,7 +504,7 @@ public static class DesktopAgentLoop
                             "Confira o estado antes de repetir ações. Envie um bloco de código text com WSB_DESKTOP e o JSON completo com steps. Use / nos caminhos. " +
                             (ex is JsonException ? "JSON inválido." : ex.Message.Replace("```winstatusbar-desktop", "WSB_DESKTOP"));
                     native?.Continue(request);
-                    current = current with { ResumeSession = result.SessionId ?? current.ResumeSession, History = history.ToArray(), SystemPrompt = baseSystem, Attachments = Array.Empty<string>() };
+                    current = current with { ResumeSession = result.SessionId ?? current.ResumeSession, History = history.ToArray(), SystemPrompt = baseSystem, Attachments = Array.Empty<string>(), DesktopFeedback = true };
                     failures++;
                     continue;
                 }
@@ -670,7 +670,7 @@ public static class DesktopAgentLoop
                         : awaitingChange ? "\n" + pending
                         : "\nConfira se o objetivo foi cumprido. Se sim, responda sem bloco; se não, envie o próximo lote.");
                 current = current with { ResumeSession = result.SessionId ?? current.ResumeSession, History = history.ToArray(), SystemPrompt = baseSystem,
-                    Attachments = image is { } img ? new[] { img } : Array.Empty<string>() };
+                    Attachments = image is { } img ? new[] { img } : Array.Empty<string>(), DesktopFeedback = true };
             }
             Summary("limite de operações");
             return new("", current.ResumeSession, $"A execução atingiu {MaxSteps} operações. Confira o estado e envie Continuar para prosseguir.");

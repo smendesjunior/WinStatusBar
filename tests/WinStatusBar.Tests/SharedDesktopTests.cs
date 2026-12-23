@@ -193,7 +193,11 @@ public class SharedDesktopTests
                 (p,o,_,_) =>
                 {
                     if (++rounds==1)
+                    {
+                        Assert.False(o.DesktopFeedback);
                         return Task.FromResult(new Result("""WSB_DESKTOP {"steps":[{"action":"powershell","text":"Get-Random"}],"final":"inventado"}""","same",null));
+                    }
+                    Assert.True(o.DesktopFeedback);
                     Assert.Equal("same",o.ResumeSession);
                     Assert.Contains("Código de saída: 0",p);
                     Assert.Contains("Saída: 932111",p);

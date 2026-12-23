@@ -15,6 +15,23 @@ public class CodexComposerTests
     }
     [Fact] public void EmailAndPartialNamesAreNotPluginMentions()
         => Assert.Single(CodexComposerProtocol.BuildInput("pessoa@google-drive.com @google-drive-extra", [], Plugins));
+    [Theory]
+    [InlineData("Código de saída: 0\n✓ powershell · $script = @' import sys")]
+    [InlineData("$items = @(1, 2); $table = @{ Name = 'Drive' }")]
+    [InlineData("Envie para pessoa@google-drive.com ou @@google-drive")]
+    [InlineData("Exemplo: `Get-Item @google-drive`\n```powershell\nGet-Item @computer-use\n```")]
+    public void CodeAndIncidentalAtSignsHaveNoCatalogCandidates(string prompt)
+        => Assert.Empty(CodexComposerProtocol.PluginMentionNames(prompt));
+
+    [Fact] public void CatalogCandidatesAndStructuredInputUseTheSameNames()
+    {
+        const string prompt = "Use @GOOGLE-DRIVE e @google-drive. Exemplo: `Get-Item @computer-use`";
+        var names = CodexComposerProtocol.PluginMentionNames(prompt);
+        Assert.Equal("GOOGLE-DRIVE", Assert.Single(names));
+        var input = CodexComposerProtocol.BuildInput(prompt, [], Plugins, names);
+        Assert.Equal(2, input.Count);
+        Assert.Equal("plugin://plugin_123", input[1]!["path"]!.GetValue<string>());
+    }
     [Fact] public void RepeatedMentionIsSentOnce()
         => Assert.Equal(2, CodexComposerProtocol.BuildInput("@google-drive @google-drive", [], Plugins).Count);
     [Fact] public void LocalImagesUseNativeInputType()

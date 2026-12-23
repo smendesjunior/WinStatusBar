@@ -7,6 +7,12 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.13.1] - 2026-12-23 · build 20261223165710
+
+### Fixed
+
+- Codex chat looks up the plugin catalog when the request includes an `@name` mention. PowerShell syntax and automatic desktop action results no longer trigger the lookup.
+
 ## [2.13.0] - 2026-12-22 · build 20261223012848
 
 ### Added
