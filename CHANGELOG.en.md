@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.15.0] - 2026-12-29 · build 20261229130841
+
+### Added
+
+- CPU, memory, GPU and network charts scroll smoothly from right to left between readings. The numbers and sampling intervals stay the same. Upload and download traces move together.
+- Charts follow each display's refresh rate at 59 Hz and above. They target 30 fps on PCs with up to four logical processors or up to 8 GiB of memory available to the app. The same target applies to displays with a lower or unknown refresh rate.
+
 ## [2.14.0] - 2026-12-28 · build 20261229025519
 
 ### Added

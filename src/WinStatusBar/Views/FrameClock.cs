@@ -23,12 +23,12 @@ internal static class FrameClock
     public static double Now => Time.Elapsed.TotalSeconds;
     public static double Phase(double t, double seconds) => seconds <= 0 ? 0 : t / seconds - Math.Floor(t / seconds);
 
-    public static void Add(FrameworkElement owner, Action<double> frame)
+    public static void Add(FrameworkElement owner, Action<double> frame, bool chart = false)
     {
         if (owner.XamlRoot is not { } root) return;
         var windows = _windows ??= [];
         if (!windows.TryGetValue(root, out var window)) windows.Add(root, window = new WindowFrames(root));
-        if (!window.Frames.TryAdd(frame, owner)) return;
+        if (!window.Frames.TryAdd(frame, (owner, chart))) return;
         window.UpdateVisibility();
         frame(Now);
     }
@@ -75,8 +75,8 @@ internal static class FrameClock
         private Dictionary<UIElement, long> _visibility = [];
         private nint _monitor;
         private MonitorClock? _clock;
-        public readonly Dictionary<Action<double>, FrameworkElement> Frames = [];
-        private Action<double>? _draw;
+        public readonly Dictionary<Action<double>, (FrameworkElement Owner, bool Chart)> Frames = [];
+        private Action<double>? _draw, _drawCharts;
 
         public WindowFrames(XamlRoot root)
         {
@@ -97,9 +97,15 @@ internal static class FrameClock
         {
             var previous = _visibility;
             _visibility = [];
-            _draw = null;
-            foreach (var (frame, owner) in Frames)
-                if (Visible(owner, previous)) _draw += frame;
+            Unsubscribe();
+            _draw = _drawCharts = null;
+            foreach (var (frame, entry) in Frames)
+            {
+                if (!Visible(entry.Owner, previous)) continue;
+                if (entry.Chart) _drawCharts += frame;
+                else _draw += frame;
+            }
+            Subscribe();
             // Um menu pode fechar enquanto a barra continua animada. Liberar seus controles já.
             foreach (var (element, token) in previous)
                 element.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, token);
@@ -124,7 +130,7 @@ internal static class FrameClock
 
         public void Refresh()
         {
-            if (_draw is null || !_root.IsHostVisible || _root.Content is not { } content ||
+            if ((_draw is null && _drawCharts is null) || !_root.IsHostVisible || _root.Content is not { } content ||
                 Suspended.TryGetValue(content, out _))
             {
                 Disconnect();
@@ -149,16 +155,28 @@ internal static class FrameClock
                 string device = monitor != 0 && Win32.GetMonitorInfoW(monitor, ref info) ? info.szDevice : "";
                 monitors.Add(monitor, _clock = new MonitorClock(device));
             }
-            _clock.Frame += OnFrame;
+            Subscribe();
         }
 
         // Delegates imutáveis: o próprio efeito pode se retirar sem copiar uma lista por quadro.
-        private void OnFrame(double now) => _draw?.Invoke(now);
+        private void Subscribe()
+        {
+            if (_clock is null) return;
+            _clock.Frame += _draw;
+            _clock.ChartFrame += _drawCharts;
+        }
+
+        private void Unsubscribe()
+        {
+            if (_clock is null) return;
+            _clock.Frame -= _draw;
+            _clock.ChartFrame -= _drawCharts;
+        }
 
         public void Disconnect()
         {
             if (_clock is null) return;
-            _clock.Frame -= OnFrame;
+            Unsubscribe();
             if (_clock.Empty)
             {
                 _monitors!.Remove(_monitor);
@@ -176,7 +194,7 @@ internal static class FrameClock
                 element.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, token);
             _visibility.Clear();
             Frames.Clear();
-            _draw = null;
+            _draw = _drawCharts = null;
         }
     }
 }

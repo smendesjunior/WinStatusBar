@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.15.0] - 2026-12-29 · compilação 20261229130841
+
+### Novidades
+
+- Os gráficos de CPU, memória, GPU e rede deslizam da direita para a esquerda entre as leituras. Os números e os intervalos de coleta continuam iguais. Na rede, as linhas de envio e recebimento se movem juntas.
+- A rolagem acompanha a taxa de atualização de cada tela a partir de 59 Hz. Em PCs com até quatro processadores lógicos ou até 8 GB de memória disponível para o aplicativo, a meta é de 30 quadros por segundo. A mesma meta vale para telas de frequência mais baixa ou desconhecida.
+
 ## [2.14.0] - 2026-12-28 · compilação 20261229025519
 
 ### Novidades

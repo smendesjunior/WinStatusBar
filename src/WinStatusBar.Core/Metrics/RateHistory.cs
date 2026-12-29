@@ -21,7 +21,7 @@ public sealed class RateHistory
             _seconds.Clear();
             _elapsed = 0;
             _weighted = 0;
-            _seconds.Add(rate);
+            _seconds.Add(rate, nowMs);
             return;
         }
         while (delta > 0)
@@ -31,11 +31,12 @@ public sealed class RateHistory
             _elapsed += duration;
             delta -= duration;
             if (_elapsed < 1000) break;
-            _seconds.Add(_weighted / 1000);
+            _seconds.Add(_weighted / 1000, nowMs);
             _weighted = 0;
             _elapsed = 0;
         }
     }
 
     public double[] Snapshot() => _seconds.Snapshot();
+    public ChartHistory ChartSnapshot() => _seconds.ChartSnapshot() with { PerSecond = true };
 }

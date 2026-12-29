@@ -12,19 +12,22 @@ internal sealed class MonitorClock
 {
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueHandler _draw;
-    private readonly FrameCadence _cadence;
+    private readonly FrameCadence _cadence, _chartCadence;
     private DispatcherQueueTimer? _timer;
     private bool _rendering;
-    private int _pending;
+    private readonly MonitorPulses _pulses;
     private volatile bool _stopped;
 
     public event Action<double>? Frame;
-    public bool Empty => Frame is null;
+    public event Action<double>? ChartFrame;
+    public bool Empty => Frame is null && ChartFrame is null;
 
     public MonitorClock(string device)
     {
         int hz = device.Length == 0 ? 0 : DisplayTiming.RefreshRate(device);
         _cadence = new FrameCadence(hz);
+        _chartCadence = FrameCadence.ForCharts(hz, Environment.ProcessorCount, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+        _pulses = new MonitorPulses(_cadence, _chartCadence);
         _draw = Draw;
         if (_cadence.UseVerticalBlank)
         {
@@ -42,15 +45,21 @@ internal sealed class MonitorClock
 
     private void OnPulse()
     {
-        // A UI ocupada descarta sinais. Só um quadro pode ficar na fila, sem rajada ao recuperar.
-        if (_stopped || !_cadence.TakePulse() || Interlocked.Exchange(ref _pending, 1) != 0) return;
+        if (_stopped || !_pulses.ShouldEnqueue(Frame is not null, ChartFrame is not null)) return;
         if (!_queue.TryEnqueue(_draw)) _stopped = true;
     }
 
     private void Draw()
     {
-        try { if (!_stopped) Frame?.Invoke(FrameClock.Now); }
-        finally { Volatile.Write(ref _pending, 0); }
+        var (effects, charts) = _pulses.Take();
+        Dispatch(FrameClock.Now, effects, charts);
+    }
+
+    private void Dispatch(double now, bool effects, bool charts)
+    {
+        if (_stopped) return;
+        if (effects) Frame?.Invoke(now);
+        if (charts) ChartFrame?.Invoke(now);
     }
 
     private void Fallback()
@@ -63,7 +72,7 @@ internal sealed class MonitorClock
     private void OnRendering(object? sender, object args)
     {
         double now = FrameClock.Now;
-        if (!_stopped && _cadence.TakeRendering(now)) Frame?.Invoke(now);
+        Dispatch(now, _cadence.TakeRendering(now), _chartCadence.TakeRendering(now));
     }
 
     private void StartTimer()
@@ -75,7 +84,11 @@ internal sealed class MonitorClock
         _timer.Start();
     }
 
-    private void OnTimer(DispatcherQueueTimer sender, object args) => Draw();
+    private void OnTimer(DispatcherQueueTimer sender, object args)
+    {
+        double now = FrameClock.Now;
+        Dispatch(now, true, _chartCadence.TakeRendering(now));
+    }
 
     public void Stop()
     {
@@ -83,6 +96,6 @@ internal sealed class MonitorClock
         _stopped = true;
         if (_rendering) CompositionTarget.Rendering -= OnRendering;
         if (_timer is not null) { _timer.Stop(); _timer.Tick -= OnTimer; }
-        Frame = null;
+        Frame = ChartFrame = null;
     }
 }

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Shapes;
 using System.Runtime.CompilerServices;
 using Windows.Foundation;
 using Windows.UI;
+using WinStatusBar.Core.Metrics;
 
 namespace WinStatusBar.Views.Panels;
 
@@ -231,15 +232,21 @@ internal interface IDetailsPanel : IDisposable
 }
 
 /// <summary>Série de um <see cref="AreaChart"/>: valores (mais antigo primeiro), escala máxima e estilo.</summary>
-internal sealed record ChartSeries(double[] Values, double Max, bool Dashed = false, bool Fill = true, double Opacity = 1);
+internal sealed record ChartSeries(ChartHistory History, double Max, bool Dashed = false, bool Fill = true, double Opacity = 1);
 
 /// <summary>
-/// Cartão com gráfico de área suave (Catmull-Rom → Bézier), degradê na cor de destaque e guias pontilhadas.
+/// Cartão com gráfico de área suave (Bézier), degradê na cor de destaque e guias pontilhadas.
 /// Cabeçalho livre à esquerda/direita. Usado nos painéis de CPU, memória, GPU e rede.
 /// </summary>
 internal sealed class AreaChart
 {
     private readonly Grid _plot = new();
+    private readonly Canvas _curves = new() { IsHitTestVisible = false };
+    private readonly CompositeTransform _pan = new() { ScaleX = 1, ScaleY = 1 };
+    private readonly ChartScroll _scroll = new();
+    private double _scaleFrom = 1, _scaleStart;
+    private bool _running;
+    private double _step;
     private readonly List<(Microsoft.UI.Xaml.Shapes.Path Area, Microsoft.UI.Xaml.Shapes.Path Line)> _series = new();
     private ChartSeries[] _last = [];
     public Grid Root { get; }
@@ -267,7 +274,18 @@ internal sealed class AreaChart
                 Stroke = PanelKit.Res("DividerStrokeColorDefaultBrush"), StrokeThickness = 1,
                 StrokeDashArray = new DoubleCollection { 2, 4 }, VerticalAlignment = VerticalAlignment.Top, Tag = level,
             });
-        _plot.SizeChanged += (_, e) => { LayoutGuides(e.NewSize); Draw(); };
+        _curves.RenderTransform = _pan;
+        _plot.Children.Add(_curves);
+        _plot.SizeChanged += (_, e) =>
+        {
+            _plot.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+            LayoutGuides(e.NewSize);
+            Draw();
+            Sync();
+        };
+        _plot.Loaded += (_, _) => { Draw(); Sync(); };
+        _plot.Unloaded += (_, _) => Stop();
+        AnimationGate.Watch(_plot, Sync);
         Grid.SetRow(_plot, 1);
         Root.Children.Add(_plot);
     }
@@ -281,23 +299,113 @@ internal sealed class AreaChart
         }
     }
 
-    public void Update(params ChartSeries[] series) { _last = series; Draw(); }
+    public void Update(params ChartSeries[] series)
+    {
+        // O painel também recebe notificações de CPU entre duas leituras da GPU.
+        if (Unchanged(series)) return;
+        if (_running && series.Length == _last.Length)
+        {
+            // A escala de rede muda quando um pico entra ou sai da janela.
+            if (series[0].Max != _last[0].Max && _last[0].Max > 0 && series[0].Max > 0)
+            {
+                _scaleFrom = Math.Clamp(_pan.ScaleY * series[0].Max / _last[0].Max, .5, 2);
+                _scaleStart = FrameClock.Now;
+            }
+            for (int i = 0; i < series.Length; ++i)
+                if (series[i].Dashed) AdvanceDash(i, series[i].History);
+        }
+        _last = series;
+        if (!_plot.IsLoaded) return;
+        Draw();
+        Sync();
+    }
+
+    private bool Unchanged(ChartSeries[] series)
+    {
+        if (series.Length != _last.Length) return false;
+        for (int i = 0; i < series.Length; ++i)
+            if (series[i].History.Sequence != _last[i].History.Sequence ||
+                series[i].History.UpdatedMs != _last[i].History.UpdatedMs ||
+                series[i].Max != _last[i].Max) return false;
+        return true;
+    }
+
+    private void AdvanceDash(int index, ChartHistory next)
+    {
+        // A origem do tracejado acompanha a curva mesmo ao descartar o primeiro trecho.
+        var previous = _last[index];
+        var h = previous.History;
+        long dropped = (next.Sequence - next.Values.Length) - (h.Sequence - h.Values.Length);
+        if (dropped <= 0 || dropped >= h.Values.Length || previous.Max <= 0) return;
+        var line = _series[index].Line;
+        double height = _plot.ActualHeight - 5;
+        double length = 0;
+        for (int i = 0; i < dropped; i++)
+        {
+            double a = Math.Clamp(h.Values[i] / previous.Max, 0, 1);
+            double b = Math.Clamp(h.Values[i + 1] / previous.Max, 0, 1);
+            length += ChartScroll.SegmentLength(_step, (b - a) * height);
+        }
+        line.StrokeDashOffset = (line.StrokeDashOffset + length / line.StrokeThickness) % 5;
+    }
+
+    private void Sync()
+    {
+        if (!_plot.IsLoaded || _step <= 0 || _last.Length == 0 ||
+            _last[0].History.Values.Length < 2 || !AnimationGate.Allowed)
+        {
+            Stop();
+            return;
+        }
+        double now = FrameClock.Now;
+        _scroll.Update(_last[0].History, now, Environment.TickCount64);
+        if (_running || _scroll.Expired(now)) OnFrame(now);
+        else
+        {
+            _running = true;
+            FrameClock.Add(_plot, OnFrame, chart: true);
+        }
+    }
+
+    private void OnFrame(double now)
+    {
+        // Uma única translação fracionária para os traços e o preenchimento. O recorte e as guias ficam imóveis.
+        _pan.TranslateX = (_scroll.Remaining(now) - ChartHistory.Margin) * _step;
+        if (_scaleFrom != 1)
+        {
+            double t = Math.Clamp((now - _scaleStart) / .22, 0, 1);
+            _pan.ScaleY = Math.Pow(_scaleFrom, 1 - t * t * (3 - 2 * t));
+            if (t == 1) _scaleFrom = 1;
+        }
+        if (_scroll.Expired(now)) Stop();
+    }
+
+    private void Stop()
+    {
+        if (_running) FrameClock.Remove(OnFrame);
+        _running = false;
+        _scroll.Reset();
+        _scaleFrom = _pan.ScaleY = 1;
+        _pan.TranslateX = -ChartHistory.Margin * _step;
+    }
 
     private void Draw()
     {
         double w = _plot.ActualWidth, h = _plot.ActualHeight;
+        _step = w / (ChartHistory.Window - 1);
+        _pan.CenterY = h - 1;
         var accent = PanelKit.Accent();
         while (_series.Count < _last.Length)
         {
             var area = new Microsoft.UI.Xaml.Shapes.Path();
             var line = new Microsoft.UI.Xaml.Shapes.Path { StrokeThickness = 1.6, StrokeLineJoin = PenLineJoin.Round };
-            _plot.Children.Add(area); _plot.Children.Add(line);
+            _curves.Children.Add(area); _curves.Children.Add(line);
             _series.Add((area, line));
         }
         for (int i = 0; i < _series.Count; i++)
         {
             var (area, line) = _series[i];
-            if (i >= _last.Length || w <= 0 || h <= 0 || _last[i].Values.Length < 2) { area.Data = null; line.Data = null; continue; }
+            if (i >= _last.Length || w <= 0 || h <= 0 || _last[i].History.Values.Length < 2) { area.Data = null; line.Data = null; continue; }
             var s = _last[i];
             var stroke = new SolidColorBrush(accent) { Opacity = s.Opacity };
             line.Stroke = stroke;
@@ -311,24 +419,27 @@ internal sealed class AreaChart
             }
             else area.Fill = null;
             const double top = 4;
-            double bottom = h - 1, capacity = 60, step = w / (capacity - 1), max = s.Max <= 0 ? 1 : s.Max;
-            double x0 = (capacity - Math.Min(s.Values.Length, capacity)) * step;
-            var pts = s.Values.TakeLast((int)capacity)
-                .Select((v, k) => new Point(x0 + k * step, bottom - Math.Clamp(v / max, 0, 1) * (bottom - top))).ToArray();
+            double bottom = h - 1, max = s.Max <= 0 ? 1 : s.Max;
+            double[] values = s.History.Values;
+            int first = ChartHistory.Window + ChartHistory.Margin - values.Length;
+            var pts = new Point[values.Length];
+            for (int k = 0; k < values.Length; ++k)
+                pts[k] = new Point((first + k) * _step, bottom - Math.Clamp(values[k] / max, 0, 1) * (bottom - top));
             line.Data = Smooth(pts, close: false, bottom);
             area.Data = s.Fill ? Smooth(pts, close: true, bottom) : null;
         }
     }
 
-    private static PathGeometry Smooth(Point[] p, bool close, double bottom)
+    private PathGeometry Smooth(Point[] p, bool close, double bottom)
     {
         var figure = new PathFigure { StartPoint = close ? new Point(p[0].X, bottom) : p[0], IsClosed = close, IsFilled = close };
         if (close) figure.Segments.Add(new LineSegment { Point = p[0] });
         for (int i = 0; i < p.Length - 1; i++)
         {
-            Point a = p[Math.Max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.Min(p.Length - 1, i + 2)];
-            var c1 = new Point(b.X + (c.X - a.X) / 6, Math.Clamp(b.Y + (c.Y - a.Y) / 6, 0, bottom));
-            var c2 = new Point(c.X - (d.X - b.X) / 6, Math.Clamp(c.Y - (d.Y - b.Y) / 6, 0, bottom));
+            // Tangentes horizontais: a próxima amostra nunca altera um trecho já visível.
+            Point b = p[i], c = p[i + 1];
+            var c1 = new Point(b.X + _step / 3, b.Y);
+            var c2 = new Point(c.X - _step / 3, c.Y);
             figure.Segments.Add(new BezierSegment { Point1 = c1, Point2 = c2, Point3 = c });
         }
         if (close) figure.Segments.Add(new LineSegment { Point = new Point(p[^1].X, bottom) });

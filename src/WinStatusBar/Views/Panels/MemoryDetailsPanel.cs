@@ -118,7 +118,7 @@ internal sealed class MemoryDetailsPanel : IDetailsPanel
             _usedValue.Text = PanelKit.Gb(used);
             _usedPercent.Text = $"{used / Math.Max(1, total) * 100:0}%";
             _totalValue.Text = PanelKit.Gb(total);
-            _chart.Update(new ChartSeries(_hub.RamUsedHistory.Snapshot(), total));
+            _chart.Update(new ChartSeries(_hub.RamUsedHistory.ChartSnapshot(), total));
 
             double? committed = null, limit = null, paged = null, nonPaged = null, modified = null, free = null, standby = null;
             if (_pdh?.Collect() == true)

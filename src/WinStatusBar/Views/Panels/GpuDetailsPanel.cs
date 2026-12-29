@@ -125,8 +125,8 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
             string Pair(double used, double total) => $"{used / 1073741824.0:0.0}/{total / 1073741824.0:0.0} GB";
             _dedicatedValue.Text = Pair(dedUsed, dedTotal);
             _sharedValue.Text = Pair(shUsed, shTotal);
-            _dedicated.Update(new ChartSeries(_hub.GpuDedicatedHistory.Snapshot(), dedTotal));
-            _shared.Update(new ChartSeries(_hub.GpuSharedHistory.Snapshot(), shTotal));
+            _dedicated.Update(new ChartSeries(_hub.GpuDedicatedHistory.ChartSnapshot(), dedTotal));
+            _shared.Update(new ChartSeries(_hub.GpuSharedHistory.ChartSnapshot(), shTotal));
 
             _fields[global::WinStatusBar.Services.Localization.T("Utilização")].Text = gpu?.UtilizationPercent is double u ? $"{u:0}%" : "—";
             _fields[global::WinStatusBar.Services.Localization.T("Temperatura")].Text = _hub.LastTemperature?.Gpu is double t ? $"{t:0} °C" : "N/D";
@@ -164,9 +164,10 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
         }
         foreach (var (key, chart, value) in _engineCharts)
         {
-            var values = history.TryGetValue(key, out var h) ? h.Snapshot() : [];
-            value.Text = values.Length > 0 ? $"{values[^1]:0}%" : "0%";
-            chart.Update(new ChartSeries(values, 100));
+            if (!history.TryGetValue(key, out var h)) continue;
+            var samples = h.ChartSnapshot();
+            value.Text = samples.Values.Length > 0 ? $"{samples.Values[^1]:0}%" : "0%";
+            chart.Update(new ChartSeries(samples, 100));
         }
     }
 

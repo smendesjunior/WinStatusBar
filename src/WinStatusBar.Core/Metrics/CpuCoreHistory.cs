@@ -22,6 +22,7 @@ public sealed class CpuCoreHistory : IDisposable
 
     /// <summary>Uso total da CPU nos últimos 60 s (mais antigo primeiro).</summary>
     public double[] TotalSnapshot() => _total.Snapshot();
+    public ChartHistory TotalChartSnapshot() => _total.ChartSnapshot();
 
     public double? ProcessCount { get; private set; }
     public double? ThreadCount { get; private set; }

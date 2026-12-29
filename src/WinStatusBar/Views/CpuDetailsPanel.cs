@@ -88,7 +88,7 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
             _fields[global::WinStatusBar.Services.Localization.T("Processos")].Text = Count(history.ProcessCount);
             _fields[global::WinStatusBar.Services.Localization.T("Threads")].Text = Count(history.ThreadCount);
             _fields[global::WinStatusBar.Services.Localization.T("Identificadores")].Text = Count(history.HandleCount);
-            var total = history.TotalSnapshot();
+            var total = history.TotalChartSnapshot();
             if (cpu?.UsagePercent is double now)
             {
                 _usageValue.Text = $"{now:0}%"; _idleValue.Text = $"{100 - now:0}%";

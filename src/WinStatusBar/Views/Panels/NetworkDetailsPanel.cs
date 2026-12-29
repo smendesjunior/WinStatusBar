@@ -200,8 +200,9 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
             double up = net.UploadBytesPerSec ?? 0, down = net.DownloadBytesPerSec ?? 0;
             _recvValue.Text = PanelKit.Bits(down); _sendValue.Text = PanelKit.Bits(up);
             _fields[global::WinStatusBar.Services.Localization.T("Enviar")].Text = PanelKit.Bits(up); _fields[global::WinStatusBar.Services.Localization.T("Receber")].Text = PanelKit.Bits(down);
-            var recv = _hub.NetDownHistory.Snapshot(); var send = _hub.NetUpHistory.Snapshot();
-            double max = Math.Max(12_500, Math.Max(recv.DefaultIfEmpty(0).Max(), send.DefaultIfEmpty(0).Max()) * 1.2);
+            var recv = _hub.NetDownHistory.ChartSnapshot(); var send = _hub.NetUpHistory.ChartSnapshot();
+            static double Peak(ChartHistory h) => h.Values.TakeLast(ChartHistory.Window).DefaultIfEmpty(0).Max();
+            double max = Math.Max(12_500, Math.Max(Peak(recv), Peak(send)) * 1.2);
             _chart.Update(new ChartSeries(recv, max), new ChartSeries(send, max, Dashed: true, Fill: false, Opacity: 0.75));
 
             // Adaptador ativo (Wi-Fi tem prioridade, como o ícone da barra); detalhes a cada 5 s ou quando muda.
