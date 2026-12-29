@@ -73,7 +73,7 @@ public static class AgentMotion
             accent?.Invoke(pose);
         };
         fe.SetValue(FrameProperty, frame);
-        Views.FrameClock.Add(frame);
+        Views.FrameClock.Add(fe, frame);
     }
 
     private static Action<AgentMotionProfile.Pose>? CreateAccent(FrameworkElement host, string kind, Vector2 size, Compositor compositor)

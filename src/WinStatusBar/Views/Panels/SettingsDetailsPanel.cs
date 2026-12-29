@@ -190,7 +190,9 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         {
             side.MinWidth = 90;
             side.Children.Add(PanelKit.Caption(activity.Label, 10));
-            side.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = activity.Percent ?? 0, IsIndeterminate = activity.Percent is null, Height = 3 });
+            side.Children.Add(activity.Percent is { } percent
+                ? new ProgressBar { Minimum = 0, Maximum = 100, Value = percent, Height = 3 }
+                : LoadingBar.Create());
         }
         else if (active) side.Children.Add(PanelKit.Caption(_updates.IsScanning ? "Verificando…" : working ? "Preparando…" : "Aguardando início…", 10));
         else if (_available.Count == 1 && entry.CanInstall)

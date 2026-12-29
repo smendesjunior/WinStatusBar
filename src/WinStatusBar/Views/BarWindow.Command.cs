@@ -2488,7 +2488,7 @@ public sealed partial class BarWindow
             top.ColumnDefinitions.Add(new ColumnDefinition());
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             // Círculo girando (estilo Windows 11) enquanto esta resposta é gerada; some junto com o cartão.
-            var ring = new ProgressRing { IsActive = true, Width = 14, Height = 14, MinWidth = 0, MinHeight = 0, VerticalAlignment = VerticalAlignment.Center };
+            var ring = RingSpeed.Create(14);
             top.Children.Add(ring);
             _phase = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
             Grid.SetColumn(_phase, 1);
@@ -2506,7 +2506,7 @@ public sealed partial class BarWindow
             Grid.SetColumn(toggle, 2);
             top.Children.Add(_phase); top.Children.Add(toggle);
             card.Children.Add(top);
-            card.Children.Add(new ProgressBar { IsIndeterminate = true, Height = 3, MinHeight = 3, CornerRadius = new CornerRadius(1.5) });
+            card.Children.Add(LoadingBar.Create());
             card.Children.Add(detailsText);
             if (editsSupported)
             {

@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.14.0] - 2026-12-28 · compilação 20261229025519
+
+### Novidades
+
+- Cada monitor controla as animações da sua barra, do chat e dos painéis. Em 60 Hz, os efeitos contínuos desenham a 30 quadros por segundo. Acima de 60 Hz, acompanham a atualização da própria tela, mesmo quando outra tela do PC é mais lenta.
+- O brilho arco-íris, os ícones das IAs, os indicadores de carregamento e o velocímetro mantêm a velocidade dos movimentos ao mudar de monitor. Janelas ocultas e módulos recolhidos deixam de pedir quadros.
+
 ## [2.13.2] - 2026-12-28 · compilação 20261229022051
 
 ### Correções

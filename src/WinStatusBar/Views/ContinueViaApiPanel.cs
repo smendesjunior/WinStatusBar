@@ -28,7 +28,7 @@ internal static class ContinueViaApiPanel
         root.Children.Add(buttons);
 
         var loading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        loading.Children.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20 });
+        loading.Children.Add(RingSpeed.Create(20));
         loading.Children.Add(Text(Localization.T("Conferindo as conversas…")));
         body.Children.Add(loading);
         var cancel = new Button { Content = Localization.T("Cancelar") };

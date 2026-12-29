@@ -157,12 +157,12 @@ public class ResourceUseTests
     [Fact]
     public void ContinuousBarAnimationsRunOnTheSharedFrameClock()
     {
-        // Animações sem fim do compositor ou do XAML mantinham a composição na taxa da tela (165 Hz) enquanto uma IA
-        // trabalhava; o relógio único redesenha ~32 vezes por segundo.
+        // Todos os efeitos contínuos do aplicativo usam o relógio do monitor em que aparecem.
         foreach (var file in new[]
         {
             "src/WinStatusBar/Views/ContourGlow.cs", "src/WinStatusBar/Views/ClaudeWorkingDots.cs",
             "src/WinStatusBar/Views/OllamaLogo.cs", "src/WinStatusBar/Services/AgentMotion.cs",
+            "src/WinStatusBar/Views/Panels/NetworkDetailsPanel.cs", "src/WinStatusBar/Views/LoadingBar.cs",
         })
         {
             string source = RepoSource.Read(file);

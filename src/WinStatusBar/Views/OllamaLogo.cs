@@ -96,7 +96,7 @@ public sealed class OllamaLogo : Grid
     private void Sync()
     {
         if (!IsWorking || !IsLoaded || Visibility != Visibility.Visible || !AnimationGate.Allowed) { Stop(); return; }
-        if (!_running && _paths.Count > 0) { _running = true; FrameClock.Add(_tick ??= OnFrame); }
+        if (!_running && _paths.Count > 0) { _running = true; FrameClock.Add(this, _tick ??= OnFrame); }
     }
 
     /// <summary>Troca o desenho de cada camada só quando o quadro muda (~27 vezes por segundo).</summary>

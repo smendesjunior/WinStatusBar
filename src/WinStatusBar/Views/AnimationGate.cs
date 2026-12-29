@@ -11,6 +11,12 @@ namespace WinStatusBar.Views;
 internal static class AnimationGate
 {
     private static readonly Windows.UI.ViewManagement.UISettings Ui = new();
+    private static event Action? EffectsChanged;
+
+    static AnimationGate()
+    {
+        Ui.AnimationsEnabledChanged += (_, _) => EffectsChanged?.Invoke();
+    }
 
     public static bool Allowed
     {
@@ -21,13 +27,27 @@ internal static class AnimationGate
         }
     }
 
-    /// <summary>Chama <paramref name="sync"/> na thread do elemento sempre que a presença mudar, enquanto ele estiver carregado.</summary>
+    /// <summary>Observa a presença e a opção de animações do Windows apenas enquanto o controle estiver carregado.</summary>
     public static void Watch(FrameworkElement element, Action sync)
     {
-        bool subscribed = element.IsLoaded;
-        void OnChanged(bool _) => element.DispatcherQueue?.TryEnqueue(() => sync());
-        if (subscribed) Core.Presence.Changed += OnChanged;
-        element.Loaded += (_, _) => { if (!subscribed) { Core.Presence.Changed += OnChanged; subscribed = true; } };
-        element.Unloaded += (_, _) => { if (subscribed) { Core.Presence.Changed -= OnChanged; subscribed = false; } };
+        var queue = element.DispatcherQueue;
+        bool subscribed = false;
+        void Notify() => queue.TryEnqueue(() => { if (subscribed) sync(); });
+        void OnChanged(bool _) => Notify();
+        void Subscribe()
+        {
+            if (subscribed) return;
+            subscribed = true;
+            Core.Presence.Changed += OnChanged;
+            EffectsChanged += Notify;
+        }
+        if (element.IsLoaded) Subscribe();
+        element.Loaded += (_, _) => Subscribe();
+        element.Unloaded += (_, _) =>
+        {
+            subscribed = false;
+            Core.Presence.Changed -= OnChanged;
+            EffectsChanged -= Notify;
+        };
     }
 }

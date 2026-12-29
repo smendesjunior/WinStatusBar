@@ -120,7 +120,11 @@ public sealed partial class BarWindow : Window
 
         AppBar.Positioned += (_, _) => DispatcherQueue.TryEnqueue(UpdateLayoutSize);
         AppBar.DisplayChanged += (_, _) => DisplayChanged?.Invoke(this, EventArgs.Empty);
-        AppBar.FullscreenChanged += (_, full) => App.Log($"Tela cheia {(full ? "detectada" : "encerrada")} em {MonitorDevice}");
+        AppBar.FullscreenChanged += (_, full) =>
+        {
+            FrameClock.Suspend(Root, AppBar?.AnimationsCovered == true);
+            App.Log($"Tela cheia {(full ? "detectada" : "encerrada")} em {MonitorDevice}");
+        };
     }
 
     private MonitorInfo? CurrentMonitor()
@@ -152,6 +156,7 @@ public sealed partial class BarWindow : Window
         _closing = true;
         _layoutTimer.Stop();
         TeardownAgentGlow();
+        FrameClock.Detach(Root.XamlRoot);
         AppBar?.Dispose();
         AppBar = null;
         _backdrop?.Dispose();
@@ -182,6 +187,7 @@ public sealed partial class BarWindow : Window
         {
             double h = 48 * s.Scale;
             AppBar.HideBehindFullscreen = s.Fullscreen == FullscreenBehavior.HideBehind;
+            FrameClock.Suspend(Root, AppBar.AnimationsCovered);
             if (Math.Abs(AppBar.HeightEpx - h) > 0.1) { AppBar.HeightEpx = h; AppBar.Reposition(); }
         }
         UpdateLayoutSize();

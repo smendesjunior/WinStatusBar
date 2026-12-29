@@ -429,6 +429,7 @@ internal sealed class ChatPanelWindow : Window
         int value = on ? 1 : 0;
         DwmSetWindowAttribute(_hwnd, 13 /* DWMWA_CLOAK */, ref value, sizeof(int));
         _cloaked = on;
+        FrameClock.Suspend(_root, on);
     }
 
     public void SetConversationVisible(bool visible)
@@ -537,7 +538,7 @@ internal sealed class ChatPanelWindow : Window
             SetForegroundWindow(_returnFocusTo);
         Hidden?.Invoke();
     }
-    public void DisposePanel() { _disposing = true; Close(); }
+    public void DisposePanel() { _disposing = true; FrameClock.Detach(_root.XamlRoot); Close(); }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
 }

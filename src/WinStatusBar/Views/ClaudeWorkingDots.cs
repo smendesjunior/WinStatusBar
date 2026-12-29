@@ -4,7 +4,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Path = Microsoft.UI.Xaml.Shapes.Path;
 using Windows.UI;
 
@@ -153,9 +152,9 @@ public sealed class ClaudeWorkingDots : Grid
 
     private void Sync()
     {
-        if (Visibility == Visibility.Visible && IsLoaded && AnimationGate.Allowed && _frames.Count > 0)
+        if (Visibility == Visibility.Visible && IsLoaded && AnimationGate.Allowed && _frames.Count > 0 && _frameCount > 1)
         {
-            if (!_running) { _running = true; FrameClock.Add(_tick ??= OnFrame); }
+            if (!_running) { _running = true; FrameClock.Add(this, _tick ??= OnFrame); }
         }
         else Stop();
     }
@@ -166,8 +165,9 @@ public sealed class ClaudeWorkingDots : Grid
     private void Show(int index)
     {
         if (index == _shown) return;
+        foreach (var (path, i) in _frames)
+            if (i == index || i == _shown) path.Opacity = i == index ? 1 : 0;
         _shown = index;
-        foreach (var (path, i) in _frames) path.Opacity = i == index ? 1 : 0;
     }
 
     private void Stop()
@@ -193,9 +193,9 @@ public sealed class OpenAiLogo : Grid
     private readonly RotateTransform _rotate = new();
     private readonly Path? _path;
     private readonly TimeSpan _turn = TimeSpan.FromSeconds(2);
-    private Storyboard? _story;
     private Action<double>? _tick;
     private bool _spinning;
+    private double _returnStart, _returnAngle;
 
     public OpenAiLogo()
     {
@@ -211,7 +211,7 @@ public sealed class OpenAiLogo : Grid
             ApplyColor();
         }
         Loaded += (_, _) => { ApplyColor(); Sync(); };
-        Unloaded += (_, _) => { if (_tick is not null) FrameClock.Remove(_tick); _story?.Stop(); _story = null; _spinning = false; };
+        Unloaded += (_, _) => Stop();
         RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => Sync());
         ActualThemeChanged += (_, _) => ApplyColor();
         AnimationGate.Watch(this, Sync);
@@ -227,92 +227,124 @@ public sealed class OpenAiLogo : Grid
 
     private void Sync()
     {
-        bool want = IsWorking && IsLoaded && Visibility == Visibility.Visible && AnimationGate.Allowed;
-        if (want == _spinning) return;
-        _spinning = want;
-        // Sem soltar o storyboard da volta a zero, o valor animado dele ficaria por cima do ângulo definido pelo relógio.
-        _story?.Stop(); _story = null;
-        if (want)
+        if (_path is null || !IsLoaded || Visibility != Visibility.Visible || !AnimationGate.Allowed) { Stop(); return; }
+        if (IsWorking == _spinning) return;
+        _spinning = IsWorking;
+        if (_spinning)
         {
-            // Uma volta linear por ciclo, pelo relógio único da barra (~32 quadros por segundo).
-            FrameClock.Add(_tick ??= t => _rotate.Angle = 360 * FrameClock.Phase(t, _turn.TotalSeconds));
+            // Se o trabalho recomeçar durante a volta a zero, o relógio já está ativo.
+            if (_tick is null) FrameClock.Add(this, _tick = OnFrame);
             return;
         }
-        if (_tick is not null) FrameClock.Remove(_tick);
-        // Ao parar, volta suavemente a zero (250 ms, uma vez só).
-        var anim = new DoubleAnimation { From = _rotate.Angle % 360, To = 0, Duration = TimeSpan.FromMilliseconds(250), EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
-        _story = new Storyboard();
-        Storyboard.SetTarget(anim, _rotate);
-        Storyboard.SetTargetProperty(anim, "Angle");
-        _story.Children.Add(anim);
-        _story.Begin();
+        _returnAngle = _rotate.Angle;
+        _returnStart = FrameClock.Now;
+        if (_returnAngle == 0) Stop();
+    }
+
+    private void OnFrame(double t)
+    {
+        if (_spinning) { _rotate.Angle = 360 * FrameClock.Phase(t, _turn.TotalSeconds); return; }
+        // A volta a zero usa a mesma curva cúbica de desaceleração, em 250 ms.
+        double remaining = 1 - (t - _returnStart) / .25;
+        if (remaining <= 0 || _tick is null) { Stop(); return; }
+        _rotate.Angle = _returnAngle * remaining * remaining * remaining;
+    }
+
+    private void Stop()
+    {
+        if (_tick is null) return;
+        FrameClock.Remove(_tick);
+        _tick = null;
+        _spinning = false;
+        _rotate.Angle = 0;
     }
 }
 
 /// <summary>
-/// Velocidade da animação de um ProgressRing (<c>local:RingSpeed.Rate="0.8"</c> = 20% mais lento) e o círculo girando
-/// pelo relógio único da barra: no modo indeterminado, o AnimatedVisualPlayer do modelo do controle fica parado e o
-/// progresso da animação é definido a cada quadro do relógio (~32 por segundo), em vez de tocar na taxa da tela
-/// (165 Hz neste PC). Sem ninguém vendo (tela apagada ou sessão bloqueada), o círculo girando é desativado.
+/// O relógio da interface controla o progresso do AnimatedVisualPlayer dos círculos indeterminados.
+/// A velocidade de cada círculo é independente da frequência da tela (0,8 = 20% mais lento).
 /// </summary>
 public static class RingSpeed
 {
     public static readonly DependencyProperty RateProperty = DependencyProperty.RegisterAttached(
-        "Rate", typeof(double), typeof(RingSpeed), new PropertyMetadata(1.0, (d, _) => Hook(d)));
+        "Rate", typeof(double), typeof(RingSpeed), new PropertyMetadata(1.0, (d, _) => Hook(d, manageActive: true)));
+    private static readonly DependencyProperty HookedProperty = DependencyProperty.RegisterAttached(
+        "Hooked", typeof(bool), typeof(RingSpeed), new PropertyMetadata(false));
     private static readonly DependencyProperty SpinProperty = DependencyProperty.RegisterAttached(
         "Spin", typeof(Action<double>), typeof(RingSpeed), new PropertyMetadata(null));
 
     public static double GetRate(DependencyObject o) => (double)o.GetValue(RateProperty);
     public static void SetRate(DependencyObject o, double value) => o.SetValue(RateProperty, value);
 
-    private static void Hook(DependencyObject d)
+    internal static ProgressRing Create(double size, bool active = true)
+    {
+        var ring = new ProgressRing
+        {
+            Width = size, Height = size, MinWidth = 0, MinHeight = 0, VerticalAlignment = VerticalAlignment.Center,
+            IsActive = active, Visibility = active ? Visibility.Visible : Visibility.Collapsed
+        };
+        Hook(ring, manageActive: false);
+        return ring;
+    }
+
+    private static void Hook(DependencyObject d, bool manageActive)
     {
         if (d is not ProgressRing ring) return;
-        ring.Loaded -= OnLoaded; ring.Loaded += OnLoaded;
-        ring.Unloaded -= OnUnloaded; ring.Unloaded += OnUnloaded;
-        ring.RegisterPropertyChangedCallback(ProgressRing.IsIndeterminateProperty, (s, _) => Refresh((ProgressRing)s));
-        ring.RegisterPropertyChangedCallback(ProgressRing.IsActiveProperty, (s, _) => Drive((ProgressRing)s));
-        ring.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (s, _) => Refresh((ProgressRing)s));
-        AnimationGate.Watch(ring, () => Refresh(ring));
-        Refresh(ring);
+        if ((bool)ring.GetValue(HookedProperty)) { Refresh(ring); return; }
+        ring.SetValue(HookedProperty, true);
+
+        void Sync()
+        {
+            // Só o círculo da tarefa delega o estado ativo ao relógio. Nos painéis a operação controla IsActive.
+            if (manageActive)
+            {
+                bool active = !(ring.IsIndeterminate && Core.Presence.Away);
+                if (ring.IsActive != active) { ring.IsActive = active; return; }
+            }
+            Refresh(ring);
+        }
+
+        ring.Loaded += (_, _) => Sync();
+        ring.Unloaded += (_, _) => Stop(ring);
+        ring.RegisterPropertyChangedCallback(ProgressRing.IsIndeterminateProperty, (_, _) => Sync());
+        ring.RegisterPropertyChangedCallback(ProgressRing.IsActiveProperty, (s, _) => Refresh((ProgressRing)s));
+        ring.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Sync());
+        AnimationGate.Watch(ring, Sync);
+        if (ring.IsLoaded) Sync();
     }
 
-    private static void OnLoaded(object sender, RoutedEventArgs e) => Refresh((ProgressRing)sender);
-    private static void OnUnloaded(object sender, RoutedEventArgs e) => Drive((ProgressRing)sender);
-
-    private static void Refresh(ProgressRing ring)
+    private static void Stop(ProgressRing ring)
     {
-        // Círculo girando sem ninguém para ver: desativado até a tela acender. O de porcentagem não anima e fica ativo.
-        ring.IsActive = !(ring.IsIndeterminate && Core.Presence.Away);
-        if (Player(ring) is { } player) { player.PlaybackRate = GetRate(ring); Drive(ring); return; }
-        // O modelo pode ainda não estar aplicado: de novo após o próximo layout.
-        ring.DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (Player(ring) is { } later) later.PlaybackRate = GetRate(ring);
-            Drive(ring);
-        });
+        if (ring.GetValue(SpinProperty) is not Action<double> frame) return;
+        FrameClock.Remove(frame);
+        ring.ClearValue(SpinProperty);
     }
 
-    private static void Drive(ProgressRing ring)
+    private static void Refresh(ProgressRing ring, bool retry = true)
     {
-        var current = ring.GetValue(SpinProperty) as Action<double>;
-        var player = ring.IsIndeterminate && ring.IsActive && ring.IsLoaded && ring.Visibility == Visibility.Visible && AnimationGate.Allowed
-            ? Player(ring) : null;
-        if (player is null)
+        Stop(ring);
+        if (!ring.IsLoaded || !ring.IsActive || ring.Visibility != Visibility.Visible) return;
+        if (Player(ring) is not { } player)
         {
-            if (current is not null) { FrameClock.Remove(current); ring.ClearValue(SpinProperty); }
+            // O modelo pode ainda não estar aplicado. Tente novamente após o próximo layout.
+            if (retry) ring.DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => Refresh(ring, retry: false));
             return;
         }
-        if (current is not null) return;
+        double rate = GetRate(ring);
+        player.PlaybackRate = rate;
+        if (!ring.IsIndeterminate) return;
+        if (player.IsPlaying) player.Pause();
+        if (!AnimationGate.Allowed) return;
+        double seconds = player.Duration.TotalSeconds;
         Action<double> frame = t =>
         {
-            double seconds = player.Duration.TotalSeconds;
+            if (seconds <= 0) seconds = player.Duration.TotalSeconds;
             if (seconds <= 0) return;
             if (player.IsPlaying) player.Pause(); // o controle volta a tocar quando muda de estado: o relógio manda
-            player.SetProgress(FrameClock.Phase(t * GetRate(ring), seconds));
+            player.SetProgress(FrameClock.Phase(t * rate, seconds));
         };
         ring.SetValue(SpinProperty, frame);
-        FrameClock.Add(frame);
+        FrameClock.Add(ring, frame);
     }
 
     private static AnimatedVisualPlayer? Player(DependencyObject root)

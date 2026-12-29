@@ -117,7 +117,7 @@ public sealed partial class BarWindow
                 string status = step.Status == "completed" ? "Concluída" : step.Status == "in_progress" ? "Em andamento" : "Pendente";
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row, status + ": " + step.Text);
                 FrameworkElement marker = step.Status == "in_progress"
-                    ? new ProgressRing { Width = 16, Height = 16, MinWidth = 0, MinHeight = 0, IsActive = true }
+                    ? RingSpeed.Create(16)
                     : new FontIcon { Glyph = step.Status == "completed" ? "\uE73E" : "\uEA3A", FontSize = 14,
                         Foreground = PanelKit.Res(step.Status == "completed" ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush") };
                 marker.VerticalAlignment = VerticalAlignment.Top;

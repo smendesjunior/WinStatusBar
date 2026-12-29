@@ -513,6 +513,7 @@ public partial class App : Application
 
     private void RebuildBarsIfMonitorsChanged()
     {
+        FrameClock.RefreshDisplays();
         string key = MonitorKey(GetMonitors());
         if (key == _lastMonitorKey) return;
         _lastMonitorKey = key;

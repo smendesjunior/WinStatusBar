@@ -370,9 +370,8 @@ internal sealed class SpeedTestView
     private readonly Button _run = new() { Content = global::WinStatusBar.Services.Localization.T("Testar"), MinWidth = 96, HorizontalAlignment = HorizontalAlignment.Center };
     private CancellationTokenSource? _cts;
     public StackPanel Root { get; } = new() { Spacing = 8 };
-    private double _displayed, _target;
+    private double _displayed, _target, _lastFrame, _drawnFraction;
     private bool _animating;
-    private long _frame;
     private readonly TranslateTransform _knobPosition = new();
 
     public SpeedTestView(Action back)
@@ -387,6 +386,8 @@ internal sealed class SpeedTestView
 
         _knob.RenderTransform = _knobPosition;
         Root.Unloaded += (_, _) => Cancel();
+        Root.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => CheckAnimation());
+        AnimationGate.Watch(_gauge, CheckAnimation);
         BuildGauge();
         Root.ActualThemeChanged += (_, _) => { ApplyGaugeColors(); DrawGauge(_displayed); };
         var center = new Grid { Width = Size, HorizontalAlignment = HorizontalAlignment.Center };
@@ -489,25 +490,46 @@ internal sealed class SpeedTestView
     private void SetGauge(double mbps)
     {
         _target = Math.Max(0, mbps);
-        if (!_gauge.IsLoaded || Root.Visibility != Visibility.Visible || !new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        if (!CanAnimate || Math.Abs(_target - _displayed) < .03)
         { StopAnimation(); DrawGauge(_displayed = _target); return; }
         if (_animating) return;
-        _animating = true; _frame = System.Diagnostics.Stopwatch.GetTimestamp();
-        CompositionTarget.Rendering += AnimateGauge;
+        _animating = true;
+        _lastFrame = FrameClock.Now;
+        FrameClock.Add(_gauge, AnimateGauge);
     }
-    private void AnimateGauge(object? sender, object e)
+
+    private bool CanAnimate => _gauge.IsLoaded && Root.Visibility == Visibility.Visible && AnimationGate.Allowed;
+
+    private void CheckAnimation()
     {
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        double dt = Math.Clamp((now - _frame) / (double)System.Diagnostics.Stopwatch.Frequency, 0, .1); _frame = now;
+        if (_animating && !CanAnimate) { StopAnimation(); DrawGauge(_displayed = _target); }
+    }
+
+    private void AnimateGauge(double now)
+    {
+        // A constante de 120 ms mantém a mesma resposta do ponteiro em qualquer tela.
+        double dt = Math.Clamp(now - _lastFrame, 0, .1);
+        _lastFrame = now;
         _displayed += (_target - _displayed) * (1 - Math.Exp(-dt / .12));
         if (Math.Abs(_target - _displayed) < .03) { _displayed = _target; StopAnimation(); }
         DrawGauge(_displayed);
     }
-    private void StopAnimation() { CompositionTarget.Rendering -= AnimateGauge; _animating = false; }
+
+    private void StopAnimation()
+    {
+        if (!_animating) return;
+        _animating = false;
+        FrameClock.Remove(AnimateGauge);
+    }
+
     private void DrawGauge(double mbps)
     {
         double f = Fraction(mbps);
-        for (int i = 0; i < _colorArc.Count; i++)
+        // Só os trechos percorridos e a pequena sobreposição com o anterior podem ter mudado.
+        int first = Math.Max(0, (int)(Math.Min(f, _drawnFraction) * ColorSegments) - 1);
+        int last = Math.Min(ColorSegments - 1, (int)(Math.Max(f, _drawnFraction) * ColorSegments));
+        _drawnFraction = f;
+        for (int i = first; i <= last; i++)
         {
             var part = _colorArc[i];
             bool visible = f > (double)i / ColorSegments;
@@ -527,13 +549,15 @@ internal sealed class SpeedTestView
     }
     public void Cancel() { _cts?.Cancel(); StopAnimation(); }
 
+    private static readonly Windows.UI.Color[] LightGaugeColors =
+        [Windows.UI.Color.FromArgb(255, 37, 99, 235), Windows.UI.Color.FromArgb(255, 0, 140, 170), Windows.UI.Color.FromArgb(255, 20, 153, 91), Windows.UI.Color.FromArgb(255, 113, 156, 24), Windows.UI.Color.FromArgb(255, 190, 133, 9)];
+    private static readonly Windows.UI.Color[] DarkGaugeColors =
+        [Windows.UI.Color.FromArgb(255, 67, 132, 255), Windows.UI.Color.FromArgb(255, 23, 198, 222), Windows.UI.Color.FromArgb(255, 43, 213, 139), Windows.UI.Color.FromArgb(255, 161, 215, 66), Windows.UI.Color.FromArgb(255, 246, 195, 65)];
+
     private Windows.UI.Color GaugeColor(double fraction)
     {
         // Darker variants retain contrast against light surfaces; neutral labels stay unchanged.
-        bool light = Root.ActualTheme == ElementTheme.Light;
-        Windows.UI.Color[] colors = light
-            ? [Windows.UI.Color.FromArgb(255, 37, 99, 235), Windows.UI.Color.FromArgb(255, 0, 140, 170), Windows.UI.Color.FromArgb(255, 20, 153, 91), Windows.UI.Color.FromArgb(255, 113, 156, 24), Windows.UI.Color.FromArgb(255, 190, 133, 9)]
-            : [Windows.UI.Color.FromArgb(255, 67, 132, 255), Windows.UI.Color.FromArgb(255, 23, 198, 222), Windows.UI.Color.FromArgb(255, 43, 213, 139), Windows.UI.Color.FromArgb(255, 161, 215, 66), Windows.UI.Color.FromArgb(255, 246, 195, 65)];
+        var colors = Root.ActualTheme == ElementTheme.Light ? LightGaugeColors : DarkGaugeColors;
         double scaled = Math.Clamp(fraction, 0, 1) * (colors.Length - 1);
         int index = Math.Min((int)scaled, colors.Length - 2);
         double blend = scaled - index;

@@ -44,6 +44,10 @@ public sealed class AppBarService : IDisposable
     public bool IsRegistered => _registered;
     public bool IsBehindFullscreen => _fullscreen && HideBehindFullscreen;
 
+    // ABN_FULLSCREENAPP pode chegar a mais de uma barra. Apenas a tela coberta pausa os efeitos.
+    internal bool AnimationsCovered => IsBehindFullscreen && _coversBar;
+    private bool _coversBar;
+
     public void Register()
     {
         if (_registered) return;
@@ -113,9 +117,13 @@ public sealed class AppBarService : IDisposable
                     break;
                 case ABN_FULLSCREENAPP:
                     bool full = lParam != IntPtr.Zero;
-                    if (full != _fullscreen)
+                    bool covers = full && GetWindowRect(GetForegroundWindow(), out var rect) &&
+                        rect.Left <= CurrentRect.Left && rect.Right >= CurrentRect.Right &&
+                        rect.Top <= CurrentRect.Top && rect.Bottom >= CurrentRect.Bottom;
+                    if (full != _fullscreen || covers != _coversBar)
                     {
                         _fullscreen = full;
+                        _coversBar = covers;
                         var z = IsBehindFullscreen ? HWND_BOTTOM : HWND_TOPMOST;
                         SetWindowPos(_hwnd, z, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                         FullscreenChanged?.Invoke(this, full);

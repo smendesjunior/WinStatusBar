@@ -102,6 +102,7 @@ internal sealed class ContourGlow : IDisposable
 
         if (element.IsLoaded) Attach(); else element.Loaded += (_, _) => Attach();
         element.SizeChanged += (_, _) => Update(restart: true);
+        element.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Update(restart: false));
         AnimationGate.Watch(element, () => Update(restart: false)); // tela apagada: para; acesa: volta
         element.LayoutUpdated += (_, _) => { if (_outerRoot.IsVisible) Place(); };
         UpdateColors();
@@ -287,8 +288,7 @@ internal sealed class ContourGlow : IDisposable
         }
     }
 
-    // Animação pelo relógio único da barra (FrameClock, ~32 quadros/s): os valores só mudam a cada quadro dele. Antes
-    // (até 10/11/2026) eram animações do compositor, que mantinham a composição rodando na taxa da tela (165 Hz).
+    // O contorno, o brilho e o halo compartilham a mesma amostra de tempo da tela da barra.
     private readonly record struct SlideSpec(CompositionLinearGradientBrush Brush, float Distance, double Seconds);
     private readonly List<SlideSpec> _slides = [];
     private (float Glow, float Outer) _breathe;
@@ -314,14 +314,15 @@ internal sealed class ContourGlow : IDisposable
     {
         foreach (var slide in _slides) slide.Brush.Offset = new Vector2((float)(slide.Distance * FrameClock.Phase(t, slide.Seconds)), 0);
         _glowRoot.Opacity = Breath(t, 7.3, _breathe.Glow);
-        _outerRoot.Opacity = Breath(t, 9.1, _breathe.Outer);
-        if (_overflow is not null) _overflow.Halo.Opacity = _outerRoot.Opacity;
+        float outer = Breath(t, 9.1, _breathe.Outer);
+        _outerRoot.Opacity = outer;
+        if (_overflow is not null) _overflow.Halo.Opacity = outer;
     }
 
     private void Update(bool restart)
     {
         var size = new Vector2((float)_element.ActualWidth, (float)_element.ActualHeight);
-        bool on = !_disposed && _active && Enabled && AnimationGate.Allowed && !_bar.IsBehindFullscreen
+        bool on = !_disposed && _active && Enabled && AnimationGate.Allowed && !_bar.AnimationsCovered
             && _attached && _element.IsLoaded && _element.Visibility == Visibility.Visible && size.X > 20 && size.Y > 10;
         if (!on)
         {
@@ -358,6 +359,6 @@ internal sealed class ContourGlow : IDisposable
         _outerRoot.IsVisible = _outerHost is not null;
         _root.IsVisible = true;
         _running = true;
-        FrameClock.Add(_frame ??= OnFrame);
+        FrameClock.Add(_element, _frame ??= OnFrame);
     }
 }

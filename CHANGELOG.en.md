@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.14.0] - 2026-12-28 · build 20261229025519
+
+### Added
+
+- Each monitor now sets the animation rate for its bar, chat and panels. Continuous effects target 30 fps at 60 Hz and follow the display's own refresh rate above 60 Hz, even when a slower display is connected.
+- Rainbow outlines, AI icons, loading indicators and the speed test gauge keep the same motion speed when moving between displays. Hidden windows and collapsed modules stop requesting frames.
+
 ## [2.13.2] - 2026-12-28 · build 20261229022051
 
 ### Fixed

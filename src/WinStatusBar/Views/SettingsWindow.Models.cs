@@ -73,7 +73,7 @@ public sealed partial class SettingsWindow
 
         // ------------------------------------------------------------ listas de modelos (barra e Codex)
         var check = BigButton("Verificar e atualizar modelos", accent: true);
-        var ring = new ProgressRing { IsActive = false, Width = 22, Height = 22, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+        var ring = RingSpeed.Create(22, active: false);
         var checkRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         checkRow.Children.Add(check); checkRow.Children.Add(ring);
         var feedback = new TextBlock { Style = (Style)Root.Resources["SettingHelp"], TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
@@ -100,7 +100,7 @@ public sealed partial class SettingsWindow
                 Localization.T("A cada hora, a barra processa até 5 conversas do ChatGPT e do Codex que ainda precisam de um título no formato \"DD/MM/AAAA - Tema - Assunto\". Os pedidos ao serviço são espaçados. Se o serviço limitar as consultas, a rodada é interrompida. \"Renomear agora\" segue os mesmos limites."),
                 s => s.ChatGptAutoTitles, (s, v) => s.ChatGptAutoTitles = v)));
         var renameNow = BigButton("Renomear agora", accent: false);
-        var renameRing = new ProgressRing { IsActive = false, Width = 22, Height = 22, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+        var renameRing = RingSpeed.Create(22, active: false);
         var renameStatus = new TextBlock { Style = (Style)Root.Resources["SettingHelp"], TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         var renameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Padding = new Thickness(16, 14, 16, 16) };
         renameRow.Children.Add(renameNow); renameRow.Children.Add(renameRing); renameRow.Children.Add(renameStatus);
@@ -126,7 +126,7 @@ public sealed partial class SettingsWindow
         // ------------------------------------------------------------ corrigir problemas
         var repairAll = BigButton("Corrigir problemas", accent: false);
         var redoAll = BigButton("Refazer todas as ligações", accent: false);
-        var repairRing = new ProgressRing { IsActive = false, Width = 22, Height = 22, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+        var repairRing = RingSpeed.Create(22, active: false);
         var repairButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
         repairButtons.Children.Add(repairAll); repairButtons.Children.Add(redoAll); repairButtons.Children.Add(repairRing);
         var repairStatus = new TextBlock { Style = (Style)Root.Resources["SettingHelp"], TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
