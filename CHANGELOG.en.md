@@ -7,6 +7,13 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.13.2] - 2026-12-28 · build 20261229022051
+
+### Fixed
+
+- Chat shows the current step and result checks in the progress card. Execution plans and intermediate results no longer appear in the answer.
+- The desktop executor returns evidence to the model without repeating a completion prompt after each successful batch. It still sends recovery instructions when an action fails or a requested change remains unconfirmed.
+
 ## [2.13.1] - 2026-12-23 · build 20261223165710
 
 ### Fixed

@@ -158,7 +158,7 @@ public class ChatRegressionTests
         string moved = ApiResumeSourceTests.Body(command, "private void OnChatViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)");
         Assert.Contains("_chatFollow = scroll.VerticalOffset >= Math.Min(_chatFollowFloor, scroll.ScrollableHeight) - 40;", moved);
         Assert.Contains("_chatScroll.ViewChanged += OnChatViewChanged;", command);
-        Assert.Contains("answer.Stream(latest);", command);
+        Assert.Contains("answer.Stream(latest.Text);", command);
         Assert.DoesNotContain("answer.Stream(partial);", command);
         // O intervalo de desenho do texto não mudou.
         Assert.Contains("_timer.Interval = TimeSpan.FromMilliseconds(150);", command);

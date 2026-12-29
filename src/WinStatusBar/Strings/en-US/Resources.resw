@@ -4923,4 +4923,10 @@ Source: {0} · {1:HH:mm}</value>
   <data name="S47D0D13EDD78AD0C" xml:space="preserve">
     <value>Start new conversations with web search enabled. You can turn it off in the chat.</value>
   </data>
+  <data name="S1E0EF07FDBCD5A2A" xml:space="preserve">
+    <value>Running step {0}</value>
+  </data>
+  <data name="SC52D7BF2CD2F4C3B" xml:space="preserve">
+    <value>Checking results</value>
+  </data>
 </root>

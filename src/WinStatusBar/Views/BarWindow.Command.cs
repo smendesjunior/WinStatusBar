@@ -1886,25 +1886,31 @@ public sealed partial class BarWindow
         // (antes, uma chamada por trecho, cada uma segurando a própria cópia do texto).
         var pending = new PendingPartial();
         _chatFollow = true; // pergunta nova: a visão volta a acompanhar a resposta
+        void QueueUpdate(ChatUpdate partial)
+        {
+            Volatile.Write(ref pending.Latest, partial);
+            if (Interlocked.Exchange(ref pending.Queued, 1) == 0 && !DispatcherQueue.TryEnqueue(ShowPartial)) Volatile.Write(ref pending.Queued, 0);
+        }
         void ShowPartial()
         {
             Volatile.Write(ref pending.Queued, 0);
             if (Volatile.Read(ref pending.Latest) is not { } latest || _commandCts != cts) return;
+            if (latest.IsProgress)
+            {
+                answer.ShowProgress(latest.Text);
+                return;
+            }
             firstText ??= DateTime.Now - started;
             if (activityRun is not null) _hub.ApiActivity.Receiving(conv.Id, activityRun);
-            answer.Stream(latest);
+            answer.Stream(latest.Text);
             FollowChatEnd();
         }
+        options = options with { OnProgress = phase => QueueUpdate(new(phase, IsProgress: true)) };
         AgentPrompt.Result result;
         try
         {
-        result = await Task.Run(() => AgentPrompt.RunAsync(target, sentPrompt, model, effort, api, options,
-            partial =>
-            {
-                Volatile.Write(ref pending.Latest, partial);
-                if (Interlocked.Exchange(ref pending.Queued, 1) == 0 && !DispatcherQueue.TryEnqueue(ShowPartial)) Volatile.Write(ref pending.Queued, 0);
-            },
-            cts.Token));
+            result = await Task.Run(() => AgentPrompt.RunAsync(target, sentPrompt, model, effort, api, options,
+                text => QueueUpdate(new(text, IsProgress: false)), cts.Token));
         }
         catch (OperationCanceledException) { result = new(string.Empty, null, L.T("Interrompido")); }
         catch (Exception ex) { result = new(string.Empty, null, ex.Message); }
@@ -1919,7 +1925,12 @@ public sealed partial class BarWindow
             for (int i = 0; i < conv.Messages.Count; i++) if (conv.Messages[i].Role == "user") conv.Turns[i] = legacy;
         conv.Turns[conv.Messages.Count] = turn;
         conv.Messages.Add(("user", prompt));
-        if (result.Text.Length > 0) { conv.Messages.Add(("assistant", result.Text)); answer.Finish(result.Text); }
+        if (result.Text.Length > 0)
+        {
+            firstText ??= DateTime.Now - started;
+            conv.Messages.Add(("assistant", result.Text));
+            answer.Finish(result.Text);
+        }
         SaveConversation(conv);
         if (_commandCts == cts)
         {
@@ -1966,10 +1977,12 @@ public sealed partial class BarWindow
         }
     }
 
-    /// <summary>Último trecho da resposta em fluxo e se já há uma chamada na fila da interface para mostrá-lo.</summary>
+    private sealed record ChatUpdate(string Text, bool IsProgress);
+
+    /// <summary>Texto e etapa compartilham uma fila para uma atualização antiga não substituir a mais recente.</summary>
     private sealed class PendingPartial
     {
-        public string? Latest;
+        public ChatUpdate? Latest;
         public int Queued;
     }
 
@@ -2530,6 +2543,22 @@ public sealed partial class BarWindow
         }
 
         public void SetPhase(string text) { _phaseText = text; RenderPhase(); }
+
+        public void ShowProgress(string phase)
+        {
+            if (_ended) return;
+            // Um preâmbulo pode ter chegado antes de a IA enviar o bloco de ações.
+            // Descarte o rascunho também no texto usado pelo botão Copiar.
+            if (_raw.Length > 0)
+            {
+                _timer.Stop();
+                _dirty = false;
+                _raw = string.Empty;
+                _rendered = null;
+                _content.Children.Clear();
+            }
+            SetPhase(phase.TrimEnd('…'));
+        }
 
         private void RenderPhase()
         {

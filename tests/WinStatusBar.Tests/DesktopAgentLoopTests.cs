@@ -3,6 +3,103 @@ using Xunit;
 namespace WinStatusBar.Tests;
 public class DesktopAgentLoopTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DesktopRoundsKeepPlansReceiptsAndChecksOutOfTheAnswer(bool compact)
+    {
+        var visible = new List<string>();
+        var progress = new List<string>();
+        var feedback = new List<string>();
+        int rounds = 0;
+        var options = AgentPrompt.Options.None with { CompactDesktop = compact, OnProgress = progress.Add };
+        var result = await DesktopAgentLoop.RunAsync("Execute o diagnóstico", options,
+            (request, options, stream, _) =>
+            {
+                if (options.DesktopFeedback) feedback.Add(request);
+                if (++rounds == 3) return Task.FromResult(new AgentPrompt.Result("Diagnóstico concluído.", "s", null));
+                Assert.True(rounds < 3);
+                if (options.DesktopFeedback) stream("Vou conferir o retorno.");
+                string json = $$"""{"plan":["verificar"],"steps":[{"action":"powershell","text":"comando {{rounds}}"}]}""";
+                string block = compact ? "WSB_DESKTOP " + json : "```winstatusbar-desktop\n" + json + "\n```";
+                stream(block[..5]);
+                stream(block);
+                return Task.FromResult(new AgentPrompt.Result(block, "s", null));
+            },
+            (action, _) => Task.FromResult(new DesktopActionResult("resultado de " + action.Text)),
+            visible.Add, default);
+
+        Assert.Equal("Diagnóstico concluído.", result.Text);
+        Assert.Collection(feedback, first => Assert.Contains("resultado de comando 1", first),
+            second => Assert.Contains("resultado de comando 2", second));
+        Assert.Empty(visible);
+        Assert.Collection(progress, step => Assert.Contains("1", step), check => Assert.NotEmpty(check),
+            step => Assert.Contains("2", step), check => Assert.NotEmpty(check));
+        Assert.DoesNotContain(progress, text => text.Contains("comando") || text.Contains("WSB_DESKTOP"));
+    }
+
+    [Fact]
+    public async Task SuccessfulFeedbackContainsTheEvidenceWithoutAnotherCompletionPrompt()
+    {
+        string? feedback = null;
+        await DesktopAgentLoop.RunAsync("liste as janelas", AgentPrompt.Options.None,
+            (request, options, _, _) =>
+            {
+                if (options.DesktopFeedback) feedback = request;
+                return Task.FromResult(new AgentPrompt.Result(options.DesktopFeedback
+                    ? "Há uma janela." : "```winstatusbar-desktop\n{\"action\":\"list_windows\"}\n```", "s", null));
+            },
+            (_, _) => Task.FromResult(new DesktopActionResult("Janela do editor")), _ => { }, default);
+        Assert.EndsWith("Janela do editor", feedback);
+    }
+
+    [Fact]
+    public async Task DirectActionsDoNotStreamTheirChecksAsAnAnswer()
+    {
+        var visible = new List<string>();
+        var progress = new List<string>();
+        var options = AgentPrompt.Options.None with
+        {
+            AllowEdits = true,
+            OnProgress = progress.Add,
+            Desktop = (_, _) => Task.FromResult(new DesktopActionResult("""{"Value":32}"""))
+        };
+        var result = await AgentPrompt.RunAsync(AgentPrompt.Target.Api, "Qual é o volume atual?", null, null,
+            null, options, visible.Add, default);
+        Assert.Contains("32%", result.Text);
+        Assert.Empty(visible);
+        Assert.Single(progress);
+    }
+
+    [Theory]
+    [InlineData("```winstatusbar-desktop\n{\"action\":\"powershell\"", "")]
+    [InlineData("WSB_DESKTOP {\"steps\":[", "")]
+    [InlineData("Você quer conferir a pasta?", "Você quer conferir a pasta?")]
+    public async Task InterruptedTurnsPreserveProseButNeverSaveUnfinishedActions(string partial, string expected)
+    {
+        var result = await DesktopAgentLoop.RunAsync("Verifique a pasta", AgentPrompt.Options.None with { CompactDesktop = true },
+            (_, _, _, _) => Task.FromResult(new AgentPrompt.Result(partial, "s", "Interrompido")),
+            (_, _) => Task.FromResult(new DesktopActionResult("contexto")), _ => { }, default);
+        Assert.Equal("Interrompido", result.Error);
+        Assert.Equal(expected, result.Text);
+    }
+
+    [Fact]
+    public async Task OrdinaryQuestionsStillStreamWhenDesktopActionsAreAvailable()
+    {
+        var visible = new List<string>();
+        var result = await DesktopAgentLoop.RunAsync("Analise a pasta", AgentPrompt.Options.None,
+            (_, _, stream, _) =>
+            {
+                stream("Qual");
+                stream("Qual pasta?");
+                return Task.FromResult(new AgentPrompt.Result("Qual pasta?", "s", null));
+            },
+            (_, _) => Task.FromResult(new DesktopActionResult("contexto")), visible.Add, default);
+        Assert.Equal("Qual pasta?", result.Text);
+        Assert.Equal(new[] { "Qual", "Qual pasta?" }, visible);
+    }
+
     [Fact] public async Task ExecutesThenGivesResultBackBeforeFinalAnswer()
     {
         int calls=0; var actions=new List<string>();

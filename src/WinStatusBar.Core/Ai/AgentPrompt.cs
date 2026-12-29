@@ -429,6 +429,8 @@ public static class AgentPrompt
         public bool Unrestricted => FullAccess && AllowEdits;
         /// <summary>Pedido original do painel antes da inclusão de anexos, para todos os provedores.</summary>
         public LocalDesktopInput? LocalInput { get; init; }
+        /// <summary>Etapa transitória do painel. Não faz parte do texto da resposta nem do histórico.</summary>
+        public Action<string>? OnProgress { get; init; }
         public bool PanelSearch { get; init; }
         internal bool CompactDesktop { get; init; }
         internal bool DesktopFeedback { get; init; }
@@ -456,13 +458,13 @@ public static class AgentPrompt
         // Somente mensagens do painel e chamadas explícitas do executor. Resumos, títulos e roteamento
         // também passam aqui, mas nunca devem interpretar o texto incorporado como ordem.
         if ((options.LocalInput is not null || options.Desktop is not null || target == Target.Local && options.AllowEdits)
-            && await DesktopShortcuts.TryRunAsync(prompt, options, onText, ct) is { } direct)
+            && await DesktopShortcuts.TryRunAsync(prompt, options, options.OnProgress ?? (_ => { }), ct) is { } direct)
             return direct;
         if (options.PanelSearch && options.Web && options.LocalInput is { } input && !options.Ephemeral &&
             target is not (Target.Codex or Target.Claude))
         {
             // Não entregar trechos da Internet ao executor. A busca usa só a pergunta digitada.
-            onText("Pesquisando na web com o Bing…");
+            options.OnProgress?.Invoke("Pesquisando na web com o Bing…");
             var search = await PanelWebSearch.SearchAsync(input.Text, ct);
             if (search.Count == 0)
                 return new("Não obtive resultados da pesquisa. Tente uma consulta pública curta, sem caminhos de arquivos ou dados privados, ou desligue Web para continuar sem a busca.", options.ResumeSession, null);

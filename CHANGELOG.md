@@ -7,6 +7,13 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.13.2] - 2026-12-28 · compilação 20261229022051
+
+### Correções
+
+- O chat mostra a etapa atual e a conferência dos resultados no cartão de andamento. Os planos de execução e os comprovantes intermediários deixam de ocupar a resposta.
+- O executor devolve os resultados à IA sem repetir a pergunta de conclusão a cada lote bem-sucedido. As orientações de recuperação continuam nos casos de erro ou de alteração pendente.
+
 ## [2.13.1] - 2026-12-23 · compilação 20261223165710
 
 ### Correções

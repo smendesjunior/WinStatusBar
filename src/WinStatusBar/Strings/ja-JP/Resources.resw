@@ -4923,4 +4923,10 @@ Claude 5h {4} · 7d {5}</value>
   <data name="S47D0D13EDD78AD0C" xml:space="preserve">
     <value>新しい会話でウェブ検索を有効にします。チャットでオフにできます。</value>
   </data>
+  <data name="S1E0EF07FDBCD5A2A" xml:space="preserve">
+    <value>ステップ {0} を実行中</value>
+  </data>
+  <data name="SC52D7BF2CD2F4C3B" xml:space="preserve">
+    <value>結果を確認中</value>
+  </data>
 </root>
