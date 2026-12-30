@@ -95,7 +95,7 @@ public sealed partial class BarWindow
             line.Children.Add(new TextBlock { Text = inferred ? "Etapas da tarefa · deduzidas pela IA" : "Etapas da tarefa", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             if (progress.Percent is { } percent)
             {
-                var number = new TextBlock { Text = $"{Math.Min(selected?.State.IsActive() == true ? 99 : 100, percent):0}%", FontSize = 12, Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush") };
+                var number = new TextBlock { Text = $"{Math.Min(inferred && selected?.State.IsActive() == true ? 99 : 100, percent):0}%", FontSize = 12, Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush") };
                 Grid.SetColumn(number, 1); line.Children.Add(number);
             }
             plan.Children.Add(line);

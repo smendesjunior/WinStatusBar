@@ -34,6 +34,27 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
         }
         SessionsChanged?.Invoke(this, EventArgs.Empty); return run;
     }
+    public void AttachAntigravity(string conversation, string run, string id)
+    {
+        lock (_gate)
+            if (_sessions.TryGetValue(conversation, out var session) && session.TurnId == run
+                && !session.ExecutionEnded && session.ProviderId == "antigravity")
+                session.TaskFile = TaskChecklist.AntigravityFile(id);
+        SessionsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void ObserveResponse(string conversation, string run, string text)
+    {
+        var steps = text.Contains('[') ? TaskChecklist.Parse(text) : [];
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(conversation, out var session) || session.TurnId != run
+                || session.ExecutionEnded || session.ResponseSteps.SequenceEqual(steps)) return;
+            session.ResponseSteps = steps;
+        }
+        SessionsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     public void Receiving(string conversation, string run) => Update(conversation, run, AgentState.Running, "Recebendo resposta", false);
     public void End(string conversation, string run, bool cancelled, string? error) => Update(conversation, run,
         cancelled ? AgentState.Interrupted : error is not null ? AgentState.Error : AgentState.Completed,

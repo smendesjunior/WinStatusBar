@@ -26,6 +26,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
         public List<JsonElement>? Plans; // update_plan / TodoWrite da linha, na ordem
         public string? Text;             // mensagem pública já filtrada (até 1800 caracteres)
         public bool User;
+        public bool ResetPlan;
     }
 
     /// <summary>
@@ -120,6 +121,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
         {
             cursor.Tail.RemoveFirst(); cursor.TailChars -= first.Value.Chars;
             cursor.Partial = true;
+            if (first.Value.ResetPlan) cursor.EarlierSteps.Clear();
             if (first.Value.Plans is { } plans)
             {
                 var steps = new List<ActivityStep>(cursor.EarlierSteps);
@@ -142,6 +144,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
         foreach (var entry in entries)
         {
             if (entry.At is { } at && (started is null || at < started)) started = at;
+            if (entry.ResetPlan) steps.Clear();
             if (entry.Plans is { } plans) foreach (var plan in plans) Plan(plan, steps);
             if (entry.Text is not { } combined) continue;
             if (entry.User)
@@ -166,6 +169,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
             using var doc = JsonDocument.Parse(utf8);
             Interpret(doc.RootElement, entry);
         }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { }
         catch (JsonException) { } // arquivo sendo escrito: linha incompleta não interrompe a atualização
         return entry;
     }
@@ -174,6 +178,17 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
     {
         if (root.ValueKind != JsonValueKind.Object) return;
         entry.At = DateTimeOffset.TryParse(Text(root, "timestamp"), out var date) ? date : null;
+        if (Text(root, "type") == "event_msg" && root.TryGetProperty("payload", out var ev))
+        {
+            if (Text(ev, "type") is "task_started" or "turn_started") entry.ResetPlan = true;
+            if (Text(ev, "type") is "plan_update" or "plan_updated" or "turn_plan_updated") AddPlan(entry, ev);
+            return;
+        }
+        if (Text(root, "method") == "turn/plan/updated" && root.TryGetProperty("params", out var args))
+        {
+            AddPlan(entry, args);
+            return;
+        }
         JsonElement message;
         if (Text(root, "type") == "response_item" && root.TryGetProperty("payload", out var payload)) message = payload;
         // Claude: somente registros da conversa ("user"/"assistant"). Cópias como "api-request-blob"
@@ -183,17 +198,16 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
         else return;
         if (message.ValueKind != JsonValueKind.Object) return;
         string? kind = Text(message, "type"), role = Text(message, "role");
-        if (Text(message, "channel") is "analysis" or "justify" or "confidence") return;
         if (kind is "function_call" or "custom_tool_call")
         {
             string? name = Text(message, "name");
-            if (name?.EndsWith("update_plan", StringComparison.Ordinal) == true)
-            {
-                string? arguments = Text(message, "arguments") ?? Text(message, "input");
-                if (arguments is not null) { using var input = JsonDocument.Parse(arguments); AddPlan(entry, input.RootElement); }
-            }
+            if (IsPlanTool(name) && (message.TryGetProperty("arguments", out var input) || message.TryGetProperty("input", out input)))
+                AddPlan(entry, input);
+            else if (name is "exec" or "functions.exec" && Text(message, "input") is { } code)
+                AddLiteralPlan(entry, code);
             return;
         }
+        if (Text(message, "channel") is "analysis" or "justify" or "confidence") return;
         if (role is not ("user" or "assistant") || !message.TryGetProperty("content", out var content)) return;
         var text = new List<string>();
         if (content.ValueKind == JsonValueKind.String) text.Add(content.GetString() ?? "");
@@ -204,7 +218,7 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
                 if (type is "text" or "input_text" or "output_text")
                 { if (Text(block, "text") is { } value) text.Add(value); }
                 else if (role == "assistant" && type == "tool_use"
-                    && Text(block, "name") is { } name && (name == "TodoWrite" || name.EndsWith("update_plan", StringComparison.Ordinal))
+                    && Text(block, "name") is { } name && IsPlanTool(name)
                     && block.TryGetProperty("input", out var input)) AddPlan(entry, input);
             }
         string combined = Short(string.Join("\n", text), 1800);
@@ -215,20 +229,54 @@ public sealed record ActivityDigest(string? Request, IReadOnlyList<ActivityUpdat
         entry.User = role == "user";
     }
 
-    /// <summary>Guarda só a entrada do plano (pequena), sem o documento da linha inteira.</summary>
-    private static void AddPlan(Entry entry, JsonElement input) => (entry.Plans ??= []).Add(input.Clone());
+    private static bool IsPlanTool(string? name) => name is "TodoWrite" or "write_todos" or "manage_todo_list"
+        || name?.EndsWith("update_plan", StringComparison.Ordinal) == true;
+
+    private static void AddPlan(Entry entry, JsonElement input)
+    {
+        if (input.ValueKind == JsonValueKind.String)
+        {
+            using var doc = JsonDocument.Parse(input.GetString()!);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object) AddPlan(entry, doc.RootElement);
+        }
+        else if (input.ValueKind == JsonValueKind.Object) (entry.Plans ??= []).Add(input.Clone());
+    }
+
+    // Somente o argumento literal da chamada. Nunca executar código do histórico.
+    private static void AddLiteralPlan(Entry entry, string code)
+    {
+        string call = code.Trim();
+        if (call.StartsWith("text(", StringComparison.Ordinal)) call = call[5..].TrimStart();
+        if (call.StartsWith("await ", StringComparison.Ordinal)) call = call[6..].TrimStart();
+        const string prefix = "tools.update_plan(";
+        if (!call.StartsWith(prefix, StringComparison.Ordinal)) return;
+        var body = call[prefix.Length..].TrimEnd(' ', ';', ')');
+        // Propriedades sem aspas são comuns no JavaScript. Preserve as strings do roteiro.
+        body = System.Text.RegularExpressions.Regex.Replace(body,
+            """("(?:\\.|[^"\\])*")|([,{]\s*)(plan|step|status|explanation)(?=\s*:)""",
+            m => m.Groups[1].Success ? m.Value : m.Groups[2].Value + "\"" + m.Groups[3].Value + "\"",
+            System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(100));
+        using var doc = JsonDocument.Parse(body, new JsonDocumentOptions { AllowTrailingCommas = true });
+        AddPlan(entry, doc.RootElement);
+    }
 
     private static void Plan(JsonElement input, List<ActivityStep> steps)
     {
         if (input.ValueKind != JsonValueKind.Object) return;
-        foreach (string key in new[] { "plan", "todos", "items" })
+        foreach (string key in new[] { "plan", "todos", "items", "todoList" })
             if (input.TryGetProperty(key, out var list) && list.ValueKind == JsonValueKind.Array)
             {
                 var replacement = new List<ActivityStep>();
                 foreach (var item in list.EnumerateArray())
-                    if (item.ValueKind == JsonValueKind.Object && (Text(item, "step") ?? Text(item, "content") ?? Text(item, "text") ?? Text(item, "description")) is { } label)
-                        replacement.Add(new(Short(label, 400), Text(item, "status") ?? "pending"));
-                steps.Clear(); steps.AddRange(replacement.Take(60)); return;
+                    if (item.ValueKind == JsonValueKind.Object && (Text(item, "step") ?? Text(item, "content") ?? Text(item, "text") ?? Text(item, "description") ?? Text(item, "title")) is { } label && !string.IsNullOrWhiteSpace(label))
+                        replacement.Add(new(Short(label, 400), Text(item, "status") switch
+                        {
+                            "inProgress" or "in-progress" or "in_progress" => "in_progress",
+                            "completed" or "done" => "completed",
+                            _ => "pending"
+                        }));
+                if (replacement.Count == 0 && list.GetArrayLength() > 0) return;
+                steps.Clear(); steps.AddRange(replacement); return;
             }
         if (PlanTracker.OperationOf(input) is not { } operation || steps.Count == 0) return;
         string state = string.Concat(steps.Select(s => s.Status == "completed" ? 'c' : s.Status == "in_progress" ? 'i' : 'p'));

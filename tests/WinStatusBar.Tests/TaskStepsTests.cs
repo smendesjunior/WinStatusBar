@@ -187,7 +187,7 @@ public class TaskStepsTests
         string service = RepoSource.Read("src", "WinStatusBar", "Services", "TaskBriefingService.cs");
         int gap = service.IndexOf("if (!InferredPlan.GlobalGapElapsed(", StringComparison.Ordinal);
         int editor = service.IndexOf("if (ReportAnalysisRunning(session))", StringComparison.Ordinal);
-        int infer = service.IndexOf("await InferAsync(", StringComparison.Ordinal);
+        int infer = service.IndexOf("_pending = RunInferenceAsync(", StringComparison.Ordinal);
         Assert.True(gap >= 0 && gap < editor && editor < infer, $"ordem: gap={gap} editor={editor} infer={infer}");
     }
 

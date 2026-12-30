@@ -82,6 +82,7 @@ public sealed class AntigravityDesktopActivity : IAgentActivityProvider
                 {
                     Kind = AgentKind.Api,
                     Id = "antigravity-desktop:" + id,
+                    TaskFile = TaskChecklist.AntigravityFile(id),
                     ProviderId = "antigravity",
                     AgentName = "Google Antigravity",
                     Title = Column(query, 1),

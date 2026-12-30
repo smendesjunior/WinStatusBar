@@ -7,6 +7,14 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.16.0] - 2026-12-29 · build 20261230024153
+
+### Added
+- Task tracking reads the active Antigravity conversation's task.md and checklists in replies from bar chats and actions.
+
+### Fixed
+- The activity panel and progress ring follow Codex plan updates even while a fallback is being generated. Completed plans can reach 100% before the response ends.
+
 ## [2.15.0] - 2026-12-29 · build 20261229130841
 
 ### Added

@@ -7,6 +7,14 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.16.0] - 2026-12-29 · compilação 20261230024153
+
+### Adicionado
+- O acompanhamento lê o task.md da conversa do Antigravity e as listas de tarefas nas respostas das IAs do chat e das ações da barra.
+
+### Corrigido
+- O painel e o indicador acompanham as atualizações do plano do Codex mesmo durante a dedução de etapas. O plano pode chegar a 100% antes do fim da resposta.
+
 ## [2.15.0] - 2026-12-29 · compilação 20261229130841
 
 ### Novidades

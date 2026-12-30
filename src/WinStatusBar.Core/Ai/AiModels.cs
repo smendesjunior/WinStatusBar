@@ -50,6 +50,8 @@ public sealed class AgentSession
     public bool ProgressIsPhaseEstimate { get; set; }
     /// <summary>Etapas do plano da sessão (PlanTracker: c/i/p por etapa), para acompanhar atualizações parciais.</summary>
     public string? PlanSteps { get; set; }
+    public string? TaskFile { get; set; }
+    public IReadOnlyList<ActivityStep> ResponseSteps { get; set; } = [];
     public string? TurnId { get; set; }
     public string? ProviderId { get; init; }
     /// <summary>Mesma chave usada na pílula e no menu, independentemente da origem da atividade.</summary>

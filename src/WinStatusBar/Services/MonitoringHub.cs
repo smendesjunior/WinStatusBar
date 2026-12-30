@@ -557,6 +557,8 @@ public sealed class MonitoringHub : IDisposable
             // O donut segue as mesmas etapas do acompanhamento (plano lido do transcript, ou roteiro deduzido),
             // que sobrevivem a um reinício da barra; o plano vindo dos hooks se perde e caía na estimativa por fase.
             var brief = Briefing.Current;
+            bool nativePlan = !brief.Inferred && brief.Steps.Count > 0 && brief.Session == priority.Kind + ":" + priority.Id;
+            int ceiling = nativePlan || priority.ExecutionEnded ? 100 : 99;
             if (brief.Session == priority.Kind + ":" + priority.Id && ActivityProgress.From(brief.Steps).Percent is { } planPercent)
                 shownProgress = planPercent;
             vm.AgentName = priority.DisplayAgent;
@@ -580,7 +582,7 @@ public sealed class MonitoringHub : IDisposable
                                  + (priority.ActiveSubagents > 0 ? $" · {priority.ActiveSubagents} subagente(s)" : string.Empty);
             }
             vm.TaskTooltip = privacy ? global::WinStatusBar.Services.Localization.T("Modo de privacidade ativo") : $"{priority.DisplayTitle}\n{priority.Caption}\nProjeto: {(string.IsNullOrEmpty(priority.ProjectDir) ? "—" : priority.ProjectDir)}"
-                                       + (shownProgress is null ? global::WinStatusBar.Services.Localization.T("\nProgresso numérico não informado pelo agente") : $"\nProgresso estimado: {Math.Min(priority.ExecutionEnded ? 100 : 99, Math.Round(shownProgress.Value))}% · {priority.ProgressBasis}");
+                                       + (shownProgress is null ? global::WinStatusBar.Services.Localization.T("\nProgresso numérico não informado pelo agente") : nativePlan ? $"\nEtapas concluídas: {shownProgress.Value:0}% · {brief.Status}" : $"\nProgresso estimado: {Math.Min(ceiling, Math.Round(shownProgress.Value))}% · {priority.ProgressBasis}");
             vm.TaskTooltip += $"\nFonte: {priority.ObservationSource}\nÚltima atividade: {Relative(priority.LastActivity)}";
             if (priority.ObservationStale) vm.TaskTooltip += "\nSem observações recentes · conclusão não confirmada";
             if (priority.ScopeChanged) vm.TaskTooltip += "\nEstimativa recalculada: plano alterado ou retrabalho";
@@ -588,8 +590,8 @@ public sealed class MonitoringHub : IDisposable
             if (priority.State.IsActive() && shownProgress is not null)
             {
                 // Com porcentagem conhecida, o arco acompanha o número (antes girava sem relação com ele).
-                vm.ProgressIndeterminate = false; vm.ProgressValue = Math.Min(99, shownProgress.Value);
-                vm.ProgressText = Math.Min(99, Math.Round(shownProgress.Value)) + "%";
+                vm.ProgressIndeterminate = false; vm.ProgressValue = Math.Min(ceiling, shownProgress.Value);
+                vm.ProgressText = Math.Min(ceiling, Math.Round(shownProgress.Value)) + "%";
                 // Percentual real (etapas do plano) no canto da legenda da tarefa, para acompanhar quanto falta.
                 vm.ProgressVisible = Visibility.Visible; vm.ProgressTextVisible = Visibility.Visible;
             }

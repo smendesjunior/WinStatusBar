@@ -34,7 +34,7 @@ internal sealed class TaskBriefingService : IDisposable
         public int Calls;
         public bool Loaded;
     }
-    private sealed record Saved(List<ActivityStep> Steps, string Fingerprint, DateTimeOffset? UpdatedAt, int Calls = 0);
+    private sealed record Saved(List<ActivityStep> Steps, string Fingerprint, DateTimeOffset? UpdatedAt, int Calls = 0, string? Turn = null);
     private static string CacheFile(string id) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "WinStatusBar", "TaskBriefings", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))) + ".plan.json");
     private readonly Func<AgentSession?> _session;
@@ -147,18 +147,39 @@ internal sealed class TaskBriefingService : IDisposable
         }
     }
 
+    private Task<IReadOnlyList<ActivityStep>>? _pending;
+    private CancellationTokenSource? _timeout;
+    private string? _pendingId;
+    private string? _pendingFingerprint, _pendingTurn;
+
     private async Task Refresh()
     {
         var session = _session()?.Clone();
-        if (session is null) { _current = new("", "", "Nenhuma tarefa selecionada.", null); return; }
+        if (session is null) { _timeout?.Cancel(); _current = new("", "", "Nenhuma tarefa selecionada.", null); return; }
         string id = session.Kind + ":" + session.Id;
-        var entry = _cache.GetOrAdd(id, () => new Entry());
+        if (_pendingId != id || _pendingTurn != session.TurnId) _timeout?.Cancel();
+        if (_pending is { IsCompleted: true } && _timeout is { IsCancellationRequested: true })
+        {
+            _timeout.Dispose();
+            _timeout = null;
+            _pending = null;
+        }
+        if (session.Kind == AgentKind.Api)
+        {
+            var tasks = session.TaskFile is { } path && File.Exists(path)
+                ? TaskChecklist.Parse(File.ReadAllText(path)) : [];
+            _current = tasks.Count > 0 ? new(id, "", "Lista de tarefas do Antigravity · task.md", DateTimeOffset.Now) { Steps = tasks }
+                : session.ResponseSteps.Count > 0 ? new(id, "", "Lista de tarefas na resposta da IA", DateTimeOffset.Now) { Steps = session.ResponseSteps }
+                : new(id, "", "Aguardando uma lista de tarefas da IA.", null);
+            return;
+        }
+        var entry = _cache.GetOrAdd(id + ":" + session.TurnId, () => new Entry());
         if (!entry.Loaded)
         {
             entry.Loaded = true;
             try
             {
-                if (File.Exists(CacheFile(id)) && JsonSerializer.Deserialize<Saved>(File.ReadAllText(CacheFile(id))) is { } saved)
+                if (File.Exists(CacheFile(id)) && JsonSerializer.Deserialize<Saved>(File.ReadAllText(CacheFile(id))) is { } saved && saved.Turn == session.TurnId)
                 { entry.Inferred = saved.Steps; entry.Fingerprint = saved.Fingerprint; entry.UpdatedAt = saved.UpdatedAt; entry.Calls = saved.Calls; }
             }
             catch (Exception ex) { App.Log("Cache de acompanhamento: " + ex.Message); }
@@ -167,10 +188,10 @@ internal sealed class TaskBriefingService : IDisposable
         bool fileChanged = fileInfo is { Exists: true } && (entry.Path != fileInfo.FullName
             || entry.Length != fileInfo.Length || entry.WriteTime != fileInfo.LastWriteTimeUtc);
         // Leitura local e barata: acompanha cada mudança do arquivo (antes ficava presa ao intervalo do resumo por IA).
-        if (entry.Digest is null || fileChanged)
+        if (entry.Digest is null || fileChanged || (fileInfo?.Exists != true && entry.Path != null))
         {
             entry.Digest = ActivityDigest.Read(session.TranscriptPath);
-            entry.Path = fileInfo?.FullName;
+            entry.Path = fileInfo?.Exists == true ? fileInfo.FullName : null;
             entry.Length = fileInfo is { Exists: true } ? fileInfo.Length : 0;
             entry.WriteTime = fileInfo is { Exists: true } ? fileInfo.LastWriteTimeUtc : default;
             entry.LastChange = DateTimeOffset.UtcNow;
@@ -183,7 +204,9 @@ internal sealed class TaskBriefingService : IDisposable
         }
         if (digest.Steps.Count > 0)
         {
-            _current = new(id, "", "Etapas registradas pela IA", DateTimeOffset.Now) { Steps = digest.Steps, StartedAt = digest.StartedAt };
+            _timeout?.Cancel();
+            entry.Inferred = [];
+            _current = new(id, "", session.Kind == AgentKind.Codex ? "Roteiro do Codex · update_plan" : "Etapas registradas pela IA", DateTimeOffset.Now) { Steps = digest.Steps, StartedAt = digest.StartedAt };
             return;
         }
 
@@ -204,6 +227,18 @@ internal sealed class TaskBriefingService : IDisposable
             : paused ? Localization.T("A IA não registrou etapas; a dedução fica parada enquanto a cota do Codex estiver esgotada.")
             : "A IA não registrou etapas; montando o roteiro…";
         _current = new(id, "", waiting, entry.UpdatedAt) { Steps = entry.Inferred, Inferred = entry.Inferred.Count > 0, StartedAt = digest.StartedAt };
+        // A dedução pode demorar minutos. Continue lendo o roteiro nativo a cada segundo.
+        if (_pending is { } pending)
+        {
+            if (!pending.IsCompleted) return;
+            _pending = null;
+            bool discard = !allowed || paused || _pendingId != id || _timeout!.IsCancellationRequested;
+            _timeout!.Dispose();
+            _timeout = null;
+            var result = await pending;
+            if (!discard) SaveInference(entry, id, _pendingFingerprint!, result, digest);
+            return;
+        }
         // Modo econômico: primeira dedução logo; depois, só com a conversa parada, 5 min entre chamadas e até 12 por conversa.
         if (!allowed || paused || !InferredPlan.ShouldInfer(DateTimeOffset.UtcNow, changed, entry.Inferred.Count > 0, entry.Calls,
                 entry.Attempt, entry.LastChange, session.State.IsActive(), _interval())) return;
@@ -217,9 +252,24 @@ internal sealed class TaskBriefingService : IDisposable
         }
         entry.Attempt = _lastAnyAttempt = DateTimeOffset.UtcNow;
         entry.Calls++;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(180));
-        var steps = await InferAsync(session, InferredPlan.Prompt(evidence, digest.Partial, entry.Inferred), timeout.Token);
+        _timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        _timeout.CancelAfter(TimeSpan.FromSeconds(180));
+        _pendingId = id;
+        _pendingTurn = session.TurnId;
+        _pendingFingerprint = fingerprint;
+        _pending = RunInferenceAsync(session, InferredPlan.Prompt(evidence, digest.Partial, entry.Inferred), _timeout.Token);
+    }
+
+    // A sessão pode mudar e nunca mais consumir o resultado. Observe as falhas mesmo nesse caso.
+    private static async Task<IReadOnlyList<ActivityStep>> RunInferenceAsync(AgentSession session, string prompt, CancellationToken token)
+    {
+        try { return await InferAsync(session, prompt, token); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return []; }
+        catch (Exception ex) { App.Log("Dedução do roteiro: " + ex.Message); return []; }
+    }
+
+    private void SaveInference(Entry entry, string id, string fingerprint, IReadOnlyList<ActivityStep> steps, ActivityDigest digest)
+    {
         if (steps.Count == 0)
         {
             if (entry.Inferred.Count == 0)
@@ -233,7 +283,7 @@ internal sealed class TaskBriefingService : IDisposable
         {
             string file = CacheFile(id);
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(new Saved(steps.ToList(), fingerprint, entry.UpdatedAt, entry.Calls)));
+            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(new Saved(steps.ToList(), fingerprint, entry.UpdatedAt, entry.Calls, _pendingTurn)));
             File.Move(file + ".tmp", file, true);
         }
         catch (Exception ex) { App.Log("Salvar acompanhamento: " + ex.Message); }

@@ -12,7 +12,7 @@ public class TaskBriefingSkipTests
         Assert.Contains("A IA não registrou etapas; a dedução fica parada enquanto a cota do Codex estiver esgotada.", source);
         int paused = source.IndexOf("bool paused = allowed && SkipInference?.Invoke(session) == true;", StringComparison.Ordinal);
         int guard = source.IndexOf("if (!allowed || paused || !InferredPlan.ShouldInfer(", StringComparison.Ordinal);
-        int infer = source.IndexOf("await InferAsync(", StringComparison.Ordinal);
+        int infer = source.IndexOf("_pending = RunInferenceAsync(", StringComparison.Ordinal);
         Assert.True(paused >= 0 && paused < guard && guard < infer, $"ordem: paused={paused} guard={guard} infer={infer}");
     }
 

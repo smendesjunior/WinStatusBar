@@ -176,7 +176,7 @@ public static class AntigravityCli
     /// (o encaminhador o põe no grupo que encerra junto com ele).
     /// </summary>
     public static async Task<Run> RunAsync(string prompt, IReadOnlyList<string> args, string workDir, Action<string> onText,
-        CancellationToken ct, Action<Process>? onStart = null)
+        CancellationToken ct, Action<Process>? onStart = null, Action<string>? onConversation = null)
     {
         if (FindExecutable() is not { } exe) return new("", null, "Antigravity (agy) não encontrado neste PC.");
         var text = new StringBuilder();
@@ -194,7 +194,11 @@ public static class AntigravityCli
             while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
             {
                 var ev = ParseEvent(line);
-                conversation ??= ev.Conversation;
+                if (conversation == null && ev.Conversation is { Length: > 0 } id)
+                {
+                    conversation = id;
+                    onConversation?.Invoke(id);
+                }
                 if (ev.Delta is { } delta) { text.Append(delta); onText(text.ToString()); }
                 if (ev.Done) { final = ev.Final; error = ev.Error; }
             }
@@ -243,7 +247,7 @@ public static class AntigravityCli
             .Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
         // Modelo salvo de antes (opções "agy:…" do seletor do Gemini, na 1.14.0): o prefixo sai.
         string? id = model is { } m && m.StartsWith(BarPrefix, StringComparison.Ordinal) ? m[BarPrefix.Length..] : model;
-        var run = await RunAsync(prompt, Arguments(id, null, conversation, deny, dirs), workDir, onText, ct);
+        var run = await RunAsync(prompt, Arguments(id, null, conversation, deny, dirs), workDir, onText, ct, onConversation: o.OnAntigravityConversation);
         string? session = run.Conversation is { Length: > 0 } c ? BarPrefix + c : o.ResumeSession;
         return new(run.Text, session, run.Error);
     }

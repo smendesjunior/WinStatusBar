@@ -431,6 +431,7 @@ public static class AgentPrompt
         public LocalDesktopInput? LocalInput { get; init; }
         /// <summary>Etapa transitória do painel. Não faz parte do texto da resposta nem do histórico.</summary>
         public Action<string>? OnProgress { get; init; }
+        public Action<string>? OnAntigravityConversation { get; init; }
         public bool PanelSearch { get; init; }
         internal bool CompactDesktop { get; init; }
         internal bool DesktopFeedback { get; init; }

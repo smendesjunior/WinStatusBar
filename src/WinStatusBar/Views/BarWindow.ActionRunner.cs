@@ -149,12 +149,16 @@ public sealed partial class BarWindow
             {
                 if (turn is not { } agent) throw new InvalidOperationException("IA não configurada para esta ação.");
                 activityRun ??= BeginActivity(activityId, agent.Target, agent.Model, action: true);
-                var reply = await AgentPrompt.RunAsync(agent.Target, prompt, agent.Model, agent.Effort, api, options, _ =>
+                if (activityRun != null)
+                    options = options with { OnAntigravityConversation = id => _hub.ApiActivity.AttachAntigravity(activityId, activityRun, id) };
+                var reply = await AgentPrompt.RunAsync(agent.Target, prompt, agent.Model, agent.Effort, api, options, text =>
                 {
+                    if (activityRun != null) _hub.ApiActivity.ObserveResponse(activityId, activityRun, text);
                     if (activityRun != null && Interlocked.Exchange(ref receiving, 1) == 0)
                         _hub.ApiActivity.Receiving(activityId, activityRun);
                 }, token);
                 token.ThrowIfCancellationRequested();
+                if (activityRun != null) _hub.ApiActivity.ObserveResponse(activityId, activityRun, reply.Text);
                 if (AiErrorExplainer.IsInterrupted(reply.Error)) throw new OperationCanceledException(token);
                 if (reply.Error != null) throw new InvalidOperationException(AiErrorExplainer.Explain(agent.Target, reply.Error, agent.Model).Message);
                 if (string.IsNullOrWhiteSpace(reply.Text)) throw new InvalidOperationException("A IA retornou uma resposta vazia.");

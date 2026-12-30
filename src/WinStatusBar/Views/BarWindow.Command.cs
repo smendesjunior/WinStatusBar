@@ -1901,10 +1901,16 @@ public sealed partial class BarWindow
                 return;
             }
             firstText ??= DateTime.Now - started;
-            if (activityRun is not null) _hub.ApiActivity.Receiving(conv.Id, activityRun);
+            if (activityRun is not null)
+            {
+                _hub.ApiActivity.Receiving(conv.Id, activityRun);
+                _hub.ApiActivity.ObserveResponse(conv.Id, activityRun, latest.Text);
+            }
             answer.Stream(latest.Text);
             FollowChatEnd();
         }
+        if (activityRun is not null)
+            options = options with { OnAntigravityConversation = id => _hub.ApiActivity.AttachAntigravity(conv.Id, activityRun, id) };
         options = options with { OnProgress = phase => QueueUpdate(new(phase, IsProgress: true)) };
         AgentPrompt.Result result;
         try
@@ -1916,6 +1922,7 @@ public sealed partial class BarWindow
         catch (Exception ex) { result = new(string.Empty, null, ex.Message); }
         // Erro explicado (causa e o que fazer); o texto técnico original fica no log e numa linha à parte.
         var explained = result.Error is { } rawError ? AiErrorExplainer.Explain(target, rawError, model) : null;
+        if (activityRun is not null && result.Text.Length > 0) _hub.ApiActivity.ObserveResponse(conv.Id, activityRun, result.Text);
         if (activityRun is not null) _hub.ApiActivity.End(conv.Id, activityRun, cts.IsCancellationRequested || AiErrorExplainer.IsInterrupted(result.Error), explained?.Message);
         if (_conv != conv) return; // a conversa foi trocada enquanto respondia
 
