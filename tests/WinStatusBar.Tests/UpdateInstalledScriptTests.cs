@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using WinStatusBar.Core.Ai.Codex;
 using Xunit;
 
@@ -19,6 +18,15 @@ public class UpdateInstalledScriptTests
     }
 
     [Fact]
-    public void ForceStopsOnlyTheInstalledGateway() =>
-        Assert.Matches(new Regex(@"Get-Process WinStatusBar\.CodexIAs[^\r\n]*\$dst"), Script());
+    public void ForceStopsOnlyTheInstalledTargets()
+    {
+        string script = Script();
+        Assert.Contains(@"Join-Path $dst 'Automation\WinStatusBar.CodexIAs.exe'", script);
+        Assert.Contains("$process.SessionId -ne $session", script);
+        Assert.Contains("$path -ine $Executable", script);
+        Assert.Contains("$owner.Sid -eq $sid", script);
+        Assert.Contains("$target.WaitForExit(3000)", script);
+        Assert.DoesNotContain("Stop-Process", script);
+        Assert.DoesNotContain("stop-bar.ps1", script);
+    }
 }

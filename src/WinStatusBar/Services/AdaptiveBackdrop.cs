@@ -3,6 +3,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Windows.UI;
 using WinStatusBar.Core.Settings;
+using WinStatusBar.Interop;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Services;
@@ -136,7 +137,7 @@ internal sealed class TintBackdrop : Microsoft.UI.Xaml.Media.SystemBackdrop
 internal sealed record AdaptiveSample(AdaptiveState State, Color? Color, BackdropKind Material, bool Active, bool? WindowDark,
                                       bool Covered, IntPtr Target, RECT Bounds, bool FallbackLike, string Info,
                                       IReadOnlyList<(double Offset, Color Color)>? Stops = null, double? Luminance = null,
-                                      IReadOnlyList<(int X, double Luminance)>? Brightness = null)
+                                      IReadOnlyList<(int X, double Luminance)>? Brightness = null, WindowOwner Owner = default)
 {
     /// <summary>Descrição para o log (nome do processo): só quando o estado muda, porque custa ~8 ms.</summary>
     public string Describe() => Target == IntPtr.Zero ? "área de trabalho" : TitleBarColorSampler.DescribeWindow(Target, Bounds);
@@ -157,10 +158,11 @@ internal static class WindowChangeEvents
     private static readonly WinEventProc Callback = OnEvent;
     private static readonly List<IntPtr> Hooks = new();
     private static int _subscribers;
-    private static event Action<uint, IntPtr>? ChangedInternal;
+    private static RECT? _foreground;
+    private static event Action<DisplayChange>? ChangedInternal;
 
     /// <summary>(evento, janela de nível superior).</summary>
-    public static event Action<uint, IntPtr> Changed
+    public static event Action<DisplayChange> Changed
     {
         add { ChangedInternal += value; if (++_subscribers == 1) Install(); }
         remove { ChangedInternal -= value; if (--_subscribers == 0) Uninstall(); }
@@ -185,15 +187,20 @@ internal static class WindowChangeEvents
     {
         foreach (var h in Hooks) UnhookWinEvent(h);
         Hooks.Clear();
+        _foreground = null;
     }
 
     private static void OnEvent(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
         // Só a própria janela (não cursor, caret ou controles internos), e só janelas de nível superior.
         if (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero) return;
-        if (ev is EVENT_OBJECT_LOCATIONCHANGE or EVENT_OBJECT_SHOW or EVENT_OBJECT_HIDE or EVENT_OBJECT_DESTROY
+        // Na entrega de DESTROY o HWND normalmente já não possui ancestral nem retângulo.
+        if (ev is EVENT_OBJECT_LOCATIONCHANGE or EVENT_OBJECT_SHOW or EVENT_OBJECT_HIDE
             && GetAncestor(hwnd, 2 /* GA_ROOT */) != hwnd) return;
-        ChangedInternal?.Invoke(ev, hwnd);
+        RECT? bounds = ev != EVENT_OBJECT_DESTROY && GetWindowRect(hwnd, out var rect) ? rect : null;
+        RECT? previous = null;
+        if (ev == EVENT_SYSTEM_FOREGROUND) { previous = _foreground; _foreground = bounds; }
+        ChangedInternal?.Invoke(new(ev, hwnd, bounds, previous));
     }
 
     private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
@@ -246,6 +253,7 @@ internal static class TitleBarColorSampler
             return true;
         }, IntPtr.Zero);
 
+        var owner = WindowOwner.Read(target);
         int y = target != IntPtr.Zero && tops.Count == 0 ? Math.Max(bounds.Top, work.Top) + 4 : work.Top + 4;
         var row = CaptureRow(work.Left, y, workWidth);
         if (row is null)
@@ -326,11 +334,11 @@ internal static class TitleBarColorSampler
             double span = Math.Max(1, work.Right - work.Left);
             var stops = analysis.Blocks.Select(b => ((b.X - work.Left) / span, b.Color)).ToList();
             var average = Color.FromArgb(255, (byte)analysis.Blocks.Average(b => b.Color.R), (byte)analysis.Blocks.Average(b => b.Color.G), (byte)analysis.Blocks.Average(b => b.Color.B));
-            return new(AdaptiveState.Painted, average, BackdropKind.MicaAlt, active, DarkFromColor(average), covered, target, bounds, false, info + " · estendida", stops, luminance);
+            return new(AdaptiveState.Painted, average, BackdropKind.MicaAlt, active, DarkFromColor(average), covered, target, bounds, false, info + " · estendida", stops, luminance, Owner: owner);
         }
         var (state, isActive) = AdaptiveLogic.Classify(declared, active, accent, color, analysis.Gradient, caption);
         bool fallbackLike = declared is not null && color is { } fc && AdaptiveLogic.IsFallbackColor(fc) && !active;
-        return new(state, color, declared ?? BackdropKind.MicaAlt, isActive, dark, covered, target, bounds, fallbackLike, info, Luminance: luminance);
+        return new(state, color, declared ?? BackdropKind.MicaAlt, isActive, dark, covered, target, bounds, fallbackLike, info, Luminance: luminance, Owner: owner);
     }
 
     /// <summary>"Mostrar cor de destaque nas barras de título" (Personalização › Cores). Lido a cada 5 s no máximo.</summary>
@@ -505,12 +513,10 @@ internal static class TitleBarColorSampler
         }
     }
 
-    public static bool IsLight(Color c) => Luma(c) > 150;
+    internal static bool DarkFromColor(Color c) => !AdaptiveLogic.UseDarkText(c);
 
-    private static double Luma(Color c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B;
-
-    /// <summary>Tema do material pela cor da barra de título: Mica escuro fica perto de #202020, claro perto de #F3F3F3.</summary>
-    internal static bool DarkFromColor(Color c) => Luma(c) < 128;
+    internal static bool? WindowTheme(nint hwnd) =>
+        DwmGetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, out int darkMode, sizeof(int)) == 0 ? darkMode != 0 : null;
 
     private delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
     private const int GWL_EXSTYLE = -20, DWMWA_CLOAKED = 14, DWMWA_EXTENDED_FRAME_BOUNDS = 9;

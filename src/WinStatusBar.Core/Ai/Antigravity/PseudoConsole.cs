@@ -16,8 +16,7 @@ public sealed class PseudoConsole : IDisposable
     private readonly IntPtr _console;
     private readonly IntPtr _process;
     private readonly FileStream _input;
-    private readonly StringBuilder _output = new();
-    private readonly object _sync = new();
+    private readonly BoundedCapture _output = new();
     private bool _disposed;
 
     private PseudoConsole(IntPtr console, IntPtr process, FileStream input, FileStream output)
@@ -34,7 +33,7 @@ public sealed class PseudoConsole : IDisposable
                 while ((n = output.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     int c = decoder.GetChars(buffer, 0, n, chars, 0);
-                    lock (_sync) _output.Append(chars, 0, c);
+                    _output.Append(chars.AsSpan(0, c));
                 }
             }
             catch { }
@@ -44,7 +43,9 @@ public sealed class PseudoConsole : IDisposable
     }
 
     /// <summary>Tudo o que o programa escreveu até agora (com as sequências de controle do terminal).</summary>
-    public string Output { get { lock (_sync) return _output.ToString(); } }
+    public string Output => _output.ReadFrom(0) ?? "";
+    public long Position => _output.Position;
+    public string? ReadFrom(long offset) => _output.ReadFrom(offset);
 
     public bool HasExited => WaitForSingleObject(_process, 0) == 0;
 

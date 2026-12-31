@@ -31,7 +31,7 @@ public static class InstalledApplications
                         if (key?.GetValue("DisplayName") is not string name || string.IsNullOrWhiteSpace(name)
                             || key.GetValue("SystemComponent") is int hidden && hidden == 1
                             || key.GetValue("ParentKeyName") is string) continue;
-                        string? command = key.GetValue("UninstallString") as string;
+                        string? command = key.GetValue("UninstallString") is string raw ? Environment.ExpandEnvironmentVariables(raw) : null;
                         if (key.GetValue("WindowsInstaller") is int msi && msi == 1 && Guid.TryParse(keyName, out var product))
                             command = $"\"{Path.Combine(Environment.SystemDirectory, "msiexec.exe")}\" /x {{{product:D}}}";
                         string? icon = key.GetValue("DisplayIcon") as string;
@@ -102,24 +102,34 @@ public static class InstalledApplications
     public static async Task UninstallAsync(InstalledApplication app)
     {
         if (!app.Removable) throw new InvalidOperationException("O Windows não permite remover este aplicativo.");
-        // Re-read before executing, so a stale list cannot run an obsolete uninstall command.
-        var current = (await Task.Run(Read)).FirstOrDefault(x => x.Id == app.Id)
-            ?? throw new InvalidOperationException("O aplicativo não está mais na lista. Atualize o painel.");
+        var current = (await Task.Run(Read)).FirstOrDefault(x => x.Id == app.Id);
+        await UninstallConfirmedAsync(app, current, Process.Start, RemovePackageAsync);
+    }
+
+    private static async Task RemovePackageAsync(string package)
+    {
+        var result = await new PackageManager().RemovePackageAsync(package);
+        if (result.ExtendedErrorCode is { } error && error.HResult < 0) throw new InvalidOperationException(result.ErrorText, error);
+    }
+
+    internal static async Task UninstallConfirmedAsync(InstalledApplication confirmed, InstalledApplication? current,
+        Func<ProcessStartInfo, Process?> start, Func<string, Task> removePackage)
+    {
+        if (current is null) throw new InvalidOperationException("O aplicativo não está mais na lista. Atualize o painel.");
         if (!current.Removable) throw new InvalidOperationException("Este aplicativo não pode ser removido.");
-        if (current.PackageName is { } package)
+        // A chave do registro pode ser reutilizada. Apenas o ícone não identifica a instalação confirmada.
+        if (current != (confirmed with { IconPath = current.IconPath }))
+            throw new InvalidOperationException("O aplicativo ou o desinstalador mudou. Confira a lista atualizada e confirme novamente.");
+        if (confirmed.PackageName is { } package)
         {
-            var result = await new PackageManager().RemovePackageAsync(package);
-            if (result.ExtendedErrorCode is { } error && error.HResult < 0) throw new InvalidOperationException(result.ErrorText, error);
+            await removePackage(package);
             return;
         }
-        if (ParseUninstallCommand(current.UninstallCommand) is not { } command)
+        if (ParseUninstallCommand(confirmed.UninstallCommand) is not { } command)
             throw new InvalidOperationException("Desinstalador indisponível. Use Aplicativos instalados no Windows.");
-        var start = new ProcessStartInfo(command.File, command.Arguments) { UseShellExecute = true };
-        using var process = Process.Start(start);
-        if (process is not null)
-        {
-            await process.WaitForExitAsync();
-            if (process.ExitCode is not (0 or 3010)) throw new InvalidOperationException("O desinstalador foi cancelado ou não concluiu a operação.");
-        }
+        var info = new ProcessStartInfo(command.File, command.Arguments) { UseShellExecute = true };
+        using var process = start(info) ?? throw new InvalidOperationException("O Windows não pôde confirmar o início do desinstalador.");
+        await process.WaitForExitAsync();
+        if (process.ExitCode is not (0 or 3010)) throw new InvalidOperationException("O desinstalador foi cancelado ou não concluiu a operação.");
     }
 }

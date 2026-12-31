@@ -20,8 +20,7 @@ internal static class Program
         if (args.Length > 0 && args[0] == WinStatusBar.Core.Ai.Codex.ApiResume.ConsoleInterrupt.Command)
         {
             Environment.ExitCode = !WinStatusBar.Core.Ai.Codex.ApiResume.ConsoleInterrupt.TryParse(args, out int pid, out var createdAt, out string image) ? 2
-                : !WinStatusBar.Core.Ai.Codex.ApiResume.DetachedProcess.IsSame(pid, createdAt, image) ? 3
-                : WinStatusBar.Core.Ai.Codex.ApiResume.ConsoleInterrupt.ExitCode(WinStatusBar.Core.Ai.Codex.ApiResume.ConsoleInterrupt.Send(pid));
+                : WinStatusBar.Core.Ai.Codex.ApiResume.ConsoleInterrupt.ExitCode(WinStatusBar.Core.Ai.Codex.ApiResume.ConsoleInterrupt.Send(pid, createdAt, image));
             return;
         }
         if (args.Length != 2 || !args[0].StartsWith("WinStatusBar.Desktop.",StringComparison.Ordinal) || !int.TryParse(args[1],out int parent)) return;
@@ -39,20 +38,27 @@ internal static class Program
             var next=reader.ReadLineAsync(lifetime.Token).AsTask();
             while(await next is { } line)
             {
-                DesktopActionRequest? request=null;
-                try{request=JsonSerializer.Deserialize<DesktopActionRequest>(line);}catch{}
-                int seconds=request?.EffectiveTimeoutSeconds??DesktopActionRequest.DefaultTimeoutSeconds;
+                DesktopDelivery? delivery=null;
+                try{delivery=JsonSerializer.Deserialize<DesktopDelivery>(line);}catch(JsonException){}
+                if(delivery?.Request is null||delivery.Id==Guid.Empty)break;
+                var request=delivery.Request;
+                string Reply(DesktopActionResult result)=>JsonSerializer.Serialize(new DesktopReceipt(delivery.Id,result));
+                int seconds=request.EffectiveTimeoutSeconds;
                 using var step=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);step.CancelAfter(TimeSpan.FromSeconds(seconds));
                 next=reader.ReadLineAsync(lifetime.Token).AsTask();
                 var work=Task.Run(async()=>
                 {
-                    try { return await desktop.ExecuteAsync(request??throw new InvalidOperationException("Pedido vazio ou inválido"),step.Token); }
+                    try { return await desktop.ExecuteAsync(request,step.Token); }
                     catch(Exception ex) when(ex is UnauthorizedAccessException or System.Security.SecurityException
                         or System.ComponentModel.Win32Exception { NativeErrorCode: 5 })
                     {
-                        // Negado por privilégio, antes de qualquer efeito: a barra pode repetir no auxiliar elevado (UAC).
-                        return new DesktopActionResult(ex.Message+" "+DesktopStatus.NeedsAdmin,Success:false,Status:DesktopStatus.Blocked);
+                        // O erro também pode vir da verificação final. Não inferir que nada foi alterado.
+                        return DesktopActionCatalog.IsRead(request)
+                            ? new DesktopActionResult(ex.Message,Success:false,Status:DesktopStatus.Blocked)
+                            : DesktopStatus.Unconfirmed("Acesso negado durante a operação.");
                     }
+                    catch(OperationCanceledException) when(step.IsCancellationRequested)
+                    {return DesktopStatus.Unconfirmed("A operação foi interrompida.");}
                     catch(Exception ex){return new DesktopActionResult(ex.Message,Success:false);}
                 },step.Token);
                 // A cancellation token cannot interrupt a synchronous UIA/COM call. Race the actual
@@ -67,12 +73,12 @@ internal static class Program
                     if(winner==deadline && !lifetime.IsCancellationRequested && !next.IsCompleted)
                     {
                         using var replyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                        await writer.WriteLineAsync(JsonSerializer.Serialize(new DesktopActionResult(
-                            $"A operação excedeu {seconds} segundos. O auxiliar foi encerrado; o resultado não foi confirmado. Para comandos longos, use timeoutSeconds (até {DesktopActionRequest.MaxTimeoutSeconds}).",Success:false)).AsMemory(),replyTimeout.Token);
+                        await writer.WriteLineAsync(Reply(DesktopStatus.Unconfirmed(
+                            $"A operação excedeu {seconds} segundos. Encerrando o auxiliar. Um aplicativo externo pode ter iniciado a ação.")).AsMemory(),replyTimeout.Token);
                     }
                     break;
                 }
-                await writer.WriteLineAsync(JsonSerializer.Serialize(await work).AsMemory(),lifetime.Token);
+                await writer.WriteLineAsync(Reply(await work).AsMemory(),lifetime.Token);
             }
         }
         catch { /* Disconnected, declined UAC or cancelled: no orphan control session. */ }

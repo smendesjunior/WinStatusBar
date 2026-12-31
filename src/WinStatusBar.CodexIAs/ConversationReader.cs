@@ -16,13 +16,13 @@ public static partial class ConversationReader
     public const string Action = "acao", Result = "resultado", Notice = "aviso", Summary = "resumo";
 
     [GeneratedRegex(@"<cwd>(.*?)</cwd>", RegexOptions.Singleline)] private static partial Regex CwdTag();
-    [GeneratedRegex(@"^\s*<([A-Za-z_][\w-]*)[^>]*>.*</\1>\s*$", RegexOptions.Singleline)] private static partial Regex WrappedTag();
+    [GeneratedRegex(@"^<permissions(?:_context|_instructions)?(?:\s|>)")] private static partial Regex PermissionTag();
     [GeneratedRegex(@"<INSTRUCTIONS>(.*?)</INSTRUCTIONS>", RegexOptions.Singleline)] private static partial Regex AgentsBody();
 
     /// <summary>Mensagens que o Codex injeta como "user" (ambiente, AGENTS.md, permissões, avisos), que não são pedidos da pessoa.</summary>
     public static bool IsInjectedContext(string text)
         => text.StartsWith("# AGENTS.md", StringComparison.Ordinal) || text.StartsWith("<environment_context>", StringComparison.Ordinal)
-           || text.StartsWith("<turn_aborted>", StringComparison.Ordinal) || text.StartsWith("<permissions", StringComparison.Ordinal) || WrappedTag().IsMatch(text);
+           || text.StartsWith("<turn_aborted>", StringComparison.Ordinal) || PermissionTag().IsMatch(text);
 
     /// <summary>Tamanho de cada resultado de comando guardado no histórico (o último vai maior, como pedido atual).</summary>
     internal const int ResultInHistory = 3000, ResultAsPrompt = 12000;
@@ -31,19 +31,26 @@ public static partial class ConversationReader
     {
         var items = new List<(string Role, string Content)>();
         string? cwd = null, rules = null;
+        var permissions = new List<string>();
+        JsonNode? pending = null;
         if (payload["input"] is JsonArray input)
             foreach (var item in input)
             {
                 switch (item?["type"]?.GetValue<string>())
                 {
-                    case "message": ReadMessage(item, items, ref cwd, ref rules); break;
+                    case "message":
+                        int before = items.Count;
+                        ReadMessage(item, items, ref cwd, ref rules, permissions);
+                        if (item["role"]?.GetValue<string>() is "user" or "assistant")
+                            pending = items.Count > before && items[^1].Role == "user" ? item : null;
+                        break;
                     case "function_call": AddAction(items, DescribeCall(item["name"]?.GetValue<string>() ?? "", item["arguments"]?.GetValue<string>() ?? "")); break;
                     case "custom_tool_call": AddAction(items, DescribeCall(item["name"]?.GetValue<string>() ?? "", item["input"]?.GetValue<string>() ?? "", custom: true)); break;
                     case "local_shell_call":
                         string cmd = item["action"]?["command"] is JsonArray parts ? string.Join(" ", parts.Select(p => p?.GetValue<string>())) : "";
                         AddAction(items, "Comando: " + cmd); break;
                     case "function_call_output" or "custom_tool_call_output" or "local_shell_call_output":
-                        items.Add((Result, OutputText(item["output"]))); break;
+                        items.Add((Result, OutputText(item["output"]))); pending = item; break;
                     case "compaction" or "compaction_summary":
                         // Resumo de uma compactação feita pelo encaminhador (CompactionV2); os cifrados pela OpenAI não dão para ler.
                         if (CompactionV2.SummaryOf(item) is { Length: > 0 } summary) items.Add((Summary, summary));
@@ -53,17 +60,23 @@ public static partial class ConversationReader
         string? key = payload["prompt_cache_key"]?.GetValue<string>();
         bool actions = HasExecTool(payload);
 
-        // Pedido atual: a última fala da pessoa ou, no meio de uma sequência de ações, o resultado mais recente.
-        int last = items.FindLastIndex(t => t.Role is "user" or Result);
-        if (last < 0) return new("", items, cwd, key, rules, actions);
-        var (role, content) = items[last];
-        if (role == Result)
+        // Um aviso, um novo contexto ou uma resposta sem pedido posterior não reabre um pedido antigo.
+        if (pending is null || items.Count == 0 || items[^1].Role is not ("user" or Result))
+            return new("", items, cwd, key, rules, actions);
+        var (role, content) = items[^1];
+        items.RemoveAt(items.Count - 1);
+        string prompt = role == Result ? ResultPrefix + Cut(content, ResultAsPrompt) : content;
+        return new(prompt, items, cwd, key, rules, actions, PromptIsResult: role == Result)
         {
-            string prompt = "Resultado da ação:\n" + Cut(content, ResultAsPrompt);
-            return new(prompt, items.Take(last).ToList(), cwd, key, rules, actions, PromptIsResult: true);
-        }
-        return new(content, items.Take(last).ToList(), cwd, key, rules, actions);
+            RequestId = Id(payload["request_id"]) ?? Id(pending["id"]) ?? Id(pending["call_id"])
+                ?? (pending["internal_chat_message_metadata_passthrough"] is JsonObject metadata ? Id(metadata["turn_id"]) : null),
+            PermissionScope = ConversationIdentity.Hash(new { permissions, tools = payload["tools"], scope = payload["permissions"] }),
+        };
+
+        static string? Id(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var id) ? id : null;
     }
+
+    internal const string ResultPrefix = "Resultado da ação:\n";
 
     /// <summary>Ação no histórico; o texto que a IA escreveu logo antes dela vai junto (uma entrada por passo).</summary>
     private static void AddAction(List<(string Role, string Content)> items, string description)
@@ -77,9 +90,10 @@ public static partial class ConversationReader
         items.Add((Action, description));
     }
 
-    private static void ReadMessage(JsonNode item, List<(string Role, string Content)> items, ref string? cwd, ref string? rules)
+    private static void ReadMessage(JsonNode item, List<(string Role, string Content)> items, ref string? cwd, ref string? rules,
+        List<string> permissions)
     {
-        if (item["role"]?.GetValue<string>() is not { } role || role is not ("user" or "assistant")) return;
+        if (item["role"]?.GetValue<string>() is not { } role || role is not ("user" or "assistant" or "developer" or "system")) return;
         var parts = new List<string>();
         if (item["content"] is JsonValue plain && plain.TryGetValue<string>(out var s)) parts.Add(s);
         else if (item["content"] is JsonArray content)
@@ -91,6 +105,8 @@ public static partial class ConversationReader
                 }
         string text = string.Join("\n", parts).Trim();
         if (text.Length == 0) return;
+        if (role != "assistant" && PermissionTag().IsMatch(text)) permissions.Add(text);
+        if (role is "developer" or "system") return;
         if (role == "user")
         {
             if (text.StartsWith("<environment_context>", StringComparison.Ordinal) && CwdTag().Match(text) is { Success: true } m)

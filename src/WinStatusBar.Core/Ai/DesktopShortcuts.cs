@@ -15,6 +15,7 @@ internal static class DesktopShortcuts
         Action<string> onText, CancellationToken ct)
     {
         var input = options.LocalInput ?? new LocalDesktopInput(prompt, options.Attachments, null);
+        if (input.QuickScope is not null) return null;
         if (input.Text.Length > 300 || LocalDesktopTurn.TextOnly(input.Text)) return null;
         if (NameRemoval.Parse(input.Text) is { } removal)
             return await removal.RunAsync(input, options, onText, ct);

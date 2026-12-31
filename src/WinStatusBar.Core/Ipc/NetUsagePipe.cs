@@ -9,8 +9,21 @@ using WinStatusBar.Core.Integration;
 namespace WinStatusBar.Core.Ipc;
 
 /// <summary>Uso da rede de um processo: bytes por segundo recebidos e enviados nos últimos segundos.</summary>
-public sealed record NetUsageEntry(uint Pid, long RecvPerSec, long SendPerSec);
-public sealed record NetUsageReading(List<NetUsageEntry> Top, DateTimeOffset ObservedAt);
+public sealed record NetUsageEntry(uint Pid, long RecvPerSec, long SendPerSec,
+    DateTimeOffset? FirstEvent = null, long? ReceivedBytes = null, long? SentBytes = null);
+public enum NetUsageState { Unconfirmed, Measured, Partial, Stopped }
+public sealed record NetUsageReading(List<NetUsageEntry> Top, DateTimeOffset ObservedAt, NetUsageState State = NetUsageState.Unconfirmed)
+{
+    public bool IsCurrent(DateTimeOffset now) => Top is not null && now >= ObservedAt && now - ObservedAt < TimeSpan.FromSeconds(10);
+
+    // Agrupar antes do corte e do arredondamento. O caminho do executável só é consultado na barra, nunca no serviço.
+    public IReadOnlyList<(string Key, long Recv, long Send, int Count)> Rank(Func<NetUsageEntry, string> identity)
+        => Top.GroupBy(identity, StringComparer.OrdinalIgnoreCase)
+            .Select(g => (g.Key, Recv: g.Sum(e => e.ReceivedBytes ?? e.RecvPerSec * 3) / 3,
+                Send: g.Sum(e => e.SentBytes ?? e.SendPerSec * 3) / 3, Count: g.Count()))
+            .Where(g => g.Recv + g.Send > 0)
+            .OrderByDescending(g => g.Recv + g.Send).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase).Take(5).ToList();
+}
 [JsonSerializable(typeof(NetUsageReading))]
 public partial class NetUsageJson : JsonSerializerContext;
 
@@ -37,7 +50,7 @@ public static class NetUsagePipe
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(TimeSpan.FromSeconds(3));
                 var value = await JsonSerializer.DeserializeAsync(pipe, NetUsageJson.Default.NetUsageReading, timeout.Token);
-                return value is not null && DateTimeOffset.UtcNow - value.ObservedAt < TimeSpan.FromSeconds(30) ? value : null;
+                return value?.IsCurrent(DateTimeOffset.UtcNow) == true ? value : null;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
             catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or JsonException) { }

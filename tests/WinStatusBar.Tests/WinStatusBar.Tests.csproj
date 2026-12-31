@@ -32,7 +32,7 @@
     <Compile Include="../../src/WinStatusBar/Services/AdaptiveLogic.cs" Link="AdaptiveLogic.cs" />
     <Compile Include="../../src/WinStatusBar/Services/AgentMotionProfile.cs" Link="AgentMotionProfile.cs" />
     <Compile Include="../../src/WinStatusBar/Services/OpenAiDashboardSession.cs" Link="OpenAiDashboardSession.cs" />
-    <Compile Include="../../src/WinStatusBar/Views/GlowSlice.cs" Link="GlowSlice.cs" />
+    <Compile Include="../../src/WinStatusBar/Views/GlowRim.cs" Link="GlowRim.cs" />
     <Compile Include="../../src/WinStatusBar/Views/FrameCadence.cs" Link="FrameCadence.cs" />
     <Compile Include="../../src/WinStatusBar/Views/Panels/ChartScroll.cs" Link="ChartScroll.cs" />
     <Compile Include="../../src/WinStatusBar/Services/AppUpdater.cs" Link="AppUpdater.cs" />
@@ -40,6 +40,29 @@
     <Compile Include="../../src/WinStatusBar/Services/ChatProbeSchedule.cs" Link="ChatProbeSchedule.cs" />
     <Compile Include="../../src/WinStatusBar/Services/HotspotState.cs" Link="HotspotState.cs" />
     <Compile Include="../../src/WinStatusBar/Services/VoiceShortcut.cs" Link="VoiceShortcut.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../src/WinStatusBar/Services/DesktopControlClient.cs" Link="DesktopControlClient.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/DesktopWindowGuard.cs" Link="DesktopWindowGuard.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/DesktopCaptureFiles.cs" Link="DesktopCaptureFiles.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/ClipboardPreservation.cs" Link="ClipboardPreservation.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/NetworkMappings.cs" Link="NetworkMappings.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/VerifiedPlanRunner.cs" Link="VerifiedPlanRunner.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/DynamoGraphInspection.cs" Link="DynamoGraphInspection.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/InProcessBridgeTransport.cs" Link="InProcessBridgeTransport.cs" />
+    <Compile Include="../../src/WinStatusBar/Interop/Win32.cs" Link="Interop/Win32.cs" />
+    <Compile Include="../../src/WinStatusBar/Interop/WindowLifetime.cs" Link="Interop/WindowLifetime.cs" />
+    <Compile Include="../../src/WinStatusBar/Services/RunningApps.cs" Link="RunningApps.cs" />
+    <Compile Include="../../src/WinStatusBar/Services/TaskBriefingService.cs" Link="TaskBriefingService.cs" />
+    <Compile Include="../../src/WinStatusBar/Services/ChatActivityProvider.cs" Link="ChatActivityProvider.cs" />
+    <Compile Include="../../src/WinStatusBar/Services/ScreenText.cs" Link="ScreenText.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/HiddenProcess.cs" Link="HiddenProcess.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/WindowsQueryCatalog.cs" Link="WindowsQueryCatalog.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/ApplicationDiscovery.cs" Link="ApplicationDiscovery.cs" />
+    <Compile Include="../../src/WinStatusBar.Sensors/TrafficWindow.cs" Link="TrafficWindow.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/Expansion/VerifiedFileRename.cs" Link="VerifiedFileRename.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/FileTarget.cs" Link="FileTarget.cs" />
+    <Compile Include="../../src/WinStatusBar.Automation/OfficeEdits.cs" Link="OfficeEdits.cs" />
   </ItemGroup>
   <!-- Como no componente das IAs no Codex: só a versão WinForms do WebView2 (a WPF do pacote gera aviso de conflito). -->
   <Target Name="SemWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">

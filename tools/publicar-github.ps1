@@ -1,8 +1,8 @@
-﻿# Publica uma versão no GitHub: commit + tag + push do código e Release com o instalador e o manifesto.
+﻿# Publica uma versão no GitHub: tag do commit testado + push do código e Release com o instalador e o manifesto.
 # Chamado pelo build-release.ps1 depois de o instalador estar pronto e conferido em Instalador.
 # A Release nasce como rascunho e só é publicada com os dois arquivos enviados: os PCs nunca veem uma Release pela metade.
 param(
-    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
     [Parameter(Mandatory)][string]$Build,
     [Parameter(Mandatory)][string]$Setup,
     [Parameter(Mandatory)][string]$Manifest
@@ -15,6 +15,8 @@ $tag = "v$Version"
 $latestManifest = "https://github.com/$repo/releases/latest/download/WinStatusBar-update.json"
 
 . (Join-Path $PSScriptRoot 'github\comum.ps1')
+. (Join-Path $PSScriptRoot 'github\rascunho.ps1')
+. (Join-Path $PSScriptRoot 'entrega.ps1')
 
 $gh = Find-Gh
 if (-not $gh) { throw 'GitHub CLI não encontrado. Rode tools\github\configurar-github.cmd.' }
@@ -27,43 +29,41 @@ foreach ($file in $Setup, $Manifest) { if (-not (Test-Path -LiteralPath $file)) 
 Push-Location $root
 $notesFile = Join-Path ([IO.Path]::GetTempPath()) ("WinStatusBar-notes-" + [guid]::NewGuid().ToString('N') + '.md')
 try {
-    $remote = Invoke-Native git @('ls-remote', '--tags', 'origin', "refs/tags/$tag") 'Consulta das versões publicadas (git ls-remote)'
-    if ($remote) { throw "A versão $Version já foi publicada; suba a versão em Directory.Build.props." }
-
-    # Notas da Release (inglês): seção da versão no CHANGELOG.en.md + como instalar.
-    $notes = Get-ReleaseNotes $root $Version
-    [IO.File]::WriteAllText($notesFile, $notes, (New-Object Text.UTF8Encoding $false))
-
-    # Código: commit de tudo que não está no .gitignore, depois da busca de segredos no que foi preparado E nas linhas
-    # adicionadas pelos commits ainda não enviados (inclusive nomes internos).
-    Invoke-Native git @('add', '-A') 'git add' | Out-Null
-    Invoke-Native git @('fetch', 'origin', 'main') 'git fetch' | Out-Null
-    & (Join-Path $root 'tools\github\verificar-segredos.ps1')
-    & (Join-Path $root 'tools\github\verificar-segredos.ps1') -Range 'origin/main..HEAD'
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    & git diff --cached --quiet; $hasChanges = $LASTEXITCODE -ne 0
-    $ErrorActionPreference = $old
-    if ($hasChanges) { Invoke-Native git @('commit', '-q', '-m', "Release $tag (build $Build)") 'git commit' | Out-Null }
-    Invoke-Native git @('tag', '-a', $tag, '-m', "WinStatusBar $Version") 'git tag' | Out-Null
-    try {
-        Invoke-Native git @('push', 'origin', 'main') 'git push (main)' | Out-Null
-        Invoke-Native git @('push', 'origin', $tag) "git push ($tag)" | Out-Null
-    } catch {
-        # O envio falhou: a etiqueta criada acima existe só neste PC. Sem apagá-la, o próximo build-release recusaria
-        # esta versão como "já publicada". O erro do envio segue adiante.
-        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        & git tag -d $tag *> $null; $tagRemoved = $LASTEXITCODE -eq 0
-        $ErrorActionPreference = $old
-        if (-not $tagRemoved) { Write-Warning "Não foi possível apagar a etiqueta local $tag; apague com: git tag -d $tag" }
-        throw
+    $receipt = Join-Path $root "docs\instalador\publicacao-v$Version.json"
+    $commit = Get-MainHead
+    $validate = {
+        Assert-CleanMain $commit
+        Assert-ReleaseIdentity $receipt $Version $Build $commit $Setup $Manifest
     }
-    Write-Host "Código enviado: main e $tag"
+    & $validate
+    $notes = Get-ReleaseNotes $root $Version $commit
+    [IO.File]::WriteAllText($notesFile, $notes, [Text.UTF8Encoding]::new($false))
 
-    # Release: rascunho → EXE → manifesto → publicada como a mais recente.
-    Invoke-Native $gh @('release', 'create', $tag, '--repo', $repo, '--draft', '--verify-tag', '--title', "WinStatusBar $Version", '--notes-file', $notesFile) 'Criação da Release' | Out-Null
-    Invoke-Native $gh @('release', 'upload', $tag, $Setup, '--repo', $repo, '--clobber') 'Envio do instalador' | Out-Null
-    Invoke-Native $gh @('release', 'upload', $tag, $Manifest, '--repo', $repo, '--clobber') 'Envio do manifesto' | Out-Null
-    Invoke-Native $gh @('release', 'edit', $tag, '--repo', $repo, '--draft=false', '--latest') 'Publicação da Release' | Out-Null
+    $range = Get-OutgoingRange $commit
+    & (Join-Path $root 'tools\github\verificar-segredos.ps1') -Range $range
+    $remote = Get-RemoteReleaseRefs $tag
+    $local = Invoke-Native git @('tag','--list',$tag) 'Consulta da etiqueta local'
+    if ($local -and (Invoke-Native git @('rev-parse',"refs/tags/$tag^{commit}") 'Conferência da etiqueta local') -cne $commit) {
+        throw "A etiqueta local $tag aponta para outro commit."
+    }
+    if ($remote.Tag) {
+        Assert-RemoteReleaseRefs $tag $commit
+    } else {
+        if (-not $local) {
+            Invoke-Native git @('tag','-a',$tag,$commit,'-m',"WinStatusBar $Version") 'git tag' | Out-Null
+        }
+        $objectId = Invoke-Native git @('rev-parse',"refs/tags/$tag") 'Identificação da etiqueta'
+        if ((Invoke-Native git @('rev-parse',"$objectId^{commit}") 'Conferência da etiqueta') -cne $commit) {
+            throw 'A etiqueta não corresponde ao commit testado.'
+        }
+        & $validate
+        # Sem mover ou apagar uma etiqueta em caso de falha. A próxima tentativa usa o recibo.
+        Invoke-Native git @('push','--atomic','--no-follow-tags','origin',"$($commit):refs/heads/main","$($objectId):refs/tags/$tag") 'git push (main e etiqueta)' | Out-Null
+        Assert-RemoteReleaseRefs $tag $commit
+        Write-Host "Código enviado: main e $tag ($commit)"
+    }
+
+    Publish-ReleaseDraft $gh $repo $Version $commit $Setup $Manifest $notesFile $validate
 
     # Conferência pelo mesmo link fixo que os PCs usam.
     $seen = $null

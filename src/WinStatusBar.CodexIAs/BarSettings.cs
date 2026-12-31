@@ -15,10 +15,16 @@ internal static class BarSettings
     private static readonly object Gate = new();
     private static (string Path, DateTime Write, long Length)? _key;
     private static AppSettings _cached = new();
+    private static bool _verified;
+
+    internal static bool Verified(AppSettings settings)
+    {
+        lock (Gate) return _verified && ReferenceEquals(settings, _cached);
+    }
 
     public static bool ClaudeCommands => Load().CodexClaudeCommands;
 
-    internal static AppSettings Load()
+    internal static AppSettings Load(bool fresh = false)
     {
         lock (Gate)
         {
@@ -30,7 +36,7 @@ internal static class BarSettings
                 key = info.Exists ? (path, info.LastWriteTimeUtc, info.Length) : (path, DateTime.MinValue, -1);
             }
             catch (Exception) { key = (path, DateTime.MinValue, -1); }
-            if (_key == key) return _cached;
+            if (!fresh && _key == key && _verified) return _cached;
             _key = key;
             _cached = Read(path, key.Item3 >= 0);
             return _cached;
@@ -39,11 +45,14 @@ internal static class BarSettings
 
     private static AppSettings Read(string path, bool exists)
     {
+        _verified = false;
         if (!exists) return new AppSettings();
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            return JsonSerializer.Deserialize(stream, AppSettingsContext.Default.AppSettings) ?? new AppSettings();
+            var settings = JsonSerializer.Deserialize(stream, AppSettingsContext.Default.AppSettings);
+            _verified = settings != null;
+            return settings ?? new AppSettings();
         }
         catch (Exception e)
         {

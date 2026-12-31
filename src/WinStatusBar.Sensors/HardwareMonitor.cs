@@ -52,7 +52,7 @@ internal sealed class HardwareMonitor : IDisposable
                 {
                     var computer = new Computer { IsCpuEnabled = true, IsGpuEnabled = true, IsMemoryEnabled = true };
                     try { computer.Open(); _computer = computer; }
-                    catch (Exception ex) { openFailedAt = DateTimeOffset.UtcNow; Log("Open: " + ex.Message); try { computer.Close(); } catch { } }
+                    catch (Exception ex) { openFailedAt = DateTimeOffset.UtcNow; Log("Open", ex); try { computer.Close(); } catch { } }
                 }
                 if (_computer is not null)
                 {
@@ -69,7 +69,7 @@ internal sealed class HardwareMonitor : IDisposable
                 await Task.Delay(Interval, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-            catch (Exception ex) { Log(ex.Message); try { await Task.Delay(Interval * 5, ct); } catch (OperationCanceledException) { return; } }
+            catch (Exception ex) { Log("Read", ex); try { await Task.Delay(Interval * 5, ct); } catch (OperationCanceledException) { return; } }
         }
     }
 
@@ -91,14 +91,25 @@ internal sealed class HardwareMonitor : IDisposable
 
     private static bool OnBattery() => GetSystemPowerStatus(out var status) && status.ACLineStatus == 0;
 
-    private static void Log(string message)
+    private static void Log(string operation, Exception error)
     {
         try
         {
             // Mesmo cuidado do registro de erros do Program.cs: só como administrador, na pasta protegida, sem seguir links.
             if (SensorPermissionTask.IsAdministrator() && Directory.Exists(SensorPermissionTask.ProtectedRoot)
                 && (File.GetAttributes(SensorPermissionTask.ProtectedRoot) & FileAttributes.ReparsePoint) == 0)
-                File.AppendAllText(Path.Combine(SensorPermissionTask.ProtectedRoot, "hardware.log"), DateTime.Now.ToString("s") + " " + message + Environment.NewLine);
+            {
+                string path = Path.Combine(SensorPermissionTask.ProtectedRoot, "hardware.log");
+                var file = new FileInfo(path);
+                if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) != 0) return;
+                if (file.Exists && file.Length >= 256 * 1024)
+                {
+                    string backup = path + ".old";
+                    if (File.Exists(backup) && (File.GetAttributes(backup) & FileAttributes.ReparsePoint) != 0) return;
+                    File.Move(path, backup, overwrite: true);
+                }
+                File.AppendAllText(path, $"{DateTime.Now:s} {operation} · {error.GetType().Name} 0x{error.HResult:X8}{Environment.NewLine}");
+            }
         }
         catch { }
     }

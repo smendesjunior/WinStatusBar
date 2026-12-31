@@ -21,26 +21,24 @@ public static class ClaudeSettingsMerger
         "Notification", "SubagentStart", "SubagentStop", "TaskCreated", "TaskCompleted", "Stop", "StopFailure", "SessionEnd",
     ];
 
-    /// <summary>
-    /// Forma do executável que funciona em qualquer shell usado pelo Claude Code (Git Bash, PowerShell ou cmd).
-    /// Em PowerShell, <c>"C:/x.exe" arg</c> é erro de sintaxe; por isso o caminho vai sem aspas
-    /// (ou no formato curto 8.3, se tiver espaços). As aspas só são usadas como último recurso.
-    /// </summary>
-    public static string Quote(string collectorPath)
+    // Quando não há nome curto, o diretório fica em Base64. O script fixo e seus argumentos
+    // não dependem da expansão de variáveis ou das regras de escape do shell que o invocar.
+    private const string Launcher = "powershell.exe -NoProfile -NonInteractive -Command \"& ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('";
+    private const string LauncherSuffix = "')) + '/" + Marker + "')";
+
+    public static string Quote(string collectorPath) => CollectorCommand(collectorPath, "");
+
+    private static string CollectorCommand(string path, string args)
     {
-        string path = collectorPath;
-        if (path.Contains(' '))
+        static bool Simple(string value) => value.All(c => char.IsLetterOrDigit(c) || c is ':' or '/' or '\\' or '.' or '_' or '-' or '~');
+        if (!Simple(path) && Path.GetDirectoryName(path) is { Length: > 0 } dir)
         {
-            // Só a PASTA vai para o formato curto; o nome do arquivo continua longo. Com o caminho inteiro em 8.3,
-            // "WinStatusBar.Collector.exe" virava "WINSTA~1.EXE", o comando perdia o marcador e a integração
-            // deixava de reconhecer os próprios hooks (reinstalava por cima a cada conferência).
-            string? dir = Path.GetDirectoryName(path);
-            string file = Path.GetFileName(path);
-            if (!string.IsNullOrEmpty(dir) && file.Length > 0 && ShortPath(dir) is { } shortDir && !shortDir.Contains(' '))
-                path = Path.Combine(shortDir, file);
+            if (ShortPath(dir) is { } shortDir && Simple(shortDir))
+                path = Path.Combine(shortDir, Path.GetFileName(path));
+            else
+                return Launcher + Convert.ToBase64String(Encoding.UTF8.GetBytes(dir.Replace('\\', '/'))) + LauncherSuffix + args + "\"";
         }
-        path = path.Replace('\\', '/');
-        return path.Contains(' ') ? "\"" + path + "\"" : path;
+        return path.Replace('\\', '/') + args;
     }
 
     /// <summary>Caminho no formato curto 8.3, ou null se não houver (nomes curtos desligados, caminho inexistente, resposta maior que o buffer).</summary>
@@ -75,7 +73,12 @@ public static class ClaudeSettingsMerger
 
     public static JsonObject Install(JsonObject settings, string collectorPath)
     {
-        Uninstall(settings); // idempotente: remove versões anteriores antes de reinstalar
+        if (IsInstalled(settings, collectorPath) && !HasBrokenOriginal(settings)) return settings;
+        // Não substituir dados externos de um formato desconhecido por um objeto vazio.
+        if (settings["hooks"] is not (null or JsonObject) || settings["statusLine"] is not (null or JsonObject)
+            || settings["hooks"] is JsonObject originalHooks && HookEvents.Any(e => originalHooks[e] is not (null or JsonArray)))
+            throw new InvalidDataException("Formato desconhecido de hooks ou statusLine do Claude.");
+        Uninstall(settings); // remove somente os comandos reconhecidos antes de reparar
         var hooks = settings["hooks"] as JsonObject;
         if (hooks is null) { hooks = new JsonObject(); settings["hooks"] = hooks; }
         foreach (var ev in HookEvents)
@@ -95,15 +98,14 @@ public static class ClaudeSettingsMerger
         }
 
         var original = settings["statusLine"] as JsonObject;
-        // statusLine anterior cujo executável não existe mais (ex.: TrafficMonitor desinstalado) não é preservada:
-        // restaurá-la depois só traria de volta uma statusLine quebrada.
-        if (original?["command"] is JsonValue ov && ov.TryGetValue<string>(out var oc) && CommandTargetMissing(oc)) original = null;
-        string cmd = $"{Quote(collectorPath)} statusline";
+        string args = " statusline";
         if (original is not null)
         {
-            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(original.ToJsonString()));
-            cmd += $" --orig {b64}";
+            // Uma linha quebrada não deve ser executada, mas precisa poder ser restaurada na remoção.
+            string option = CommandOf(original) is { } command && CommandTargetMissing(command) ? " --restore " : " --orig ";
+            args += option + Convert.ToBase64String(Encoding.UTF8.GetBytes(original.ToJsonString()));
         }
+        string cmd = CollectorCommand(collectorPath, args);
         var statusLine = new JsonObject { ["type"] = "command", ["command"] = cmd };
         if (original?["padding"] is JsonNode pad) statusLine["padding"] = pad.DeepClone();
         settings["statusLine"] = statusLine;
@@ -117,14 +119,16 @@ public static class ClaudeSettingsMerger
             foreach (var ev in hooks.Select(kv => kv.Key).ToList())
             {
                 if (hooks[ev] is not JsonArray groups) continue;
+                int previous = groups.Count;
                 for (int i = groups.Count - 1; i >= 0; i--)
                 {
                     if (groups[i] is not JsonObject group || group["hooks"] is not JsonArray inner) continue;
+                    int count = inner.Count;
                     for (int j = inner.Count - 1; j >= 0; j--)
-                        if (IsOurs(inner[j])) inner.RemoveAt(j);
-                    if (inner.Count == 0) groups.RemoveAt(i);
+                        if (IsOurs(inner[j], status: false)) inner.RemoveAt(j);
+                    if (count > 0 && inner.Count == 0) groups.RemoveAt(i);
                 }
-                if (groups.Count == 0) hooks.Remove(ev);
+                if (previous > 0 && groups.Count == 0) hooks.Remove(ev);
             }
             if (hooks.Count == 0) settings.Remove("hooks");
         }
@@ -145,15 +149,29 @@ public static class ClaudeSettingsMerger
     private static string? CommandOf(JsonNode? node) =>
         node is JsonObject o && o["command"] is JsonValue v && v.TryGetValue<string>(out var c) ? c : null;
 
-    /// <summary>Alvo (executável) de um comando: entre aspas, no formato <c>&amp; "…"</c> do PowerShell ou até o primeiro espaço.</summary>
-    private static string CommandTarget(string command)
+    internal static (string target, string args) SplitCommand(string command)
     {
         string c = command.Trim();
-        if (c.Length == 0) return string.Empty;
-        if (c[0] == '"') { int end = c.IndexOf('"', 1); return end > 1 ? c[1..end] : c.Trim('"'); }
-        if (c.StartsWith("& \"", StringComparison.Ordinal)) { int end = c.IndexOf('"', 3); return end > 3 ? c[3..end] : c[3..]; }
-        int sp = c.IndexOf(' ');
-        return sp > 0 ? c[..sp] : c;
+        if (c.StartsWith(Launcher, StringComparison.Ordinal) && c.EndsWith('"'))
+        {
+            int suffix = c.IndexOf(LauncherSuffix, Launcher.Length, StringComparison.Ordinal);
+            if (suffix <= Launcher.Length) return default;
+            try
+            {
+                string dir = Encoding.UTF8.GetString(Convert.FromBase64String(c[Launcher.Length..suffix]));
+                return (dir + "/" + Marker, c[(suffix + LauncherSuffix.Length)..^1].Trim());
+            }
+            catch (FormatException) { return default; }
+        }
+        if (c.StartsWith("& ", StringComparison.Ordinal)) c = c[2..].TrimStart();
+        if (c.Length > 0 && c[0] is '"' or '\'')
+        {
+            int end = c.IndexOf(c[0], 1);
+            if (end < 1 || end + 1 < c.Length && !char.IsWhiteSpace(c[end + 1])) return default;
+            return (c[1..end], c[(end + 1)..].Trim());
+        }
+        int space = c.IndexOfAny([' ', '\t', '\r', '\n']);
+        return space < 0 ? (c, "") : (c[..space], c[space..].Trim());
     }
 
     /// <summary>
@@ -163,7 +181,7 @@ public static class ClaudeSettingsMerger
     public static bool CommandTargetMissing(string command)
     {
         if (command.Trim().Length == 0) return true;
-        string target = CommandTarget(command);
+        string target = SplitCommand(command).target ?? "";
         bool absolute = target.Length > 2 && (target[1] == ':' || target.StartsWith(@"\\", StringComparison.Ordinal));
         if (!absolute) return false;
         try { return !File.Exists(Environment.ExpandEnvironmentVariables(target.Replace('/', '\\'))); }
@@ -178,43 +196,82 @@ public static class ClaudeSettingsMerger
         // O "original" é a própria statusLine do WinStatusBar (arquivo danificado por versões antigas, que não
         // reconheciam o comando em formato 8.3): também pede reparo, e a reinstalação desfaz a cadeia.
         if (orig is not null && IsOurs(orig)) return true;
-        return orig?["command"] is JsonValue v && v.TryGetValue<string>(out var c) && CommandTargetMissing(c);
+        return orig?["command"] is JsonValue v && v.TryGetValue<string>(out var c)
+            && CommandTargetMissing(c) != CommandOf(sl)!.Contains(" --restore ", StringComparison.Ordinal);
     }
 
-    public static bool IsInstalled(JsonObject settings)
+    public static bool IsInstalled(JsonObject settings, string? collectorPath = null)
     {
-        bool statusOk = settings["statusLine"] is JsonObject sl && IsOurs(sl);
-        bool hooksOk = settings["hooks"] is JsonObject h && h.Any(kv => kv.Value is JsonArray a && a.OfType<JsonObject>()
-            .Any(g => g["hooks"] is JsonArray inner && inner.Any(IsOurs)));
-        return statusOk && hooksOk;
+        if (settings["statusLine"] is not JsonObject sl || !IsOurs(sl) || settings["hooks"] is not JsonObject hooks)
+            return false;
+        string status = CommandOf(sl)!;
+        var (target, args) = SplitCommand(status);
+        collectorPath ??= target;
+        string command = Quote(collectorPath);
+        if (!string.Equals(status, CollectorCommand(collectorPath, " " + args), StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (string ev in HookEvents)
+        {
+            if (hooks[ev] is not JsonArray groups) return false;
+            int found = 0;
+            foreach (var group in groups.OfType<JsonObject>())
+            {
+                if (group["hooks"] is not JsonArray inner) continue;
+                foreach (var hook in inner.OfType<JsonObject>())
+                {
+                    if (!IsOurs(hook, status: false)) continue;
+                    if (++found > 1 || group["matcher"] is not null
+                        || !string.Equals(CommandOf(hook), command, StringComparison.OrdinalIgnoreCase)
+                        || hook["async"] is not JsonValue asyncValue || !asyncValue.TryGetValue<bool>(out var asyncHook) || !asyncHook
+                        || hook["timeout"] is not JsonValue timeout || !timeout.TryGetValue<int>(out int seconds) || seconds != 10)
+                        return false;
+                }
+            }
+            if (found != 1) return false;
+        }
+        return true;
     }
+
+    internal static bool HasOwnCommands(JsonObject settings) =>
+        IsOurs(settings["statusLine"]) || settings["hooks"] is JsonObject hooks
+            && hooks.Any(kv => kv.Value is JsonArray groups && groups.OfType<JsonObject>()
+                .Any(group => group["hooks"] is JsonArray inner && inner.Any(h => IsOurs(h, status: false))));
 
     public static JsonObject? DecodeOriginal(string? command)
     {
         if (command is null) return null;
         int i = command.IndexOf("--orig ", StringComparison.Ordinal);
+        int length = 7;
+        if (i < 0) { i = command.IndexOf("--restore ", StringComparison.Ordinal); length = 10; }
         if (i < 0) return null;
-        string b64 = command[(i + 7)..].Trim().Trim('"');
+        string b64 = command[(i + length)..].Trim().Trim('"');
         int space = b64.IndexOf(' ');
         if (space > 0) b64 = b64[..space];
         try { return JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(b64))) as JsonObject; }
         catch { return null; }
     }
 
-    private static bool IsOurs(JsonNode? node)
+    private static bool IsOurs(JsonNode? node, bool status = true)
     {
-        if (CommandOf(node) is not { } c) return false;
-        if (c.Contains(Marker, StringComparison.OrdinalIgnoreCase)) return true;
-        // Comandos gravados por versões antigas com o caminho inteiro em 8.3 (…/WINSTA~1.EXE) não trazem o marcador:
-        // o nome longo do arquivo diz se é o coletor. Só consulta o disco quando há "~" no alvo.
-        string target = CommandTarget(c);
-        if (!target.Contains('~')) return false;
-        try
+        if (node is not JsonObject o || o["type"] is not JsonValue type
+            || !type.TryGetValue<string>(out var value) || value != "command" || CommandOf(node) is not { } command) return false;
+        var (target, args) = SplitCommand(command);
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        if (status)
         {
-            return LongPath(Environment.ExpandEnvironmentVariables(target.Replace('/', '\\'))) is { } full
-                && string.Equals(Path.GetFileName(full), Marker, StringComparison.OrdinalIgnoreCase);
+            if (args != "statusline")
+            {
+                var parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length != 3 || parts[0] != "statusline" || parts[1] is not ("--orig" or "--restore")
+                    || DecodeOriginal(args) is null) return false;
+            }
         }
-        catch { return false; }
+        else if (args is not ("" or "hook")) return false;
+
+        if (string.Equals(Path.GetFileName(target), Marker, StringComparison.OrdinalIgnoreCase)) return true;
+        // Versões antigas também abreviavam o nome do arquivo. Nunca inferir pelo prefixo WINSTA~.
+        if (!Path.GetFileName(target).Contains('~')) return false;
+        return LongPath(Environment.ExpandEnvironmentVariables(target.Replace('/', '\\'))) is { } full
+            && string.Equals(Path.GetFileName(full), Marker, StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -241,7 +298,8 @@ public static class ClaudeIntegrationInstaller
 
     public static string SettingsFile => Path.Combine(ClaudeConfigDir(), "settings.json");
 
-    public static string Install(string collectorPath) => Modify(s => ClaudeSettingsMerger.Install(s, collectorPath));
+    public static string Install(string collectorPath, Func<bool>? enabled = null)
+        => Modify(s => enabled?.Invoke() == false ? s : ClaudeSettingsMerger.Install(s, collectorPath));
     public static string Uninstall() => Modify(ClaudeSettingsMerger.Uninstall);
 
     /// <summary>Statusline original encadeada aponta para um programa removido (ex.: TrafficMonitor desinstalado).</summary>
@@ -251,10 +309,23 @@ public static class ClaudeIntegrationInstaller
         catch { return false; }
     }
 
-    public static bool IsInstalled()
+    public static bool IsInstalled() => Status() == IntegrationStatus.Installed;
+
+    public enum IntegrationStatus { Missing, Partial, Installed }
+
+    public static IntegrationStatus Status()
     {
-        try { return File.Exists(SettingsFile) && JsonNode.Parse(File.ReadAllText(SettingsFile)) is JsonObject o && ClaudeSettingsMerger.IsInstalled(o); }
-        catch { return false; }
+        try
+        {
+            if (File.Exists(SettingsFile) && ParseSettings(File.ReadAllText(SettingsFile)) is { } settings)
+            {
+                if (ClaudeSettingsMerger.IsInstalled(settings, PackageContext.CollectorPath(AppContext.BaseDirectory)))
+                    return IntegrationStatus.Installed;
+                if (ClaudeSettingsMerger.HasOwnCommands(settings)) return IntegrationStatus.Partial;
+            }
+        }
+        catch { }
+        return IntegrationStatus.Missing;
     }
 
     /// <summary>
@@ -279,34 +350,59 @@ public static class ClaudeIntegrationInstaller
         catch { }
     }
 
-    private static string Modify(Func<JsonObject, JsonObject> change)
-    {
-        string file = SettingsFile;
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        JsonObject settings;
-        string? originalText = File.Exists(file) ? File.ReadAllText(file) : null;
-        if (originalText is null || string.IsNullOrWhiteSpace(originalText)) settings = new JsonObject();
-        else
-        {
-            // Se o JSON estiver inválido, não arrisca: aborta sem alterar nada.
-            settings = JsonNode.Parse(originalText, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
-                       ?? throw new InvalidDataException(global::WinStatusBar.Core.LocalizedText.T("settings.json do Claude não é um objeto JSON."));
-        }
-        string before = settings.ToJsonString();
-        change(settings);
-        string after = settings.ToJsonString();
-        if (before == after) return global::WinStatusBar.Core.LocalizedText.T("Sem alterações necessárias.");
+    private static JsonObject ParseSettings(string? original)
+        => string.IsNullOrWhiteSpace(original) ? new JsonObject()
+        : JsonNode.Parse(original, documentOptions: new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
+            ?? throw new InvalidDataException(global::WinStatusBar.Core.LocalizedText.T("settings.json do Claude não é um objeto JSON."));
 
-        string backup = string.Empty;
-        if (originalText is not null)
+    private static string Modify(Func<JsonObject, JsonObject> change) => Modify(SettingsFile, change);
+
+    internal static string Modify(string file, Func<JsonObject, JsonObject> change)
+    {
+        file = Path.GetFullPath(file);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var key = System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(file.ToUpperInvariant()));
+        using var mutex = new Mutex(false, @"Local\WinStatusBar.ClaudeSettings." + Convert.ToHexString(key));
+        try
         {
-            backup = file + $".winstatusbar-backup-{DateTime.Now:yyyyMMdd-HHmmss}";
-            File.WriteAllText(backup, originalText);
+            if (!mutex.WaitOne(TimeSpan.FromSeconds(3))) throw new IOException("Configuração do Claude em uso. Tente novamente.");
         }
-        string tmp = file + ".winstatusbar.tmp";
-        File.WriteAllText(tmp, settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(tmp, file, overwrite: true);
-        PruneBackups(file, keep: 5);
-        return backup.Length > 0 ? global::WinStatusBar.Core.LocalizedText.F("Atualizado. Backup: {0}", new object?[] {backup}) : global::WinStatusBar.Core.LocalizedText.T("Criado.");
+        catch (AbandonedMutexException) { } // posse transferida: reler o arquivo
+        try
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                string? original = File.Exists(file) ? File.ReadAllText(file) : null;
+                var settings = ParseSettings(original);
+                string before = settings.ToJsonString();
+                change(settings);
+                if (before == settings.ToJsonString()) return global::WinStatusBar.Core.LocalizedText.T("Sem alterações necessárias.");
+
+                string suffix = $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}-{Guid.NewGuid():N}";
+                string tmp = file + ".winstatusbar-" + suffix + ".tmp";
+                try
+                {
+                    File.WriteAllText(tmp, settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                    // O editor externo não usa o mutex. Refazer a mescla se a revisão mudou.
+                    if ((File.Exists(file) ? File.ReadAllText(file) : null) != original) continue;
+                    if (original is null)
+                    {
+                        try { File.Move(tmp, file); }
+                        catch (IOException) when (File.Exists(file)) { continue; }
+                        return global::WinStatusBar.Core.LocalizedText.T("Criado.");
+                    }
+                    string backup = file + ".winstatusbar-backup-" + suffix;
+                    File.Replace(tmp, file, backup);
+                    // O backup é exatamente a revisão substituída, inclusive se houve uma troca no último instante.
+                    if (File.ReadAllText(backup) != original)
+                        throw new IOException("Conflito ao salvar o Claude. A edição simultânea está preservada em " + backup);
+                    PruneBackups(file, keep: 5);
+                    return global::WinStatusBar.Core.LocalizedText.F("Atualizado. Backup: {0}", new object?[] {backup});
+                }
+                finally { try { File.Delete(tmp); } catch { } }
+            }
+            throw new IOException("O settings.json do Claude mudou durante a atualização. Tente novamente.");
+        }
+        finally { mutex.ReleaseMutex(); }
     }
 }

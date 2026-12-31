@@ -9,7 +9,7 @@ public class DashboardSpendTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 10, 10, 31, 0, TimeSpan.FromHours(-3));
     private static ApiUsageDay Day(int d, decimal cost, long requests = 0) => new(new DateTimeOffset(2026, 11, d, 0, 0, 0, TimeSpan.Zero), 0, 0, cost, requests);
-    private static DashboardSnapshot Snap(decimal? balance, params ApiUsageDay[] days) => new(days, balance, null, Start);
+    private static DashboardSnapshot Snap(decimal? balance, params ApiUsageDay[] days) => new(days, balance, null, Start) { OrganizationId = "org" };
 
     [Fact]
     public void SpendFromBalanceDrop() =>

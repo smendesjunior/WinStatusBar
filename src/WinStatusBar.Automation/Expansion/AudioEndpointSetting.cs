@@ -13,7 +13,7 @@ public sealed class AudioEndpointSetting(bool mute) : IWindowsSetting
         ct.ThrowIfCancellationRequested();
         try
         {
-            return Task.FromResult(WithEndpoint((endpoint, id) => new SettingReading(Id, Read(endpoint), true,
+            return Task.FromResult(WithEndpoint((endpoint, id, _) => new SettingReading(Id, Read(endpoint), true,
                 "implemented", "Endpoint multimídia padrão consultado por CoreAudio: " + id)));
         }
         catch (COMException)
@@ -33,17 +33,21 @@ public sealed class AudioEndpointSetting(bool mute) : IWindowsSetting
             desiredVolume = volume / 100;
         }
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult(WithEndpoint((endpoint, id) =>
+        return Task.FromResult(WithEndpoint((endpoint, id, current) =>
         {
-            string before = Read(endpoint); Guid context = Guid.Empty;
-            ct.ThrowIfCancellationRequested();
-            if (mute) Marshal.ThrowExceptionForHR(endpoint.SetMute(desiredMute, ref context));
-            else Marshal.ThrowExceptionForHR(endpoint.SetMasterVolumeLevelScalar(desiredVolume, ref context));
-            string after = Read(endpoint);
-            bool matches = mute ? bool.Parse(after) == desiredMute :
-                Math.Abs(float.Parse(after, CultureInfo.InvariantCulture) - desiredVolume * 100) < 0.1;
-            return matches ? new DesktopActionResult($"{Id}={after} relido no mesmo endpoint. Anterior={before}.", Method: "CoreAudio/endpoint/verified")
-                : new("Áudio alterado, mas valor final não confere. Consulte o estado antes de repetir.", Success: false, Status: DesktopStatus.Partial, Method: "CoreAudio/endpoint");
+            string before = Read(endpoint);
+            return AudioEndpointChange.Apply(id, current, () =>
+            {
+                Guid context = Guid.Empty;
+                ct.ThrowIfCancellationRequested();
+                if (mute) Marshal.ThrowExceptionForHR(endpoint.SetMute(desiredMute, ref context));
+                else Marshal.ThrowExceptionForHR(endpoint.SetMasterVolumeLevelScalar(desiredVolume, ref context));
+                string after = Read(endpoint);
+                bool matches = mute ? bool.Parse(after) == desiredMute :
+                    Math.Abs(float.Parse(after, CultureInfo.InvariantCulture) - desiredVolume * 100) < 0.1;
+                return matches ? new DesktopActionResult($"{Id}={after} relido no mesmo endpoint. Anterior={before}.", Method: "CoreAudio/endpoint/verified")
+                    : new("Áudio alterado, mas valor final não confere. Consulte o estado antes de repetir.", Success: false, Status: DesktopStatus.Partial, Method: "CoreAudio/endpoint");
+            });
         }));
     }
     private string Read(IVolume endpoint)
@@ -52,7 +56,7 @@ public sealed class AudioEndpointSetting(bool mute) : IWindowsSetting
         Marshal.ThrowExceptionForHR(endpoint.GetMasterVolumeLevelScalar(out float scalar));
         return (scalar * 100).ToString("0.###", CultureInfo.InvariantCulture);
     }
-    private static T WithEndpoint<T>(Func<IVolume, string, T> work)
+    private static T WithEndpoint<T>(Func<IVolume, string, Func<string>, T> work)
     {
         int initialized = CoInitializeEx(0, 0);
         if (initialized < 0 && initialized != unchecked((int)0x80010106)) Marshal.ThrowExceptionForHR(initialized);
@@ -65,7 +69,13 @@ public sealed class AudioEndpointSetting(bool mute) : IWindowsSetting
             Marshal.ThrowExceptionForHR(device.GetId(out string id));
             Guid volumeId = typeof(IVolume).GUID;
             Marshal.ThrowExceptionForHR(device.Activate(ref volumeId, 23, 0, out volumeObject));
-            return work((IVolume)volumeObject, id);
+            string CurrentId()
+            {
+                Marshal.ThrowExceptionForHR(((IEnumerator)enumeratorObject).GetDefaultAudioEndpoint(0, 1, out var current));
+                try { Marshal.ThrowExceptionForHR(current.GetId(out string value)); return value; }
+                finally { Marshal.ReleaseComObject(current); }
+            }
+            return work((IVolume)volumeObject, id, CurrentId);
         }
         finally
         {

@@ -63,7 +63,8 @@ public class DesktopExperienceTests : IDisposable
              new("office", Application: "word", Op: "replace", Find: big, Replace: big)], []));
         var steps = memory.All[0].Steps;
         Assert.All(steps, s => Assert.True(s.Length < 400, s.Length.ToString()));
-        Assert.Contains("curto", steps[0]);
+        Assert.DoesNotContain("curto", steps[0]); // parâmetros livres não pertencem ao modelo de execução
+        Assert.Contains("powershell", steps[0]);
         // Segredo fora de "text" (argumento, valor, find/replace): nada é guardado.
         Assert.False(memory.Remember("Configure o acesso do serviço de mapas", null, [new("powershell", Text: "param($a) $a", Arguments: ["token=abc123"])], []));
         Assert.False(memory.Remember("Grave a configuração do serviço de mapas", null, [new("registry", Op: "write", Path: @"HKCU\Software\X", Name: "V", Value: "senha 123")], []));
@@ -88,6 +89,24 @@ public class DesktopExperienceTests : IDisposable
         Assert.Equal(2, new DesktopExperience(_file).All.Count); // formato do arquivo igual: relido sem perda
     }
 
+    [Fact] public void TemplatesAreScopedAndCanBeCleared()
+    {
+        var memory = new DesktopExperience(_file);
+        const string request = "Abra o documento e salve";
+        string a = DesktopExperience.ScopeId("local", @"C:\project", null);
+        string b = DesktopExperience.ScopeId("api", @"C:\project", "first");
+        string c = DesktopExperience.ScopeId("api", @"C:\project", "second");
+        Assert.True(memory.Remember(request, "Notepad", NotepadSteps, [], a));
+        Assert.Single(memory.Recall(request, "Notepad", a));
+        Assert.Empty(memory.Recall(request, "Notepad", b));
+        Assert.NotEqual(b, c);
+        Assert.NotEqual(a, DesktopExperience.ScopeId("local", @"C:\other", null));
+        Assert.DoesNotContain("project", File.ReadAllText(_file));
+        memory.Clear();
+        Assert.Empty(memory.All);
+        Assert.Empty(new DesktopExperience(_file).All);
+    }
+
     [Fact] public async Task LoopRecallsOnFirstRoundAndRecordsOnlyVerifiedPaths()
     {
         var previous = DesktopAgentLoop.Memory;
@@ -98,7 +117,7 @@ public class DesktopExperienceTests : IDisposable
             string? firstSystem = null; int calls = 0;
             const string failing = "```winstatusbar-desktop\n{\"steps\":[{\"action\":\"keys\",\"keys\":\"Ctrl+O\"},{\"action\":\"paste\",\"text\":\"x\"}]}\n```";
             const string working = "```winstatusbar-desktop\n{\"steps\":[{\"action\":\"file\",\"op\":\"append\",\"path\":\"C:\\\\a\\\\b.txt\",\"text\":\"linha\"}],\"final\":\"Feito.\"}\n```";
-            await DesktopAgentLoop.RunAsync("Acrescente a linha no fim do arquivo b.txt pelo Bloco de Notas", AgentPrompt.Options.None,
+            await DesktopAgentLoop.RunAsync("Acrescente a linha no fim do arquivo b.txt pelo Bloco de Notas", AgentPrompt.Options.None with { ExperienceScope = "" },
                 (p, o, s, ct) => { if (++calls == 1) firstSystem = o.SystemPrompt; return Task.FromResult(new AgentPrompt.Result(calls == 1 ? failing : working, "s", null)); },
                 (r, ct) => Task.FromResult(r.Action switch
                 {
@@ -107,7 +126,7 @@ public class DesktopExperienceTests : IDisposable
                     _ => new DesktopActionResult("ok"),
                 }), _ => { }, CancellationToken.None);
             Assert.Contains("Caminhos que já deram certo", firstSystem);
-            var learned = memory.All.First(r => r.Request.StartsWith("Acrescente"));
+            var learned = memory.All.First(r => r.Steps.Any(s => s.Contains("\"op\":\"append\"")));
             Assert.DoesNotContain(learned.Steps, s => s.Contains("Ctrl+O")); // passos do lote que falhou ficam fora
             Assert.Contains(learned.Steps, s => s.Contains("\"op\":\"append\""));
             Assert.Contains(learned.Avoid, a => a.StartsWith("paste"));

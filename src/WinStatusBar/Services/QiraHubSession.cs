@@ -39,29 +39,56 @@ internal static class QiraHubSession
 
     private static readonly string SettingsFile = Path.Combine(Path.GetDirectoryName(StateFile)!, "qira-preferencias.json");
 
-    /// <summary>Guarda as preferências da pessoa no Qira e as regrava quando ele volta ao padrão de fábrica (ver QiraSettingsGuard).</summary>
-    private static async Task GuardSettingsAsync(Cdp cdp, CancellationToken ct)
+    /// <summary>Em segundo plano só observa. Uma perda aparente também pode ser um reset voluntário.</summary>
+    private static async Task<bool> GuardSettingsAsync(Cdp cdp, CancellationToken ct, bool confirmed = false)
     {
+        async Task<JsonObject?> Read() => QiraSettingsGuard.Groups(
+            await cdp.EvalAsync<string?>("window.__wsbQ.post('/Settings/GetConfig', {})", ct));
+
+        async Task<bool> Save(string payload)
+        {
+            string? reply = await cdp.EvalAsync<string?>($"window.__wsbQ.post('/Settings/SaveConfig', {JsonSerializer.Serialize(payload)})", ct);
+            if (reply is null) return false;
+            if (string.IsNullOrWhiteSpace(reply)) return true; // HTTP 204. Ainda exige a releitura.
+            var response = JsonNode.Parse(reply);
+            return response?["ErrorCode"]?.ToString() is null or "0" && response?["Success"]?.ToString() is not ("false" or "False");
+        }
+
         try
         {
-            string? body = await cdp.EvalAsync<string?>("window.__wsbQ.post('/Settings/GetConfig', {})", ct);
-            if (QiraSettingsGuard.Groups(body) is not { } current) return;
-            System.Text.Json.Nodes.JsonObject? remembered = null;
-            try { if (File.Exists(SettingsFile)) remembered = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(SettingsFile)) as System.Text.Json.Nodes.JsonObject; } catch { }
-            switch (QiraSettingsGuard.Decide(current, remembered))
+            if (await Read() is not { } current) return false;
+            JsonObject? remembered = File.Exists(SettingsFile) ? JsonNode.Parse(File.ReadAllText(SettingsFile)) as JsonObject : null;
+            if (confirmed)
             {
-                case QiraSettingsGuard.Action.Remember:
-                    File.WriteAllText(SettingsFile, current.ToJsonString());
-                    break;
-                case QiraSettingsGuard.Action.Restore:
-                    string payload = JsonSerializer.Serialize(QiraSettingsGuard.SavePayload(remembered!));
-                    await cdp.EvalAsync<string?>($"window.__wsbQ.post('/Settings/SaveConfig', {payload})", ct);
-                    App.Log("Qira: preferências tinham voltado ao padrão; regravadas pela barra");
-                    break;
+                if (remembered is null || !await QiraSettingsGuard.TryRestoreAsync(current, remembered, confirmed, Save, Read)) return false;
+                App.Log("Qira: restauração de preferências confirmada pela releitura.");
+                return true;
             }
+            if (QiraSettingsGuard.Decide(current, remembered) == QiraSettingsGuard.Action.Remember)
+                File.WriteAllText(SettingsFile, current.ToJsonString());
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception ex) { App.Log("Qira: preferências: " + ex.Message); }
+        catch (Exception ex) { App.Log("Qira: preferências: " + ex.GetType().Name); }
+        return false;
+    }
+
+    public static async Task<bool> RestoreSettingsAsync()
+    {
+        if (!await Gate.WaitAsync(0)) return false;
+        try
+        {
+            using var turn = await QiraSharedTurn.AcquireAsync(TimeSpan.Zero, CancellationToken.None);
+            if (turn is null || ReadState() is not { } state) return false;
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var hubs = HubProcesses();
+            bool ours = hubs.Any(p => p.Id == state.Pid);
+            foreach (var p in hubs) p.Dispose();
+            if (!ours || await PageUrlAsync(state.Port, limit.Token) is not { } url) return false;
+            using var cdp = await Cdp.ConnectAsync(url, limit.Token);
+            return await cdp.EvalAsync<bool>(SetupJs, limit.Token) && await GuardSettingsAsync(cdp, limit.Token, confirmed: true);
+        }
+        catch { return false; }
+        finally { Gate.Release(); }
     }
 
     private static readonly string QuotaFile = Path.Combine(Path.GetDirectoryName(StateFile)!, "qira-quota.json");
@@ -494,12 +521,18 @@ internal static class QiraHubSession
     // Instalado na página do Hub; idempotente. Usa a ponte oficial (window.chrome.webview + quantumapp.locallenovo).
     private const string SetupJs = """
         (() => {
-          if (window.__wsbQ) return true;
+          const postChecked = async (path, data) => {
+            const body = JSON.stringify({ MessageId: crypto.randomUUID(), Timestamp: Date.now(), MessageSource: '', Data: data || {} });
+            const r = await fetch('https://quantumapp.locallenovo' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return await r.text();
+          };
+          if (window.__wsbQ) { window.__wsbQ.post = postChecked; return true; }
           const wv = window.chrome && window.chrome.webview; if (!wv) return false;
           const listeners = new Map();
           wv.addEventListener('message', e => { const d = e.data; const f = d && d.MessageId && listeners.get(d.MessageId); if (f) f(d); });
           const body = (mid, data) => JSON.stringify({ MessageId: mid, Timestamp: Date.now(), MessageSource: '', Data: data || {} });
-          const post = async (path, data) => { const r = await fetch('https://quantumapp.locallenovo' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body(crypto.randomUUID(), data) }); return await r.text(); };
+          const post = postChecked;
           const linked = (path, data, ms) => new Promise(res => {
             const mid = crypto.randomUUID();
             const t = setTimeout(() => { listeners.delete(mid); res(null); }, ms || 8000);

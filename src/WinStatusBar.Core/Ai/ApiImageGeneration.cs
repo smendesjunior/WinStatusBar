@@ -6,47 +6,61 @@ using System.Text.RegularExpressions;
 
 namespace WinStatusBar.Core.Ai;
 
-/// <summary>
-/// Geração de imagem pelas APIs que têm endpoint oficial de imagens (OpenAI e xAI/Grok, /images/generations).
-/// Usada quando o pedido da conversa é claramente de imagem; o arquivo fica na pasta de mídia da barra.
-/// </summary>
+/// <summary>Geração de imagens pelas APIs oficiais, somente para pedidos diretos da pessoa.</summary>
 public static class ApiImageGeneration
 {
+    private const RegexOptions MatchOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly Regex Request = new(
-        @"\b(gere|gera|crie|cria|criar|gerar|desenhe|desenha|desenhar|fa[cç]a|fazer|ilustre|generate|create|draw|make|paint|pinte)\b[^.?!\n]{0,60}\b(imagem|imagens|image|images|ilustra[cç][aã]o|desenho|foto|picture|logo|logotipo|arte|pintura|wallpaper|papel de parede)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        @"\A(?:(?:por favor|please)[ ,]+)?(?:gere|gera|crie|cria|criar|gerar|desenhe|desenha|desenhar|fa[cç]a|fazer|ilustre|generate|create|draw|make|paint|pinte)\s+" +
+        @"(?:(?:um|uma|a|an|the|o|as|os|umas|uns|1)\s+)?(?:imagem|imagens|image|images|ilustra[cç][aã]o|desenho|foto|picture|logo|logotipo|arte|pintura|wallpaper|papel de parede)\b",
+        MatchOptions);
+    private static readonly Regex Ambiguous = new(
+        @"[\r\n?;“”«»""\x60]|\b(?:n[aã]o|nunca|exemplo|exemplos|explique|analise|traduzir|traduza|prompt|anex[ao]|somente texto|not|never|example|explain|translate|instead|attached)\b",
+        MatchOptions);
 
-    public static bool IsImageRequest(string prompt) => Request.IsMatch(prompt);
+    public static bool IsImageRequest(string prompt)
+    {
+        string text = QiraBridge.StripBarHints(prompt).Trim();
+        return text.Length <= 4096 && Request.IsMatch(text) && !Ambiguous.IsMatch(text);
+    }
 
-    /// <summary>Modelo de imagem do provedor (null quando a API não tem geração de imagem conhecida).</summary>
     public static string? ImageModel(string baseUrl)
-        => baseUrl.Contains("api.openai.com", StringComparison.OrdinalIgnoreCase) ? "gpt-image-1"
-         : baseUrl.Contains("api.x.ai", StringComparison.OrdinalIgnoreCase) ? "grok-2-image"
-         : null;
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var url) || url.Scheme != "https" || !url.IsDefaultPort ||
+            url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0 || url.AbsolutePath is not ("/v1" or "/v1/"))
+            return null;
+        return url.IdnHost switch { "api.openai.com" => "gpt-image-1", "api.x.ai" => "grok-2-image", _ => null };
+    }
 
     public static async Task<string?> GenerateAsync(HttpClient http, string baseUrl, string key, string prompt, CancellationToken ct)
     {
         string? model = ImageModel(baseUrl);
-        if (model is null) return null;
-        var body = new JsonObject { ["model"] = model, ["prompt"] = prompt, ["n"] = 1 };
+        if (model is null || !IsImageRequest(prompt)) return null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(4));
+        ct = timeout.Token;
+        var body = new JsonObject { ["model"] = model, ["prompt"] = QiraBridge.StripBarHints(prompt).Trim(), ["n"] = 1 };
         if (model.StartsWith("grok", StringComparison.Ordinal)) body["response_format"] = "b64_json";
-        using var req = new HttpRequestMessage(HttpMethod.Post, baseUrl.TrimEnd('/') + "/images/generations")
+        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(new Uri(baseUrl), "/v1/images/generations"))
         { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        using var resp = await http.SendAsync(req, ct);
-        string text = await resp.Content.ReadAsStringAsync(ct);
+        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var stream = await resp.Content.ReadAsStreamAsync(ct);
+        const int jsonLimit = 4 * ((ChatMedia.ImageLimit + 2) / 3) + 65536;
+        byte[] json = await ChatMedia.ReadBoundedAsync(stream, resp.Content.Headers.ContentLength, resp.IsSuccessStatusCode ? jsonLimit : 65536, ct);
         if (!resp.IsSuccessStatusCode)
-            throw new InvalidOperationException("A API recusou a geração de imagem (HTTP " + (int)resp.StatusCode + "): " + Shorten(text));
-        using var doc = JsonDocument.Parse(text);
+            throw new InvalidOperationException("A API recusou a geração de imagem (HTTP " + (int)resp.StatusCode + "): " + Shorten(Encoding.UTF8.GetString(json)));
+        using var doc = JsonDocument.Parse(json);
         var item = doc.RootElement.GetProperty("data")[0];
-        byte[] bytes;
-        if (item.TryGetProperty("b64_json", out var b) && b.GetString() is { Length: > 0 } b64) bytes = Convert.FromBase64String(b64);
-        else if (item.TryGetProperty("url", out var u) && u.GetString() is { Length: > 0 } url) bytes = await http.GetByteArrayAsync(url, ct);
-        else return null;
-        Directory.CreateDirectory(GeneratedImage.MediaFolder);
-        string path = Path.Combine(GeneratedImage.MediaFolder, $"api-{DateTime.Now:yyyyMMdd-HHmmss}.png");
-        await File.WriteAllBytesAsync(path, bytes, ct);
-        return GeneratedImage.Markdown(path);
+        ChatMedia media;
+        if (item.TryGetProperty("b64_json", out var b) && b.ValueKind == JsonValueKind.String && b.TryGetBytesFromBase64(out var data))
+            media = await ChatMedia.ValidateAsync(data, null, false, ct);
+        else if (item.TryGetProperty("url", out var u) && Uri.TryCreate(u.GetString(), UriKind.Absolute, out var url) &&
+            (url.IdnHost == req.RequestUri!.IdnHost || url.IdnHost.EndsWith(".oaiusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+                url.IdnHost == "oaidalleapiprodscus.blob.core.windows.net"))
+            media = await ChatMedia.DownloadAsync(url, ct);
+        else throw new InvalidDataException("A API não entregou uma imagem reconhecida.");
+        return await media.SaveAsync("api", ct);
     }
 
     private static string Shorten(string s) => s.Length > 300 ? s[..300] + "…" : s;

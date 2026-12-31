@@ -7,7 +7,10 @@ namespace WinStatusBar.Core.Ai.Codex.ApiResume;
 public enum ExecEventKind { ThreadStarted, TurnStarted, Status, AgentMessage, Warning, TurnCompleted, TurnFailed, Error, Other }
 
 /// <summary>Um evento do codex exec --json traduzido: tipo, texto curto (ou a mensagem/erro) e uso do turno.</summary>
-public sealed record ExecEvent(ExecEventKind Kind, string? Text = null, TokenUsage? Usage = null);
+public sealed record ExecEvent(ExecEventKind Kind, string? Text = null, TokenUsage? Usage = null)
+{
+    public string? TurnId { get; init; }
+}
 
 /// <summary>Traduz os eventos --json do codex exec (gravados em events.jsonl) em linhas curtas em português.</summary>
 public static class CodexExecEvents
@@ -29,12 +32,12 @@ public static class CodexExecEvents
             switch (CodexParsers.Str(root, "type"))
             {
                 case "thread.started": return new(ExecEventKind.ThreadStarted, CodexParsers.Str(root, "thread_id"));
-                case "turn.started": return new(ExecEventKind.TurnStarted);
+                case "turn.started": return new(ExecEventKind.TurnStarted) { TurnId = CodexParsers.Str(root, "turn_id") };
                 case "turn.completed":
                     return new(ExecEventKind.TurnCompleted, null,
-                        root.TryGetProperty("usage", out var usage) ? CodexParsers.Tokens(usage) ?? new TokenUsage(0, 0, 0, 0) : null);
+                        root.TryGetProperty("usage", out var usage) ? CodexParsers.Tokens(usage) ?? new TokenUsage(0, 0, 0, 0) : null) { TurnId = CodexParsers.Str(root, "turn_id") };
                 case "turn.failed":
-                    return new(ExecEventKind.TurnFailed, root.TryGetProperty("error", out var err) ? CodexParsers.Str(err, "message") ?? err.ToString() : null);
+                    return new(ExecEventKind.TurnFailed, root.TryGetProperty("error", out var err) ? CodexParsers.Str(err, "message") ?? err.ToString() : null) { TurnId = CodexParsers.Str(root, "turn_id") };
                 case "error":
                     return Error(CodexParsers.Str(root, "message"));
                 case "item.started":
@@ -70,32 +73,64 @@ public static class CodexExecEvents
         }
     }
 
-    /// <summary>Eventos das linhas completas a partir de <paramref name="offset"/>; uma última linha sem '\n' fica para a próxima leitura.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ApiResumeJob, JsonlCursor> Readers = new();
+
+    /// <summary>Um cursor por execução. Ao reabrir a barra não há identidade salva: relê os eventos
+    /// antes de avançar. A leitura final, para classificar o desfecho, continua independente.</summary>
+    internal static IReadOnlyList<ExecEvent> ReadNew(string path, ApiResumeJob job)
+    {
+        void Reset()
+        {
+            Readers.Remove(job);
+            job.EventsOffset = 0;
+            job.Detail = job.Summary = job.ApiTurnId = null;
+            job.TurnStarted = false;
+        }
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (Readers.TryGetValue(job, out var previous)
+                && (previous.CompleteOffset != job.EventsOffset || previous.Position?.Matches(file) == false))
+                Reset();
+            var cursor = Readers.GetValue(job, _ => new JsonlCursor());
+            var events = new List<ExecEvent>();
+            cursor.Read(file, bytes => events.Add(Parse(Encoding.UTF8.GetString(bytes.Span))));
+            job.EventsOffset = cursor.CompleteOffset;
+            return events;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (Readers.TryGetValue(job, out _)) Reset();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Readers.Remove(job); }
+        return [];
+    }
+
+    // A sobrecarga por deslocamento também é usada para conferir o arquivo inteiro no fim da execução.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsonlPosition> Positions = new(StringComparer.OrdinalIgnoreCase);
     public static IReadOnlyList<ExecEvent> ReadNew(string path, long offset, out long newOffset)
     {
         newOffset = offset;
-        var events = new List<ExecEvent>();
         try
         {
-            if (!File.Exists(path)) return events;
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (offset > fs.Length) offset = 0;
-            fs.Position = offset;
-            var bytes = new byte[fs.Length - offset];
-            fs.ReadExactly(bytes);
-            int start = 0;
-            for (int i = 0; i < bytes.Length; i++)
-            {
-                if (bytes[i] != (byte)'\n') continue;
-                string line = Encoding.UTF8.GetString(bytes, start, i - start).TrimEnd('\r');
-                if (line.Length > 0) events.Add(Parse(line));
-                start = i + 1;
-            }
-            newOffset = offset + start;
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (offset < 0 || offset > file.Length || offset > 0 && Positions.TryGetValue(path, out var saved)
+                && saved.Offset == offset && !saved.Matches(file)) offset = 0;
+            var cursor = new JsonlCursor(offset == 0 ? null : JsonlPosition.Capture(file, offset));
+            var events = new List<ExecEvent>();
+            cursor.Read(file, bytes => events.Add(Parse(Encoding.UTF8.GetString(bytes.Span))));
+            newOffset = cursor.CompleteOffset;
+            if (Positions.Count >= 256) Positions.Clear();
+            Positions[path] = JsonlPosition.Capture(file, newOffset);
+            return events;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        return events;
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            Positions.TryRemove(path, out _);
+            newOffset = 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return [];
     }
 
     public static bool IsWriterConflict(string? stderr) =>

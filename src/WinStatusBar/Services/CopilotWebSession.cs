@@ -70,8 +70,8 @@ internal static class CopilotWebSession
                 _visible = new(monitor.Work.Left + (monitor.Work.Width - w) / 2, monitor.Work.Top + (monitor.Work.Height - h) / 2, w, h);
             }
             if (File.Exists(App.IconPath)) window.AppWindow.SetIcon(App.IconPath);
-            window.AppWindow.Closing += (sender, e) => { e.Cancel = true; _interactive = false; SetNoActivate(window, true); sender.Hide(); sender.IsShownInSwitchers = false; _ = DetectAsync(); Idle.Restart(_ui); };
-            window.Closed += (_, _) => { _window = null; _web = null; };
+            window.AppWindow.Closing += (sender, e) => { if (_window != window) return; e.Cancel = true; _interactive = false; SetNoActivate(window, true); sender.Hide(); sender.IsShownInSwitchers = false; _ = DetectAsync(); Idle.Restart(_ui); };
+            window.Closed += (_, _) => { if (_window == window) { _window = null; _web = null; } };
             _window = window; _web = web;
             // Fora de todas as telas, sem ativar: o WebView2 precisa de um hospedeiro XAML carregado.
             window.AppWindow.IsShownInSwitchers = false;
@@ -138,12 +138,22 @@ internal static class CopilotWebSession
 
     public static Task SignOutAsync() => OnUi(async () =>
     {
-        var web = await EnsureAsync(false);
-        await web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
-        web.CoreWebView2.Navigate("about:blank");
-        Save(new(false, null, null));
-        Idle.Restart(_ui);
-        return true;
+        if (!await Gate.WaitAsync(0)) throw new InvalidOperationException("Aguarde o fim da resposta antes de sair.");
+        try
+        {
+            if (_interactive) throw new InvalidOperationException("Feche a janela de login antes de sair.");
+            // O leitor e o chat usam o mesmo perfil. Fechar a página do chat antes da única limpeza.
+            var window = _window;
+            var web = _web;
+            _window = null; _web = null; _activeSession = null;
+            web?.Close();
+            window?.Close();
+            await MicrosoftCreditsSession.SignOutAsync();
+            File.Delete(StateFile);
+            _account = new(false, null, null);
+            return true;
+        }
+        finally { Gate.Release(); }
     });
 
     // ---------------------------------------------------------------- scripts da página (somente leitura/escrita no DOM)
@@ -205,8 +215,10 @@ internal static class CopilotWebSession
     {
         try
         {
-            if (_web?.CoreWebView2 is null) return false;
-            var r = await EvalAsync(_web, Probe);
+            var web = _web;
+            if (web?.CoreWebView2 is null) return false;
+            var r = await EvalAsync(web, Probe);
+            if (_web != web) return false;
             bool signed = r.GetProperty("input").GetBoolean() && !r.GetProperty("signIn").GetBoolean();
             string? email = r.TryGetProperty("email", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
             if (signed != _account.SignedIn || email is not null && email != _account.Email) Save(new(signed, _account.Name, email ?? _account.Email));
@@ -401,12 +413,12 @@ internal static class CopilotWebSession
                     App.Log($"Copilot da barra: resposta concluída · mídia {media.Count} · {text.Length} caracteres");
                     if (media.Count > 0)
                     {
-                        string saved = await WebMediaCapture.SaveAsync(web, media, "copilot", ct);
+                        string saved = await WebMediaCapture.SaveAsync(web.CoreWebView2, media, "copilot", ct);
                         if (saved.Length > 0) { text = (text + "\n\n" + saved).Trim(); onText(text); }
-                        else await WebMediaCapture.DumpAsync(web, "copilot");
+                        else await WebMediaCapture.DumpAsync(web.CoreWebView2, "copilot");
                     }
                     else if (System.Text.RegularExpressions.Regex.IsMatch(text, @"\b(imagem|image|vídeo|video|ilustração)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-                        await WebMediaCapture.DumpAsync(web, "copilot");
+                        await WebMediaCapture.DumpAsync(web.CoreWebView2, "copilot");
                     _activeSession = session;
                     return new(text, session, null);
                 }

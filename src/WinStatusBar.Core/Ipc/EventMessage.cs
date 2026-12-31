@@ -9,9 +9,9 @@ namespace WinStatusBar.Core.Ipc;
 /// </summary>
 public sealed class EventMessage
 {
-    [JsonPropertyName("v")] public int Version { get; set; } = 1;
-    [JsonPropertyName("src")] public string Source { get; set; } = "claude";
-    [JsonPropertyName("kind")] public string Kind { get; set; } = "hook"; // hook | statusline
+    [JsonRequired, JsonPropertyName("v")] public int Version { get; set; } = 1;
+    [JsonRequired, JsonPropertyName("src")] public string Source { get; set; } = "claude";
+    [JsonRequired, JsonPropertyName("kind")] public string Kind { get; set; } = "hook"; // hook | statusline
     [JsonPropertyName("event")] public string? Event { get; set; }
     [JsonPropertyName("sid")] public string? SessionId { get; set; }
     [JsonPropertyName("cwd")] public string? Cwd { get; set; }
@@ -33,10 +33,18 @@ public sealed class EventMessage
     [JsonPropertyName("rl5r")] public long? FiveHourResetsAt { get; set; }
     [JsonPropertyName("rl7")] public double? SevenDayUsed { get; set; }
     [JsonPropertyName("rl7r")] public long? SevenDayResetsAt { get; set; }
-    [JsonPropertyName("ts")] public long Timestamp { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    [JsonRequired, JsonPropertyName("ts")] public long Timestamp { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    internal bool IsValid(DateTimeOffset now) =>
+        Version == 1 && Source == "claude" && !string.IsNullOrWhiteSpace(SessionId)
+        && Timestamp > 0 && Timestamp <= now.ToUnixTimeMilliseconds() + 300_000
+        && (Progress is null or (>= 0 and <= 100)) && (ContextUsedPercent is null or (>= 0 and <= 100))
+        && (Kind == "statusline" && Event == "StatusLine"
+            || Kind == "hook" && Array.IndexOf(Integration.ClaudeSettingsMerger.HookEvents, Event) >= 0);
 }
 
 [JsonSerializable(typeof(EventMessage))]
+[JsonSerializable(typeof(EventMessage[]))]
 [JsonSourceGenerationOptions(DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 public partial class EventMessageContext : JsonSerializerContext;
 

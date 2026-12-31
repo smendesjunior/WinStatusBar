@@ -9,7 +9,11 @@ using WinStatusBar.Core.Ai;
 
 namespace WinStatusBar.ExecutorExpansion;
 
-public sealed record NetworkMapping(string Drive, string Remote, bool Connected, bool Persistent);
+public sealed record NetworkMapping(string Drive, string Remote, bool Connected, bool Persistent)
+{
+    // Remote é a conexão ativa, ou o perfil quando desconectada. Um perfil diferente nunca torna a conexão persistente.
+    public string? RememberedRemote { get; init; } = Persistent ? Remote : null;
+}
 public interface INetworkBackend
 {
     IReadOnlyList<NetworkMapping> List();
@@ -34,17 +38,47 @@ public sealed class NetworkMappings(INetworkBackend backend, nint owner = 0, Fun
             throw new ArgumentException("Informe UNC absoluto \\\\servidor\\compartilhamento.");
         return remote.TrimEnd('\\');
     }
-    public DesktopActionResult Execute(DesktopActionRequest r)
+    public DesktopActionResult Execute(DesktopActionRequest r, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         if (r.Text is not null || r.Arguments is not null || r.Value is not null)
             return Failure("Credenciais/dados livres não são aceitos. Use format:prompt para o diálogo nativo.");
         if (r.Op == "network_list") return Ok(System.Text.Json.JsonSerializer.Serialize(backend.List()));
         string drive = Drive(r.Name);
-        var current = backend.List().SingleOrDefault(x => x.Drive.Equals(drive, StringComparison.OrdinalIgnoreCase));
+        NetworkMapping? ReadDrive()
+        {
+            ct.ThrowIfCancellationRequested();
+            var row = backend.List().SingleOrDefault(x => x.Drive.Equals(drive, StringComparison.OrdinalIgnoreCase));
+            ct.ThrowIfCancellationRequested();
+            return row;
+        }
+        var current = ReadDrive();
+        if (current?.RememberedRemote is { } remembered && !Same(remembered, current.Remote))
+            return Failure("A conexão ativa e o perfil salvo apontam para destinos diferentes. Nenhuma alteração foi feita.");
+        bool Confirmed(NetworkMapping? row, string expected, bool remember) =>
+            row is { Connected: true } && Same(row.Remote, expected) && row.Persistent == remember
+            && (remember ? row.RememberedRemote is { } profile && Same(profile, expected) : row.RememberedRemote is null);
+
+        DesktopActionResult Change(Func<int> perform, Func<NetworkMapping?, DesktopActionResult> verify)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                int code = perform();
+                ct.ThrowIfCancellationRequested();
+                if (code != 0) return Error(code);
+                var result = verify(ReadDrive());
+                ct.ThrowIfCancellationRequested();
+                return result;
+            }
+            catch (Exception)
+            {
+                return DesktopStatus.Unconfirmed("A chamada de rede começou, mas não foi possível confirmar o estado final.");
+            }
+        }
         bool persistent = r.Scope == "persistent";
         if (r.Scope is not (null or "session" or "persistent") || r.Format is not (null or "prompt"))
             return Failure("scope deve ser session/persistent; format só aceita prompt.");
-        int code;
         switch (r.Op)
         {
             case "network_map":
@@ -57,22 +91,19 @@ public sealed class NetworkMappings(INetworkBackend backend, nint owner = 0, Fun
                         : Failure("Destino já conectado, mas persistência difere. Não foi alterada silenciosamente.");
                 if (current is not null && current.Persistent != persistent)
                     return Failure("Perfil existente tem persistência diferente. Revise o perfil antes de reconectar.");
-                code = backend.Connect(drive, remote, persistent, r.Format == "prompt", owner);
-                if (code != 0) return Error(code);
-                var after = backend.List().SingleOrDefault(x => x.Drive.Equals(drive, StringComparison.OrdinalIgnoreCase));
-                return after is { Connected: true } && Same(after.Remote, remote) && after.Persistent == persistent
-                    ? CheckAccess(drive, "Mapeamento e persistência conferidos: " + drive)
-                    : Uncertain("Windows aceitou a conexão, mas o estado final não foi confirmado.");
+                return Change(() => backend.Connect(drive, remote, persistent, r.Format == "prompt", owner),
+                    after => Confirmed(after, remote, persistent)
+                        ? CheckAccess(drive, "Mapeamento e persistência conferidos: " + drive)
+                        : Uncertain("Windows aceitou a conexão, mas o estado final não foi confirmado."));
             }
             case "network_reconnect":
                 if (current is null || !current.Persistent) return Failure("Não há perfil persistente nessa unidade.");
                 if (r.Path is null || !Same(Remote(r.Path), current.Remote)) return Failure("Destino do perfil não confere com path.");
                 if (current.Connected) return CheckAccess(drive, "Unidade já conectada.");
-                code = r.Format == "prompt"
-                    ? backend.Connect(drive, current.Remote, true, true, owner) : backend.Restore(drive, owner);
-                if (code != 0) return Error(code);
-                return backend.List().Any(x => x.Drive == drive && x.Connected && Same(x.Remote, current.Remote))
-                    ? CheckAccess(drive, "Reconexão conferida.") : Uncertain("Reconexão não confirmada.");
+                return Change(() => r.Format == "prompt"
+                    ? backend.Connect(drive, current.Remote, true, true, owner) : backend.Restore(drive, owner),
+                    after => Confirmed(after, current.Remote, true)
+                        ? CheckAccess(drive, "Reconexão conferida.") : Uncertain("Reconexão ou perfil não confirmado."));
             case "network_access":
                 if (current is not { Connected: true } || r.Path is null || !Same(Remote(r.Path), current.Remote))
                     return Failure("Unidade não conectada ou destino não confere com path.");
@@ -81,12 +112,18 @@ public sealed class NetworkMappings(INetworkBackend backend, nint owner = 0, Fun
                 if (current is null) return Ok("Unidade já está sem conexão ou perfil.");
                 if (r.Path is null || !Same(Remote(r.Path), current.Remote)) return Failure("Destino atual não confere com path.");
                 // Never force-close files or connections. scope=persistent explicitly removes remembered profile.
-                code = backend.Disconnect(drive, persistent);
-                if (code != 0) return Error(code);
-                var remaining = backend.List().SingleOrDefault(x => x.Drive == drive);
-                return remaining?.Connected != true && (!persistent || remaining is null)
-                    ? Ok(persistent ? "Conexão e perfil removidos; arquivos abertos não foram forçados." : "Conexão encerrada; perfil preservado.")
-                    : Uncertain("Desconexão ou remoção do perfil não confirmada.");
+                if (!persistent && !current.Connected) return Ok("A sessão já está desconectada. Perfil preservado.");
+                return Change(() => backend.Disconnect(drive, persistent), remaining =>
+                {
+                    if (persistent || current.RememberedRemote is null)
+                        return remaining is null
+                            ? Ok(persistent ? "Conexão e perfil removidos." : "Conexão encerrada. Não havia perfil salvo.")
+                            : Uncertain("Desconexão ou remoção do perfil não confirmada.");
+                    return remaining is { Connected: false, Persistent: true, RememberedRemote: { } profile }
+                        && Same(profile, current.RememberedRemote) && Same(remaining.Remote, profile)
+                        ? Ok("Conexão encerrada. Perfil preservado.")
+                        : Uncertain("Não foi possível confirmar a preservação do perfil original.");
+                });
             default: return Failure("Operação de mapeamento desconhecida.");
         }
     }
@@ -145,6 +182,11 @@ public sealed class WindowsNetworkBackend : INetworkBackend
     [DllImport("mpr.dll", CharSet = CharSet.Unicode)] private static extern int WNetGetConnectionW(string local, StringBuilder remote, ref int length);
     [DllImport("mpr.dll", CharSet = CharSet.Unicode)] private static extern int WNetCancelConnection2W(string local, int flags, [MarshalAs(UnmanagedType.Bool)] bool force);
     [DllImport("mpr.dll", CharSet = CharSet.Unicode)] private static extern int WNetRestoreConnectionW(nint hwnd, string device, [MarshalAs(UnmanagedType.Bool)] bool useUi);
+    internal static NetworkMapping WithConnection(string drive, string active, string? remembered) =>
+        new(drive, active, true, remembered is not null &&
+            active.TrimEnd('\\').Equals(remembered.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        { RememberedRemote = remembered };
+
     public IReadOnlyList<NetworkMapping> List()
     {
         var rows = new Dictionary<string, NetworkMapping>(StringComparer.OrdinalIgnoreCase);
@@ -160,7 +202,7 @@ public sealed class WindowsNetworkBackend : INetworkBackend
         {
             string drive = c + ":"; int length = 32768; var buffer = new StringBuilder(length);
             int code = WNetGetConnectionW(drive, buffer, ref length);
-            if (code == 0) rows[drive] = new(drive, buffer.ToString(), true, rows.ContainsKey(drive));
+            if (code == 0) rows[drive] = WithConnection(drive, buffer.ToString(), rows.GetValueOrDefault(drive)?.RememberedRemote);
             else if (code is not (2250 or 1201)) throw new Win32Exception(code);
         }
         return rows.Values.OrderBy(x => x.Drive).ToArray();

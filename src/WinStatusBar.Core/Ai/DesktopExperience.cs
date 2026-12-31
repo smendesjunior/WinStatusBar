@@ -6,12 +6,14 @@ using System.Text.RegularExpressions;
 namespace WinStatusBar.Core.Ai;
 
 /// <summary>Um caminho que já deu certo neste PC: o pedido, o app, os passos conferidos e o que falhou antes.</summary>
-public sealed record DesktopRecipe(string Request, string? App, string[] Steps, string[] Avoid, int Uses, DateTime LastUsed);
+public sealed record DesktopRecipe(string Request, string? App, string[] Steps, string[] Avoid, int Uses, DateTime LastUsed)
+{
+    public string Scope { get; init; } = "";
+}
 
 /// <summary>
-/// Registro pequeno de experiência do executor, comum a todas as IAs: guarda o que deu certo (e os desvios que falharam)
-/// e devolve os casos parecidos no próximo pedido, para a IA reaproveitar o caminho em vez de replanejar do zero.
-/// Fica só neste PC (arquivo local), limitado em tamanho, sem senhas nem textos longos.
+/// Modelos estruturais do executor, separados por destino e pasta. Apenas vocabulário conhecido, nunca parâmetros
+/// livres de uma execução anterior. A mesma redução vale na leitura de arquivos de versões anteriores.
 /// </summary>
 public sealed class DesktopExperience
 {
@@ -27,11 +29,28 @@ public sealed class DesktopExperience
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
     private static readonly Regex Sensitive = new(@"\b(senha|password|passwd|token|api[ _-]?key|chave de api|cart[aã]o|cvv|pin)\b", RegexOptions.IgnoreCase);
-    private static readonly HashSet<string> Stop = new(StringComparer.Ordinal)
+    private static readonly HashSet<string> Vocabulary = new(StringComparer.Ordinal)
     {
-        "de","do","da","dos","das","para","com","uma","um","que","por","no","na","nos","nas","em","ao","aos","os","as","e","o","a",
-        "me","meu","minha","depois","entao","pra","the","and","isso","esse","essa","este","esta","sem","mais","favor","por favor",
+        "abra","abrir","bloco","notas","linha","fim","inicio","texto","copie","cole","acrescente","substitua","digite","converta",
+        "documento","planilha","apresentacao","tabela","word","excel","powerpoint","pdf","relatorio","justifique","formate","salve",
+        "crie","arquivo","pasta","arquivos","pastas","lista","liste","mova","renomeie","compacte","extraia","imprima","envie",
+        "instale","execute","rode","script","programa","servico","janela","tela","captura","busque","localize","selecione",
+        "open","file","folder","append","copy","paste","save","close","window","create","rename","replace","format","print"
     };
+    private static readonly HashSet<string> Apps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Notepad","WINWORD","excel","powerpnt","explorer","msedge","chrome","mspaint","calc","word","powerpoint","outlook"
+    };
+    private static readonly HashSet<string> Operations = new(StringComparer.Ordinal)
+    {
+        "state","new","append","insert","write","replace","format","insert_image","save","save_as","export_pdf","close","draft",
+        "read","info","exists","search","list","mkdir","rename","copy","move","delete","create","extract","install","uninstall",
+        "start","stop","restart","minimize","maximize","restore","snap_left","snap_right","setting_read","setting_apply","recipe"
+    };
+    public static string ScopeId(string target, string? folder, string? account)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { target, folder, account }))));
+
     private readonly string _path;
     private readonly object _gate = new();
     private List<DesktopRecipe> _recipes;
@@ -43,43 +62,54 @@ public sealed class DesktopExperience
         catch { _recipes = []; } // arquivo corrompido não impede o executor; é reescrito no próximo acerto
         // Arquivo danificado pela metade (item nulo ou sem pedido/passos/desvios): só esses itens saem.
         _recipes.RemoveAll(r => r is null || r.Request is null || r.Steps is null || r.Avoid is null);
+        _recipes = _recipes.Select(Sanitize).Where(r => r.Steps.Length > 0).Take(MaxRecipes).ToList();
+    }
+
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            File.Delete(_path);
+            _recipes.Clear();
+            File.Delete(_path + ".tmp");
+        }
     }
 
     public IReadOnlyList<DesktopRecipe> All { get { lock (_gate) return _recipes.ToList(); } }
 
     /// <summary>Até 3 casos parecidos (palavras do pedido + mesmo app), do mais parecido para o menos.</summary>
-    public IReadOnlyList<DesktopRecipe> Recall(string request, string? app)
+    public IReadOnlyList<DesktopRecipe> Recall(string request, string? app, string scope = "")
     {
         var words = Words(Clean(request));
         if (words.Count == 0) return [];
         lock (_gate)
-            return _recipes.Select(r => (r, score: Similarity(words, Words(r.Request)) + (app is not null && string.Equals(app, r.App, StringComparison.OrdinalIgnoreCase) ? 0.1 : 0)))
+            return _recipes.Where(r => r.Scope == scope).Select(r => (r, score: Similarity(words, Words(r.Request)) + (app is not null && string.Equals(app, r.App, StringComparison.OrdinalIgnoreCase) ? 0.1 : 0)))
                 .Where(x => x.score >= MinSimilarity).OrderByDescending(x => x.score).ThenByDescending(x => x.r.Uses)
                 .Take(MaxRecalled).Select(x => x.r).ToList();
     }
 
     /// <summary>Grava (ou atualiza o caso parecido) depois de um pedido concluído e conferido.</summary>
-    public bool Remember(string request, string? app, IReadOnlyList<DesktopActionRequest> steps, IReadOnlyList<string> avoid)
+    public bool Remember(string request, string? app, IReadOnlyList<DesktopActionRequest> steps, IReadOnlyList<string> avoid, string scope = "")
     {
         request = Clean(request);
         if (Sensitive.IsMatch(request) || steps.Any(s => FreeText(s).Any(Sensitive.IsMatch))) return false;
         // Só os passos que fazem algo (observações e listas são diagnóstico, refeitos a cada vez).
-        var useful = steps.Where(s => s.Action is not ("context" or "observe" or "observe_foreground" or "list_windows" or "find" or "wait" or "clipboard_get")).ToList();
+        var useful = steps.Where(s => DesktopActionCatalog.Contains(s.Action) && s.Action is not ("context" or "observe" or "observe_foreground" or "list_windows" or "find" or "wait" or "clipboard_get")).ToList();
         if (useful.Count == 0 || useful.All(s => s.Action is "file" && s.Op is "read" or "info" or "exists" or "list")) return false;
-        app = AppFromSteps(useful) ?? app;
+        app = SafeApp(AppFromSteps(useful) ?? app);
         string[] lines = useful.Take(20).Select(Compact).ToArray();
-        string[] lessons = avoid.Distinct().Take(5).Select(a => Cut(a, 160)).ToArray();
-        string shortRequest = Cut(request.Trim(), 240);
+        string[] lessons = FailedActions(avoid);
         var words = Words(request);
+        string shortRequest = string.Join(" ", words);
         lock (_gate)
         {
-            int same = _recipes.FindIndex(r => string.Equals(r.App, app, StringComparison.OrdinalIgnoreCase) && Similarity(words, Words(r.Request)) >= 0.75);
+            int same = _recipes.FindIndex(r => r.Scope == scope && string.Equals(r.App, app, StringComparison.OrdinalIgnoreCase) && Similarity(words, Words(r.Request)) >= 0.75);
             if (same >= 0)
             {
                 var old = _recipes[same];
-                _recipes[same] = new(shortRequest, app, lines, lessons.Concat(old.Avoid).Distinct().Take(5).ToArray(), old.Uses + 1, DateTime.Now);
+                _recipes[same] = new(shortRequest, app, lines, lessons.Concat(old.Avoid).Distinct().Take(5).ToArray(), old.Uses + 1, DateTime.Now) { Scope = scope };
             }
-            else _recipes.Add(new(shortRequest, app, lines, lessons, 1, DateTime.Now));
+            else _recipes.Add(new(shortRequest, app, lines, lessons, 1, DateTime.Now) { Scope = scope });
             // Tamanho fixo: saem os menos usados e mais antigos.
             if (_recipes.Count > MaxRecipes)
                 _recipes = _recipes.OrderByDescending(r => r.Uses).ThenByDescending(r => r.LastUsed).Take(MaxRecipes).ToList();
@@ -99,10 +129,10 @@ public sealed class DesktopExperience
     public static string Format(IReadOnlyList<DesktopRecipe> recalled)
     {
         if (recalled.Count == 0) return "";
-        var sb = new StringBuilder("[Caminhos que já deram certo neste PC — use como atalho se servirem ao pedido atual; ajuste caminhos e textos]");
+        var sb = new StringBuilder("[Caminhos que já deram certo neste PC. Modelos de etapas sem parâmetros. Use apenas dados do pedido atual.]");
         foreach (var r in recalled)
         {
-            sb.Append("\n• Pedido parecido").Append(r.App is null ? "" : $" (app {r.App})").Append($", {r.Uses}× com sucesso: \"{r.Request}\"\n  passos: ")
+            sb.Append("\n• ").Append(r.App is null ? "" : $"(app {r.App}) ").Append($"{r.Uses}× com sucesso. Passos " )
               .Append(string.Join(" → ", r.Steps));
             if (r.Avoid.Length > 0) sb.Append("\n  evite (falhou antes): ").Append(string.Join("; ", r.Avoid));
         }
@@ -113,23 +143,33 @@ public sealed class DesktopExperience
     public static string? AppFromContext(string? context)
         => context is null ? null : Regex.Match(context, @"Janela (?:ativa|de origem|de cima[^:]*): (\S+)") is { Success: true } m ? m.Groups[1].Value : null;
 
-    /// <summary>Campos de texto livre de um passo (onde pode haver conteúdo do usuário): os mesmos que Compact encurta.</summary>
     private static IEnumerable<string> FreeText(DesktopActionRequest a)
-        => new[] { a.Text, a.Value, a.Find, a.Replace }.Concat(a.Arguments ?? []).OfType<string>();
+        => new[] { a.Text, a.Value, a.Find, a.Replace, a.Path, a.To, a.Url }.Concat(a.Arguments ?? []).OfType<string>();
+
+    private static string? SafeApp(string? app) => app is not null && Apps.TryGetValue(app, out var known) ? known : null;
+    private static string[] FailedActions(IEnumerable<string> avoid)
+        => avoid.OfType<string>().Select(a => a.Split(' ', 2)[0]).Where(DesktopActionCatalog.Contains).Distinct().Take(5).ToArray();
 
     private static string Compact(DesktopActionRequest a)
+        => JsonSerializer.Serialize(new { a.Action, Op = a.Op is not null && Operations.Contains(a.Op) ? a.Op : null,
+            Application = a.Action == "office" ? SafeApp(a.Application) : null }, StepJson);
+
+    private static DesktopRecipe Sanitize(DesktopRecipe old)
     {
-        var shortened = a with
+        var steps = new List<string>();
+        foreach (string line in old.Steps.OfType<string>().Take(20))
         {
-            Text = a.Text is null ? null : Cut(a.Text, 80), Values = a.Values is null ? null : [["…"]],
-            Arguments = a.Arguments?.Select(x => Cut(x ?? "", 80)).ToArray(),
-            Value = a.Value is null ? null : Cut(a.Value, 80), Find = a.Find is null ? null : Cut(a.Find, 80),
-            Replace = a.Replace is null ? null : Cut(a.Replace, 80),
-            Observation = a.Action == "system" && a.Op == "recipe" ? "novo GUID" : null, Window = 0, ExpectedPid = 0,
-        };
-        string json = JsonSerializer.Serialize(shortened, StepJson);
-        return json.Replace(",\"window\":0", "").Replace("\"window\":0,", "");
+            try
+            {
+                if (JsonSerializer.Deserialize<DesktopActionRequest>(line, StepJson) is { Action: { } action } step
+                    && DesktopActionCatalog.Contains(action)) steps.Add(Compact(step));
+            }
+            catch (JsonException) { }
+        }
+        return old with { Request = string.Join(" ", Words(old.Request)), App = SafeApp(old.App), Avoid = FailedActions(old.Avoid),
+            Steps = steps.ToArray(), Scope = old.Scope is { Length: 64 } scope && scope.All(Uri.IsHexDigit) ? scope : "" };
     }
+
     /// <summary>O pedido do usuário sem os acréscimos da barra (formato da resposta, contexto anexado: linha em branco + "[").</summary>
     private static string Clean(string request) { int cut = request.IndexOf("\n\n[", StringComparison.Ordinal); return (cut > 0 ? request[..cut] : request).Trim(); }
     /// <summary>App de fato operado: Office, ou o programa aberto/executado; null quando só houve arquivos/comandos.</summary>
@@ -140,7 +180,6 @@ public sealed class DesktopExperience
         var text = string.Join(" ", steps.Where(s => s.Action is "powershell" or "run").Select(s => (s.Text ?? "") + " " + s.Application));
         return Regex.Match(text, @"(?i)\b(notepad|winword|excel|powerpnt|explorer|msedge|chrome|mspaint|calc)(?:\.exe)?\b") is { Success: true } m ? m.Groups[1].Value.ToLowerInvariant() : null;
     }
-    private static string Cut(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
 
     private static HashSet<string> Words(string text)
     {
@@ -148,7 +187,7 @@ public sealed class DesktopExperience
         text = Regex.Replace(text, @"[A-Za-z]:\\\S*|\\\\\S*|https?://\S*", " ");
         string plain = new(text.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
         return Regex.Matches(plain.ToLowerInvariant(), @"[a-z][a-z0-9]{2,}")
-            .Select(m => m.Value).Where(w => !Stop.Contains(w)).ToHashSet(StringComparer.Ordinal);
+            .Select(m => m.Value).Where(Vocabulary.Contains).Take(40).ToHashSet(StringComparer.Ordinal);
     }
     private static double Similarity(HashSet<string> a, HashSet<string> b)
         => a.Count == 0 || b.Count == 0 ? 0 : (double)a.Intersect(b).Count() / a.Union(b).Count();

@@ -7,6 +7,23 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.16.3] - 2026-12-31 · build 20261231122903
+
+### Fixed
+
+- Desktop actions verify the approved file and protect the destination during replacement. Word insertions preserve selected text, and closing a document with unsaved edits is blocked.
+- Chat keeps replies tied to their conversation, marks incomplete responses and preserves conflicting copies in history. Media files are checked before opening.
+- API keys are scoped to the configured service and endpoint. Codex verifies the session and authorization before starting a paid resume.
+- Bars stay open on displays that remain connected. Network reporting distinguishes partial readings, missing responses and idle connections.
+- Fixed clipboard history, shortcut handling, process identification, usage indicators and update recovery.
+- The outer rainbow glow follows the outline and adjusts to dark backgrounds in apps such as Word and Edge. It stays visible throughout the animation and fades out before reaching the tabs or window title.
+
+## [2.16.1] - 2026-12-30 · build 20261231022258
+
+### Fixed
+
+- The rainbow glow follows the entire pill and extends over the title bar when switching windows. A single layer avoids a seam at the title bar, and the outline stays visible on near-black backgrounds such as Edge's tab strip.
+
 ## [2.16.0] - 2026-12-29 · build 20261230024153
 
 ### Added

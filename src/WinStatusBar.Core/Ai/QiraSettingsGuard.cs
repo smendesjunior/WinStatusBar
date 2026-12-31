@@ -6,7 +6,7 @@ namespace WinStatusBar.Core.Ai;
 /// <summary>
 /// O Qira 1.4 não grava em disco as preferências salvas em Configurações (idioma, voz, opções de inicialização…):
 /// ficam só na memória do Hub e voltam ao padrão de fábrica quando ele reabre. A barra guarda uma cópia das escolhas
-/// da pessoa e, se o Qira reaparecer com o padrão, regrava pela API oficial dele (Settings/SaveConfig).
+/// da pessoa e, se o Qira reaparecer com o padrão, permite restaurar mediante confirmação.
 /// Credenciais (grupo WakeWordCredentials) nunca são copiadas.
 /// </summary>
 public static class QiraSettingsGuard
@@ -30,10 +30,10 @@ public static class QiraSettingsGuard
             if (data is null || data.Count == 0) return null;
             var copy = new JsonObject();
             foreach (var (name, items) in data)
-                if (!Excluded.Contains(name) && items is JsonArray array) copy[name] = array.DeepClone();
+                if (!Excluded.Contains(name, StringComparer.OrdinalIgnoreCase) && items is JsonArray array) copy[name] = array.DeepClone();
             return copy.Count == 0 ? null : copy;
         }
-        catch (JsonException) { return null; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
     private static Dictionary<string, string?> General(JsonObject groups)
@@ -55,8 +55,37 @@ public static class QiraSettingsGuard
     /// <summary>Lembrar quando a pessoa mudou algo; restaurar quando o Qira voltou ao padrão e há escolhas guardadas.</summary>
     public static Action Decide(JsonObject current, JsonObject? remembered)
     {
+        if (!FactoryGeneral.Keys.All(General(current).ContainsKey)) return Action.None;
         if (!IsFactory(current)) return remembered is not null && JsonNode.DeepEquals(current, remembered) ? Action.None : Action.Remember;
-        return remembered is not null && !IsFactory(remembered) ? Action.Restore : Action.None;
+        if (remembered is null || IsFactory(remembered)) return Action.None;
+        // Um grupo alterado ou uma versão com outros campos não equivale à perda das preferências conhecidas.
+        if (current.Count != remembered.Count || current.Any(pair => pair.Key != "generalData"
+            && !JsonNode.DeepEquals(pair.Value, remembered[pair.Key]))) return Action.None;
+        if (current["generalData"] is not JsonArray fields || remembered["generalData"] is not JsonArray previous
+            || fields.Count != previous.Count || General(current).Count != fields.Count
+            || General(remembered).Count != previous.Count) return Action.None;
+        // Campos novos devem continuar iguais, inclusive seus metadados. Só substituímos os valores conhecidos.
+        var restored = WithPreferences(current, remembered);
+        return JsonNode.DeepEquals(restored, previous) ? Action.Restore : Action.None;
+    }
+
+    private static JsonArray WithPreferences(JsonObject current, JsonObject remembered)
+    {
+        var fields = current["generalData"]!.DeepClone().AsArray();
+        var values = General(remembered);
+        foreach (var field in fields.OfType<JsonObject>())
+            if (field["Key"]?.ToString() is { } key && FactoryGeneral.ContainsKey(key) && values.GetValueOrDefault(key) is { } value)
+                field["Value"] = value;
+        return fields;
+    }
+
+    public static async Task<bool> TryRestoreAsync(JsonObject current, JsonObject remembered, bool confirmed,
+        Func<string, Task<bool>> save, Func<Task<JsonObject?>> read)
+    {
+        if (!confirmed || Decide(current, remembered) != Action.Restore) return false;
+        var fields = new JsonObject { ["generalData"] = WithPreferences(current, remembered) };
+        if (!await save(SavePayload(fields))) return false;
+        return JsonNode.DeepEquals(await read(), remembered);
     }
 
     /// <summary>Corpo Data do SaveConfig, no formato da interface oficial (JSON em texto).</summary>

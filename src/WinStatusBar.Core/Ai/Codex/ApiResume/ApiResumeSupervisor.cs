@@ -35,6 +35,8 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     private readonly Dictionary<string, (int Failures, DateTimeOffset Next)> _checkRetries = new(StringComparer.Ordinal);
     /// <summary>O jobs.json existe mas não pôde ser lido: nada é gravado por cima dele até uma leitura dar certo.</summary>
     private bool _loadFailed;
+    private volatile bool _closing;
+    private static readonly TimeSpan QuotaMaxAge = TimeSpan.FromMinutes(15);
     private IReadOnlyList<ApiResumeJob> _published = [];
     private CancellationTokenSource? _loop;
     private Task? _loopTask;
@@ -56,8 +58,13 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
 
     internal static TimeSpan PollInterval(bool screenOn) => TimeSpan.FromSeconds(screenOn ? 2 : 10);
 
-    internal static QuotaGate Gate(QuotaSnapshot? quota, DateTimeOffset now) =>
-        quota?.Access?.Official != true ? QuotaGate.Unknown : quota.IsBlocked(now) ? QuotaGate.Blocked : QuotaGate.Back;
+    internal static QuotaGate Gate(QuotaSnapshot? quota, DateTimeOffset now)
+    {
+        if (quota?.Access is not { Official: true } access || quota.Error is not null ||
+            access.ObservedAt > now || now - access.ObservedAt > QuotaMaxAge) return QuotaGate.Unknown;
+        if (!quota.IsBlocked(now)) return QuotaGate.Back;
+        return quota.BlockedUntil(now) is { } reset && reset <= now ? QuotaGate.Unknown : QuotaGate.Blocked;
+    }
 
     // ---------------- pedidos da tela ----------------
 
@@ -65,6 +72,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     /// Turno inválido entra já bloqueado. Devolve quantas entraram.</summary>
     public int Enqueue(IReadOnlyList<QuotaStop> stops, bool parallel)
     {
+        if (_closing || !host.Enabled) return 0;
         int added = 0;
         lock (_lock)
         {
@@ -92,11 +100,44 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         return added;
     }
 
-    public void Stop(string id) => Post(() => StopAsync(id));
-    public void ForceKill(string id) => Post(() => { ForceKillNow(id); return Task.CompletedTask; });
+    // A intenção precisa sobreviver ao fechamento imediato da barra, mesmo antes da próxima volta do laço.
+    public void Stop(string id)
+    {
+        lock (_lock)
+        {
+            if (Find(id) is not { State: ApiResumeState.Starting or ApiResumeState.Running } job) return;
+            job.State = ApiResumeState.Stopping;
+            job.StopRequestedAt = job.UpdatedAt = host.Now;
+            job.Interrupts = 0;
+            Save(job);
+        }
+        Wake();
+    }
+
+    public void ForceKill(string id)
+    {
+        lock (_lock)
+        {
+            if (Find(id) is not { State: ApiResumeState.Stopping, ForceOffered: true } job) return;
+            job.ForceRequested = true;
+            Save(job);
+        }
+        Wake();
+    }
+
+    public void Acknowledge(string id)
+    {
+        lock (_lock)
+        {
+            if (Find(id) is not { IsFinished: true } job) return;
+            job.Dismissed = true;
+            Save(job);
+        }
+    }
+
     public void AllowWhenQuotaBack(string id) => Post(() =>
     {
-        if (Find(id) is { State: ApiResumeState.QuotaBackWaitingUser } job)
+        if (host.Enabled && Find(id) is { State: ApiResumeState.QuotaBackWaitingUser } job)
         {
             job.AllowWhenQuotaBack = true;
             job.State = ApiResumeState.Queued;
@@ -105,28 +146,33 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         }
         return Task.CompletedTask;
     });
-    public void RemoveFromQueue(string id) => Post(() =>
+    public void RemoveFromQueue(string id)
     {
-        if (Find(id) is { State: ApiResumeState.Queued or ApiResumeState.WaitingForApp or ApiResumeState.QuotaBackWaitingUser } job)
+        lock (_lock)
         {
+            if (Find(id) is not { State: ApiResumeState.Queued or ApiResumeState.WaitingForApp or ApiResumeState.QuotaBackWaitingUser } job) return;
             job.State = ApiResumeState.Removed;
             job.EndedAt = job.UpdatedAt = host.Now;
-            _waits.Remove(job.Id);
-            _checkRetries.Remove(job.Id);
             Save();
         }
-        return Task.CompletedTask;
-    });
+        Post(() =>
+        {
+            _waits.Remove(id);
+            _checkRetries.Remove(id);
+            return Task.CompletedTask;
+        });
+    }
     /// <summary>[Tentar de novo] e [Continuar de novo pela API]: só depois de Falhou ou Concluída; a conferência do registro decide.</summary>
     public void Retry(string id) => Post(() =>
     {
-        if (Find(id) is { State: ApiResumeState.Failed or ApiResumeState.Completed } job)
+        if (host.Enabled && Find(id) is { State: ApiResumeState.Failed or ApiResumeState.Completed, RetryUnsafe: false } job
+            && !Jobs.Any(other => other.ThreadId == job.ThreadId && !other.IsFinished))
         {
             ResetRun(job);
             _checkRetries.Remove(job.Id);
             job.State = ApiResumeState.Queued;
             job.EndedAt = null;
-            job.Notified = false;
+            job.Notified = job.Dismissed = job.AllowWhenQuotaBack = false;
             job.RefreshesDone = 0;
             job.EndedWhileBarClosed = false;
             job.CreatedAt = job.UpdatedAt = host.Now;
@@ -167,7 +213,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
                 var pending = _loadFailed
                     ? _jobs.Where(p => loaded.All(l => l.Id != p.Id && (l.ThreadId != p.ThreadId || l.IsFinished))).ToList()
                     : [];
-                _loadFailed = false;
+                _loadFailed = _closing = false;
                 _jobs.Clear();
                 _jobs.AddRange(loaded);
                 _jobs.AddRange(pending);
@@ -177,13 +223,18 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
             // Registro corrompido (posto de lado): as pastas são a única prova do que rodou, inclusive de uma continuação viva.
             if (!corrupt)
                 try { store.DeleteOrphanFolders(loaded); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            foreach (var result in loaded.Where(j => j.State is ApiResumeState.Completed or ApiResumeState.Failed or ApiResumeState.Stopped
+                && j.StartedAt is not null && !j.Dismissed && !j.Notified && now - j.EndedAt < TimeSpan.FromHours(24)))
+                NotifyResult(result, now);
             foreach (var job in loaded.Where(j => j.IsActive))
             {
                 try
                 {
-                    if (job.Pid is { } pid && job.ProcessCreatedAt is { } created && launcher.IsSame(pid, created))
-                        host.Log($"{Prefix}reconectado pid={pid} (barra reiniciada)");
-                    else
+                    var identity = Inspect(job);
+                    job.IdentityUnknown = identity == ProcessIdentity.Unknown;
+                    if (identity == ProcessIdentity.Same)
+                        host.Log($"{Prefix}reconectado pid={job.Pid} (barra reiniciada)");
+                    else if (identity == ProcessIdentity.Gone)
                     {
                         job.EndedWhileBarClosed = true;
                         await FinishAsync(job, now).ConfigureAwait(false);
@@ -221,6 +272,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     /// <summary>Para o laço e os timers e grava. Nunca encerra o codex.exe: a continuação segue rodando.</summary>
     public async Task ShutdownAsync()
     {
+        _closing = true;
         _loop?.Cancel();
         if (_loopTask is { } loop)
         {
@@ -255,7 +307,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     }
 
     private static string Signature(ApiResumeJob j) =>
-        $"{j.State}|{j.Detail}|{j.EventsOffset}|{j.TurnStarted}|{j.Tokens}|{j.Spend}|{j.Summary}|{j.ForceOffered}|{j.Interrupts}|{j.RefreshesDone}|{j.Reminders}";
+        $"{j.IdentityUnknown}|{j.State}|{j.Detail}|{j.EventsOffset}|{j.TurnStarted}|{j.Tokens}|{j.Spend}|{j.Summary}|{j.ForceOffered}|{j.Interrupts}|{j.RefreshesDone}|{j.Reminders}";
 
     private async Task StepAsync(ApiResumeJob job, DateTimeOffset now, CancellationToken ct)
     {
@@ -283,6 +335,8 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     /// <summary>A cota precisa estar bloqueada pela leitura oficial (ou liberada com "mesmo assim"); na fila, só a primeira anda.</summary>
     private bool MayAdvance(ApiResumeJob job, DateTimeOffset now)
     {
+        if (_closing || !host.Enabled || _loadFailed || job.State is not (ApiResumeState.Queued or ApiResumeState.WaitingForApp)
+            || Jobs.Any(j => j.IsActive && j.IdentityUnknown)) return false;
         var gate = Gate(host.CodexQuota, now);
         if (gate == QuotaGate.Unknown || (gate == QuotaGate.Back && !job.AllowWhenQuotaBack)) return false;
         if (job.Parallel) return true;
@@ -300,15 +354,18 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     {
         if (Gate(host.CodexQuota, now) != QuotaGate.Back) return;
         List<ApiResumeJob> waiting;
-        lock (_lock) waiting = _jobs.Where(j => j.State is ApiResumeState.Queued or ApiResumeState.WaitingForApp && !j.AllowWhenQuotaBack).ToList();
-        if (waiting.Count == 0) return;
-        foreach (var job in waiting)
+        lock (_lock)
         {
-            job.State = ApiResumeState.QuotaBackWaitingUser;
-            job.UpdatedAt = now;
-            _waits.Remove(job.Id);
+            waiting = _jobs.Where(j => j.State is ApiResumeState.Queued or ApiResumeState.WaitingForApp && !j.AllowWhenQuotaBack).ToList();
+            if (waiting.Count == 0) return;
+            foreach (var job in waiting)
+            {
+                job.State = ApiResumeState.QuotaBackWaitingUser;
+                job.UpdatedAt = now;
+                _waits.Remove(job.Id);
+            }
+            Save();
         }
-        Save();
         host.Notify(new ApiResumeNotice(LocalizedText.T("Continuar pela API"), ApiResumeText.QuotaBackNotice(waiting.Count), null));
     }
 
@@ -351,12 +408,27 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         if (exe is null) { Block(job, ApiResumeProblem.CodexNotFound, now, returns); return; }
         string? key = host.LoadKey(out _);
         if (string.IsNullOrEmpty(key)) { Block(job, ApiResumeProblem.NoKey, now, returns); return; }
-        var facts = CodexResumeCommand.ReadConfig(host.ReadCodexConfig());
+        string? config;
+        CodexConfigFacts facts;
+        try
+        {
+            config = host.ReadCodexConfig();
+            facts = CodexResumeCommand.ReadConfig(config);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+        {
+            Block(job, ApiResumeProblem.InvalidConfig, now, returns);
+            return;
+        }
         if (facts.ForcedChatGptLogin) { Block(job, ApiResumeProblem.ForcedChatGptLogin, now, returns); return; }
 
         ModelCheck check;
         try { check = await host.CheckModelAsync(job.Model, key, fresh: true, ct).ConfigureAwait(false); }
         catch (Exception e) when (e is not OperationCanceledException) { check = new ModelCheck(ModelCheckResult.OtherError, null, e.Message, now); }
+        ct.ThrowIfCancellationRequested();
+        now = host.Now;
+        ApplyQuotaBack(now);
+        if (!MayAdvance(job, now)) return;
         switch (check.Result)
         {
             case ModelCheckResult.ModelNotFound: Block(job, ApiResumeProblem.ModelNotInApi, now, returns, technical: check.Detail); return;
@@ -374,6 +446,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
 
         var tail = host.ReadTail(job.RolloutPath);
         if (tail is null) { Block(job, ApiResumeProblem.ThreadNotFound, now, returns); return; }
+        if (tail.ThreadId is not null && tail.ThreadId != job.ThreadId) { Block(job, ApiResumeProblem.ThreadNotFound, now, returns); return; }
         bool sameStop = tail.Verdict == RolloutVerdict.QuotaStop && tail.LastTurnId == job.StoppedTurnId;
         bool ownApiTurn = job.ApiTurnId is not null && tail.LastTurnId == job.ApiTurnId && tail.Verdict != RolloutVerdict.Running;
         if (!sameStop && !ownApiTurn)
@@ -392,11 +465,13 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         }
 
         if (host.ProbeLock(job.ThreadId) != ThreadLockState.Free) { EnterWaiting(job, now, ct); return; }
-        Launch(job, exe, key, tail, facts, now);
+        Launch(job, exe, key, tail, facts, config, check, ct);
     }
 
-    private void Launch(ApiResumeJob job, string exe, string key, RolloutTail tail, CodexConfigFacts facts, DateTimeOffset now)
+    private void Launch(ApiResumeJob job, string exe, string key, RolloutTail tail, CodexConfigFacts facts, string? config,
+        ModelCheck check, CancellationToken ct)
     {
+        var now = host.Now;
         var present = job.ExtraDirs.Where(host.DirectoryExists).ToList();
         foreach (var missing in job.ExtraDirs.Except(present))
             host.Log($"{Prefix}pasta extra ausente conversa={job.ThreadId} pasta={missing}");
@@ -404,38 +479,77 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         try { args = CodexResumeCommand.Arguments(job.ToSpec() with { ExtraDirs = present }, facts.EnvExcludes, facts.Profile); }
         catch (ArgumentException) { Block(job, ApiResumeProblem.MissingTurnData, now, null); return; }
 
-        ResetRun(job);
-        job.Baseline = host.Dashboard;
-        job.RolloutOffset = tail.CompleteLength;
-        job.State = ApiResumeState.Starting;
-        job.UpdatedAt = now;
-        Save(); // "Iniciando" fica gravado antes do processo existir
+        // O último teste e o compromisso de iniciar são atômicos em relação a Tirar da fila.
+        lock (_lock)
+        {
+            now = host.Now;
+            ApplyQuotaBack(now);
+            if (ct.IsCancellationRequested || !MayAdvance(job, now)) return;
+            if (key != host.LoadKey(out _)) { Block(job, ApiResumeProblem.KeyRejected, now, null); return; }
+            try
+            {
+                if (config != host.ReadCodexConfig()) throw new FormatException();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+            {
+                Block(job, ApiResumeProblem.InvalidConfig, now, null);
+                return;
+            }
 
-        DetachedStart started;
-        try
-        {
-            Directory.CreateDirectory(store.FolderOf(job.Id));
-            started = launcher.Start(exe, args, job.Cwd, store.EventsFile(job.Id), store.StderrFile(job.Id), DetachedProcess.ResumeEnvironment(key));
+            ResetRun(job);
+            job.ApiTurnId = null;
+            job.RunId = Guid.NewGuid().ToString("N");
+            job.OrganizationId = check.Organization;
+            job.ProjectId = check.Project;
+            job.Baseline = host.Dashboard;
+            job.RolloutOffset = tail.CompleteLength;
+            job.Executable = exe;
+            job.State = ApiResumeState.Starting;
+            job.UpdatedAt = now;
+            try
+            {
+                if (!Save(job)) throw new IOException("jobs.json");
+                var started = launcher.Start(exe, args, job.Cwd, store.EventsFile(job.Id), store.StderrFile(job.Id),
+                    DetachedProcess.ResumeEnvironment(key), identity =>
+                    {
+                        // O processo ainda está suspenso. Sem dois registros duráveis a execução é abortada.
+                        job.Pid = identity.Pid;
+                        job.ProcessCreatedAt = identity.CreatedAt;
+                        job.StartedAt = job.UpdatedAt = host.Now;
+                        if (!Save(job)) throw new IOException("jobs.json");
+                        var gate = Gate(host.CodexQuota, host.Now);
+                        if (_closing || ct.IsCancellationRequested || !host.Enabled || job.StopRequestedAt != null ||
+                            gate == QuotaGate.Unknown || gate == QuotaGate.Back && !job.AllowWhenQuotaBack ||
+                            key != host.LoadKey(out _) || config != host.ReadCodexConfig())
+                            throw new OperationCanceledException();
+                    });
+                job.State = ApiResumeState.Running;
+                job.UpdatedAt = host.Now;
+                Save(job);
+                host.Log($"{Prefix}iniciado pid={started.Pid} conversa={job.ThreadId} exe={exe}");
+            }
+            catch (Exception e) when (job.State != ApiResumeState.Running)
+            {
+                // O lançador garante que nenhum código do filho executou se o registro falhou.
+                job.Pid = null;
+                job.ProcessCreatedAt = job.StartedAt = null;
+                if (e is OperationCanceledException && job.StopRequestedAt == null)
+                {
+                    job.State = ApiResumeState.Queued;
+                    Save(job);
+                    ApplyQuotaBack(host.Now);
+                }
+                else Fail(job, AiErrorExplainer.ExplainApiResume(e.Message, job.Model, host.CodexQuota?.BlockedUntil(now)), now);
+                return;
+            }
         }
-        catch (Exception e)
-        {
-            Fail(job, AiErrorExplainer.ExplainApiResume(e.Message, job.Model, host.CodexQuota?.BlockedUntil(now)), now);
-            return;
-        }
-        job.Pid = started.Pid;
-        job.ProcessCreatedAt = started.CreatedAt;
-        job.Executable = exe;
-        job.StartedAt = now;
-        job.State = ApiResumeState.Running;
-        job.UpdatedAt = now;
-        Save();
-        host.Log($"{Prefix}iniciado pid={started.Pid} conversa={job.ThreadId} exe={exe}");
         host.SetNote(job.ThreadId, LocalizedText.T("Pela API"), null);
     }
 
     private static void ResetRun(ApiResumeJob job)
     {
         job.Pid = null; job.ProcessCreatedAt = null; job.StartedAt = null; job.Executable = null;
+        job.IdentityUnknown = job.ForceRequested = false;
         job.EventsOffset = 0; job.TurnStarted = false; job.Detail = null; job.Summary = null;
         job.Tokens = null; job.Spend = null; job.SpendAt = null; job.Error = null;
         job.StopRequestedAt = null; job.Interrupts = 0; job.ForceOffered = false;
@@ -450,7 +564,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         _waits.Remove(job.Id);
         _checkRetries.Remove(job.Id);
         host.Log($"{Prefix}bloqueada conversa={job.ThreadId} motivo={job.Error.Short}");
-        Save();
+        Save(job);
         host.Notify(new ApiResumeNotice(job.Title, ApiResumeText.Notice(job, now).Message, job.ThreadId));
     }
 
@@ -462,7 +576,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         _waits.Remove(job.Id);
         _checkRetries.Remove(job.Id);
         host.Log($"{Prefix}fim conversa={job.ThreadId} resultado={job.State} duração=0min00s entrada=0 cache=0 saída=0 US$=n/d");
-        Save();
+        Save(job);
         host.Notify(new ApiResumeNotice(job.Title, ApiResumeText.Notice(job, now).Message, job.ThreadId));
     }
 
@@ -498,7 +612,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
             job.LastReminderAt = now;
             host.Notify(new ApiResumeNotice(job.Title, job.Detail!, job.ThreadId));
         }
-        Save();
+        Save(job);
     }
 
     private void SetWaitingDetail(ApiResumeJob job, WaitState ws, bool app)
@@ -552,10 +666,13 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
 
     private async Task RunStepAsync(ApiResumeJob job, DateTimeOffset now)
     {
-        if (job.Pid is not { } pid || job.ProcessCreatedAt is not { } created) { await FinishAsync(job, now).ConfigureAwait(false); return; }
-        var events = CodexExecEvents.ReadNew(store.EventsFile(job.Id), job.EventsOffset, out long offset);
+        var identity = Inspect(job);
+        job.IdentityUnknown = identity == ProcessIdentity.Unknown;
+        if (job.IdentityUnknown || job.Pid is not { } pid || job.ProcessCreatedAt is not { } created) return;
+        if (identity == ProcessIdentity.Gone) { await FinishAsync(job, now).ConfigureAwait(false); return; }
+        var events = CodexExecEvents.ReadNew(store.EventsFile(job.Id), job);
         foreach (var e in events) Observe(job, e);
-        job.EventsOffset = offset;
+
         if (job.StartedAt is { } started)
         {
             job.Tokens = host.ExecTurnTokens(job.ThreadId, started) ?? job.Tokens;
@@ -565,13 +682,17 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
                 job.SpendAt = now;
             }
         }
-        if (!launcher.IsSame(pid, created)) { await FinishAsync(job, now).ConfigureAwait(false); return; }
-
         if (job.State == ApiResumeState.Stopping && job.StopRequestedAt is { } asked)
         {
-            if (job.Interrupts == 1 && now - asked >= SecondInterrupt)
+            if (job.ForceRequested && job.ForceOffered)
             {
-                job.Interrupts = 2;
+                ForceKillNow(job.Id);
+                job.ForceRequested = false;
+                Save(job);
+                return;
+            }
+            if (job.Interrupts == 0 || job.Interrupts == 1 && now - asked >= SecondInterrupt)
+            {
                 await InterruptAsync(job, pid, created).ConfigureAwait(false);
             }
             if (!job.ForceOffered && now - asked >= OfferForce)
@@ -592,68 +713,81 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         }
     }
 
-    private async Task StopAsync(string id)
-    {
-        if (Find(id) is not { State: ApiResumeState.Starting or ApiResumeState.Running } job || job.Pid is not { } pid
-            || job.ProcessCreatedAt is not { } created) return;
-        job.StopRequestedAt = host.Now;
-        job.State = ApiResumeState.Stopping;
-        job.Interrupts = 1;
-        job.UpdatedAt = host.Now;
-        Save(); // "Parando" gravado antes do Ctrl+C
-        await InterruptAsync(job, pid, created).ConfigureAwait(false);
-    }
+    private ProcessIdentity Inspect(ApiResumeJob job) =>
+        job.Pid is { } pid && job.ProcessCreatedAt is { } created && job.Executable is { Length: > 0 } image
+            ? launcher.Inspect(pid, created, image) : ProcessIdentity.Unknown;
 
     private async Task InterruptAsync(ApiResumeJob job, int pid, DateTimeOffset created)
     {
-        var outcome = await host.SendInterruptAsync(pid, created).ConfigureAwait(false);
+        var outcome = await host.SendInterruptAsync(pid, created, job.Executable!).ConfigureAwait(false);
+        job.Interrupts++;
         host.Log($"{Prefix}Ctrl+C enviado pid={pid} resultado={outcome}");
         if (outcome == InterruptOutcome.HelperMissing)
         {
             job.ForceOffered = true;
             job.Error = ApiResumeErrors.For(ApiResumeProblem.StopHelperMissing);
         }
-        Save();
+        Save(job);
     }
 
     /// <summary>Encerrar à força: só depois de oferecido (30 s sem parar, ou sem o auxiliar) e só se for o mesmo processo.</summary>
     private void ForceKillNow(string id)
     {
         if (Find(id) is not { State: ApiResumeState.Stopping, ForceOffered: true } job || job.Pid is not { } pid
-            || job.ProcessCreatedAt is not { } created || !launcher.IsSame(pid, created)) return;
-        bool killed = launcher.KillTree(pid, created);
+            || job.ProcessCreatedAt is not { } created || Inspect(job) != ProcessIdentity.Same) return;
+        bool killed = launcher.KillTree(pid, created, job.Executable!);
         host.Log($"{Prefix}encerrado à força pid={pid} resultado={(killed ? "ok" : "falhou")}");
     }
 
     /// <summary>Classifica o fim pelos eventos e pelo registro (nunca pelo código de saída) e avisa.</summary>
     private Task FinishAsync(ApiResumeJob job, DateTimeOffset now)
     {
-        bool turnStarted = job.TurnStarted, completed = false;
+        bool turnStarted = job.TurnStarted, completed = false, turnFailed = false;
+        bool sameThread = false, ambiguous = false;
+        string? eventTurn = null;
         TokenUsage? finalUsage = null;
         string? failure = null;
         var all = CodexExecEvents.ReadNew(store.EventsFile(job.Id), 0, out long end);
         job.EventsOffset = end;
         foreach (var e in all)
         {
+            if (e.Kind == ExecEventKind.ThreadStarted)
+            {
+                ambiguous |= e.Text != job.ThreadId || sameThread;
+                sameThread = e.Text == job.ThreadId;
+            }
+            if (!string.IsNullOrWhiteSpace(e.TurnId))
+            {
+                ambiguous |= eventTurn != null && eventTurn != e.TurnId;
+                eventTurn = e.TurnId;
+            }
             Observe(job, e);
             switch (e.Kind)
             {
                 case ExecEventKind.TurnStarted: turnStarted = true; break;
                 case ExecEventKind.TurnCompleted: completed = true; finalUsage = e.Usage ?? finalUsage; break;
-                case ExecEventKind.TurnFailed or ExecEventKind.Error: failure = e.Text ?? failure; break;
+                case ExecEventKind.TurnFailed: turnFailed = true; failure = e.Text ?? failure; break;
+                case ExecEventKind.Error: failure = e.Text ?? failure; break;
             }
         }
         string stderr = "";
         try { if (File.Exists(store.StderrFile(job.Id))) stderr = File.ReadAllText(store.StderrFile(job.Id)); } catch (IOException) { }
         var tail = host.ReadTail(job.RolloutPath);
-        bool tailAfterStart = tail?.LastLifecycleAt is { } at && job.StartedAt is { } started && at > started;
+        // O fim da conversa pode já ser de um turno do app. Vincular somente os eventos deste processo
+        // ao mesmo thread e a um identificador de turno explícito ou a um único ciclo exec após o offset.
+        ambiguous |= completed && turnFailed;
+        string? ownTurn = !ambiguous && sameThread && turnStarted
+            ? eventTurn ?? ApiResumeTurn.Read(job, tail) : null;
+        bool ownTerminal = ownTurn != null && tail?.ThreadId == job.ThreadId && tail.LastTurnId == ownTurn;
+        job.RetryUnsafe = ambiguous || (turnStarted || completed || turnFailed) && !ownTerminal;
         var returns = host.CodexQuota?.BlockedUntil(now);
 
-        if (completed || tail?.Verdict == RolloutVerdict.Completed && tailAfterStart)
+        if (!ambiguous && !turnFailed && (completed && sameThread && turnStarted ||
+            failure is null && ownTerminal && tail?.Verdict == RolloutVerdict.Completed))
             job.State = ApiResumeState.Completed;
-        else if (job.StopRequestedAt is not null || tail?.Verdict == RolloutVerdict.Aborted && tailAfterStart)
+        else if (job.StopRequestedAt is not null || ownTerminal && tail?.Verdict == RolloutVerdict.Aborted)
             job.State = ApiResumeState.Stopped;
-        else if (!turnStarted && (CodexExecEvents.IsWriterConflict(stderr) || CodexExecEvents.IsWriterConflict(failure)))
+        else if (!ambiguous && !turnStarted && !completed && (CodexExecEvents.IsWriterConflict(stderr) || CodexExecEvents.IsWriterConflict(failure)))
         {
             // O app abriu a conversa antes do início: volta a esperar, sem custo e sem limite de tentativas.
             host.Log($"{Prefix}o app abriu a conversa antes do início (-32600); aguardando");
@@ -671,11 +805,11 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
 
         _conflicts.Remove(job.Id);
         job.TurnStarted = turnStarted;
-        job.ApiTurnId = turnStarted ? tail?.LastTurnId : null;
+        job.ApiTurnId = ownTerminal ? ownTurn : null;
         job.EndedAt = job.UpdatedAt = now;
         if (job.StartedAt is { } s)
         {
-            job.Tokens = finalUsage ?? host.ExecTurnTokens(job.ThreadId, s) ?? job.Tokens;
+            job.Tokens = ambiguous ? null : finalUsage ?? (ownTerminal ? host.ExecTurnTokens(job.ThreadId, s) : null) ?? job.Tokens;
             job.Spend = SpendOf(job, s);
             job.SpendAt = now;
         }
@@ -686,11 +820,25 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
         host.Log($"{Prefix}fim conversa={job.ThreadId} resultado={job.State} duração={(int)duration.TotalMinutes}min{duration.Seconds:00}s " +
             $"entrada={job.Tokens?.Input ?? 0} cache={job.Tokens?.CachedInput ?? 0} saída={job.Tokens?.Output ?? 0} " +
             $"US$={(job.Spend is { } spend ? spend.ToString("0.00", CultureInfo.InvariantCulture) : "n/d")}");
-        job.Notified = true;
-        Save();
-        var (title, message) = ApiResumeText.Notice(job, now);
-        host.Notify(new ApiResumeNotice(title, message, job.ThreadId));
+        job.Notified = false;
+        Save(job);
+        NotifyResult(job, now);
         return Task.CompletedTask;
+    }
+
+    private void NotifyResult(ApiResumeJob job, DateTimeOffset now)
+    {
+        var (title, message) = ApiResumeText.Notice(job, now);
+        var ended = job.EndedAt;
+        host.NotifyResult(new ApiResumeNotice(title, message, job.ThreadId), () => Post(() =>
+        {
+            if (job.IsFinished && job.EndedAt == ended)
+            {
+                job.Notified = true;
+                Save(job);
+            }
+            return Task.CompletedTask;
+        }));
     }
 
     private static string? LastLine(string text) =>
@@ -699,7 +847,7 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     /// <summary>Atualiza o painel 5, 15, 60 e 180 minutos depois do fim: o custo aparece com atraso (às vezes de horas).</summary>
     private void RefreshStep(ApiResumeJob job, DateTimeOffset now)
     {
-        if (job.EndedAt is not { } ended || job.StartedAt is null) return;
+        if (job.EndedAt is not { } ended || job.StartedAt is null || now - ended > RefreshAfterEnd[^1]) return;
         if (job.RefreshesDone < RefreshAfterEnd.Length && now >= ended + RefreshAfterEnd[job.RefreshesDone])
         {
             job.RefreshesDone++;
@@ -709,19 +857,37 @@ public sealed class ApiResumeSupervisor(IApiResumeHost host, IApiResumeLauncher 
     }
 
     /// <summary>Com o painel lido, vale o que ele diz, inclusive "custo ainda não informado" (null); sem painel, fica o último valor.</summary>
-    private decimal? SpendOf(ApiResumeJob job, DateTimeOffset started) =>
-        host.Dashboard is null ? job.Spend : DashboardMetrics.SpendSince(job.Baseline, host.Dashboard, started);
-
-    private void Save()
+    private decimal? SpendOf(ApiResumeJob job, DateTimeOffset started)
     {
+        if (string.IsNullOrWhiteSpace(job.OrganizationId) || job.Baseline?.OrganizationId != job.OrganizationId ||
+            job.Baseline.ProjectId != job.ProjectId || started - job.Baseline.Updated > TimeSpan.FromMinutes(15)) return null;
+        var current = host.Dashboard;
+        if (current is null || current.Updated > host.Now || (job.EndedAt is { } end && current.Updated > end.AddHours(3)))
+            return job.Spend;
+        return DashboardMetrics.SpendSince(job.Baseline, current, started, job.EndedAt);
+    }
+
+    private bool Save(ApiResumeJob? transition = null)
+    {
+        bool saved = false;
         lock (_lock)
         {
-            // Registro não lido: gravar agora trocaria as continuações que estão nele só pelas da memória.
             if (!_loadFailed)
-                try { store.Save(_jobs); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { host.Log($"{Prefix}não foi possível gravar jobs.json ({e.Message})"); }
+            {
+                try
+                {
+                    if (transition?.RunId != null) store.SaveManifest(transition);
+                    store.Save(_jobs);
+                    saved = true;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    host.Log($"{Prefix}não foi possível gravar jobs.json ({ApiResumeErrors.Redact(e.Message)})");
+                }
+            }
             _published = _jobs.Select(j => j.Clone()).ToList();
         }
         Changed?.Invoke();
+        return saved;
     }
 }

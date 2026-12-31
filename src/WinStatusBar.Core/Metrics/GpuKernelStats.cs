@@ -22,24 +22,49 @@ internal sealed class GpuKernelStats : IDisposable
     // Os tipos PROCESS_* recusam PROCESS_QUERY_LIMITED_INFORMATION (STATUS_INVALID_PARAMETER).
     private const uint ProcessQueryInformation = 0x0400;
 
+    internal sealed class RuntimeCounter
+    {
+        private (long Running, long Timestamp, ulong Identity)? _previous;
+        public double? Observe(long? running, long timestamp, ulong identity = 0)
+        {
+            var previous = _previous;
+            if (running is not >= 0) { _previous = null; return null; }
+            _previous = (running.Value, timestamp, identity);
+            if (previous is not { } p || p.Identity != identity || running < p.Running || timestamp <= p.Timestamp) return null;
+            double elapsed100ns = (timestamp - p.Timestamp) * 1e7 / Stopwatch.Frequency;
+            return Math.Clamp((running.Value - p.Running) * 100d / elapsed100ns, 0, 100);
+        }
+    }
+
     private sealed class AdapterState
     {
         public int Nodes;
-        public long[] Last = [];
-        public long LastTicks;
+        public RuntimeCounter[] Counters = [];
+        public long RetryAfter;
         public string[] Types = [];
     }
 
     private readonly Lock _gate = new();
     private readonly byte[] _buffer = new byte[StatisticsSize];
     private readonly Dictionary<long, AdapterState> _adapters = new();
-    private readonly Dictionary<(uint Pid, long Luid, int Node), long> _processLast = new();
-    private readonly Dictionary<uint, long> _processTicks = new();
+    private readonly Dictionary<(uint Pid, long Luid, int Node), RuntimeCounter> _processLast = new();
+    private readonly Func<long, int>? _readNodes;
+    private readonly Func<long> _clock;
     private readonly Func<IReadOnlyList<KeyValuePair<string, double>>> _engineNames;
     private DateTime _namesReadAt;
 
-    /// <param name="engineNames">Instâncias do contador "GPU Engine" (nome com o tipo de cada motor), lidas uma vez por adaptador.</param>
-    public GpuKernelStats(Func<IReadOnlyList<KeyValuePair<string, double>>> engineNames) => _engineNames = engineNames;
+    public GpuKernelStats(Func<IReadOnlyList<KeyValuePair<string, double>>> engineNames,
+        Func<long, int>? readNodes = null, Func<long>? clock = null)
+    {
+        _engineNames = engineNames;
+        _readNodes = readNodes;
+        _clock = clock ?? (() => Environment.TickCount64);
+    }
+
+    public bool NeedsFallback(long luid, int measured)
+    {
+        lock (_gate) return State(luid) is not { } state || measured < state.Nodes;
+    }
 
     /// <summary>O kernel gráfico responde às estatísticas deste adaptador (falso em máquinas virtuais sem WDDM, por exemplo).</summary>
     public bool Supports(long luid)
@@ -58,70 +83,79 @@ internal sealed class GpuKernelStats : IDisposable
         {
             if (State(adapter.Luid) is not { } state) return null;
             long now = Stopwatch.GetTimestamp();
-            double elapsed100ns = (now - state.LastTicks) * 1e7 / Stopwatch.Frequency;
-            bool primed = state.LastTicks != 0 && elapsed100ns > 0;
             var result = new List<KeyValuePair<string, double>>(state.Nodes);
             bool missingName = false;
             for (int n = 0; n < state.Nodes; n++)
             {
-                if (Query(NodeQuery, adapter.Luid, IntPtr.Zero, n) is not { } running) continue;
-                long previous = state.Last[n];
-                state.Last[n] = running;
-                if (!primed || running < previous) continue;
-                double percent = Math.Clamp((running - previous) * 100.0 / elapsed100ns, 0, 100);
+                var running = Query(NodeQuery, adapter.Luid, IntPtr.Zero, n);
+                if (state.Counters[n].Observe(running, now) is not double percent) continue;
                 string type = state.Types[n];
                 if (type.Length == 0 && percent > 0) missingName = true;
                 result.Add(new($"{adapter.LuidKey}_phys_0_eng_{n}_engtype_{type}", percent));
             }
-            state.LastTicks = now;
             // Motor que começou a ser usado depois da leitura dos nomes: lê os nomes de novo, no máximo a cada 5 min.
             if (missingName && DateTime.UtcNow - _namesReadAt > TimeSpan.FromMinutes(5)) ReadNames();
-            return primed ? result : null;
+            return result.Count == 0 ? null : result;
         }
     }
 
     /// <summary>
     /// Uso da GPU por um conjunto de processos (o servidor de IA local): soma dos processos em cada motor, e o motor
-    /// mais ocupado, como fazia a leitura pelo PDH. Zero na primeira leitura de um processo; nulo sem adaptadores.
+    /// mais ocupado. Sem intervalo válido, tenta o PDH para as chaves ausentes ou devolve nulo.
     /// </summary>
-    public double? ProcessUtilization(IReadOnlyCollection<long> luids, HashSet<uint> pids)
+    public double? ProcessUtilization(IReadOnlyCollection<long> luids, HashSet<uint> pids,
+        Func<IReadOnlyList<KeyValuePair<string, double>>>? fallback = null)
     {
-        if (luids.Count == 0) return null;
         lock (_gate)
         {
             long now = Stopwatch.GetTimestamp();
-            var perEngine = new Dictionary<(long, int), double>();
+            var measured = new Dictionary<(uint Pid, long Luid, int Node), double>();
+            bool incomplete = false;
             foreach (uint pid in pids)
             {
                 IntPtr process = NativeMethods.OpenProcess(ProcessQueryInformation, false, pid);
-                if (process == IntPtr.Zero) continue;
                 try
                 {
-                    double elapsed100ns = _processTicks.TryGetValue(pid, out long last) ? (now - last) * 1e7 / Stopwatch.Frequency : 0;
-                    _processTicks[pid] = now;
+                    if (process == IntPtr.Zero || !NativeMethods.GetProcessTimes(process, out var created, out _, out _, out _))
+                    {
+                        incomplete = true;
+                        foreach (var key in _processLast.Keys.Where(k => k.Pid == pid).ToArray()) _processLast.Remove(key);
+                        continue;
+                    }
                     foreach (long luid in luids)
                     {
-                        if (State(luid) is not { } state) continue;
+                        if (State(luid) is not { } state) { incomplete = true; continue; }
                         for (int n = 0; n < state.Nodes; n++)
                         {
-                            if (Query(ProcessNodeQuery, luid, process, n) is not { } running) continue;
                             var key = (pid, luid, n);
-                            bool had = _processLast.TryGetValue(key, out long previous);
-                            _processLast[key] = running;
-                            if (!had || elapsed100ns <= 0 || running < previous) continue;
-                            perEngine[(luid, n)] = perEngine.GetValueOrDefault((luid, n)) + (running - previous) * 100.0 / elapsed100ns;
+                            if (!_processLast.TryGetValue(key, out var counter)) _processLast[key] = counter = new();
+                            var running = Query(ProcessNodeQuery, luid, process, n);
+                            if (counter.Observe(running, now, created.Value) is double value) measured[key] = value;
+                            else incomplete = true;
                         }
                     }
                 }
-                finally { NativeMethods.CloseHandle(process); }
+                finally { if (process != IntPtr.Zero) NativeMethods.CloseHandle(process); }
             }
-            // Processos que saíram não seguram memória.
-            foreach (var gone in _processTicks.Keys.Where(p => !pids.Contains(p)).ToList())
+            foreach (var key in _processLast.Keys.Where(k => !pids.Contains(k.Pid)).ToArray()) _processLast.Remove(key);
+            if (incomplete && fallback is not null)
             {
-                _processTicks.Remove(gone);
-                foreach (var key in _processLast.Keys.Where(k => k.Pid == gone).ToList()) _processLast.Remove(key);
+                var data = fallback();
+                foreach (long luid in luids)
+                {
+                    string id = GpuAdapterInfo.FormatLuid(luid);
+                    foreach (var (instance, value) in data)
+                    {
+                        int end = instance.IndexOf("_luid_", StringComparison.OrdinalIgnoreCase);
+                        if (end <= 4 || !instance.StartsWith("pid_", StringComparison.OrdinalIgnoreCase) ||
+                            !uint.TryParse(instance.AsSpan(4, end - 4), out uint pid) || !pids.Contains(pid) ||
+                            !TryParseEngine(instance, id, out int node, out _) || !double.IsFinite(value)) continue;
+                        measured.TryAdd((pid, luid, node), value);
+                    }
+                }
             }
-            return Math.Clamp(perEngine.Values.DefaultIfEmpty(0).Max(), 0, 100);
+            return measured.Count == 0 ? null : Math.Clamp(
+                measured.GroupBy(kv => (kv.Key.Luid, kv.Key.Node)).Max(group => group.Sum(kv => kv.Value)), 0, 100);
         }
     }
 
@@ -153,10 +187,20 @@ internal sealed class GpuKernelStats : IDisposable
 
     private AdapterState? State(long luid)
     {
-        if (_adapters.TryGetValue(luid, out var state)) return state.Nodes > 0 ? state : null;
-        int nodes = 0;
-        if (QueryRaw(AdapterQuery, luid, IntPtr.Zero, 0)) nodes = BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(NodeCountOffset));
-        state = new AdapterState { Nodes = nodes, Last = new long[Math.Max(0, nodes)], Types = Enumerable.Repeat("", Math.Max(0, nodes)).ToArray() };
+        long now = _clock();
+        if (_adapters.TryGetValue(luid, out var state))
+        {
+            if (state.Nodes > 0) return state;
+            if (now < state.RetryAfter) return null;
+        }
+        int nodes = _readNodes is not null ? _readNodes(luid) : QueryRaw(AdapterQuery, luid, IntPtr.Zero, 0)
+            ? BinaryPrimitives.ReadInt32LittleEndian(_buffer.AsSpan(NodeCountOffset)) : 0;
+        if (nodes is < 0 or > 4096) nodes = 0;
+        state = new AdapterState
+        {
+            Nodes = nodes, RetryAfter = now + 30_000, Types = Enumerable.Repeat("", nodes).ToArray(),
+            Counters = Enumerable.Range(0, nodes).Select(_ => new RuntimeCounter()).ToArray()
+        };
         _adapters[luid] = state;
         if (nodes > 0) ReadNames();
         return nodes > 0 ? state : null;
@@ -187,8 +231,8 @@ internal sealed class GpuKernelStats : IDisposable
         if (l < 0) return false;
         int e = instance.IndexOf("_eng_", l, StringComparison.OrdinalIgnoreCase);
         int t = instance.IndexOf("_engtype_", l, StringComparison.OrdinalIgnoreCase);
-        if (e < 0 || t < e) return false;
-        if (!int.TryParse(instance.AsSpan(e + 5, t - e - 5), out node)) return false;
+        if (e < 0 || t <= e + 5) return false;
+        if (!int.TryParse(instance.AsSpan(e + 5, t - e - 5), out node) || node < 0) return false;
         type = instance[(t + 9)..];
         return true;
     }
@@ -210,7 +254,7 @@ internal sealed class GpuKernelStats : IDisposable
     /// <summary>Adaptadores mudaram: lê de novo a quantidade e os nomes dos motores na próxima leitura.</summary>
     public void Reset()
     {
-        lock (_gate) { _adapters.Clear(); _processLast.Clear(); _processTicks.Clear(); }
+        lock (_gate) { _adapters.Clear(); _processLast.Clear(); }
     }
 
     public void Dispose() => Reset();

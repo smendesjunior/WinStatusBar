@@ -13,7 +13,7 @@ public sealed class ExtensionRouter
     {
         var mappings = new NetworkMappings(network ?? new WindowsNetworkBackend(), owner);
         foreach (string op in new[] { "network_list", "network_map", "network_reconnect", "network_disconnect", "network_access" })
-            Register(op, (r, ct) => { ct.ThrowIfCancellationRequested(); return Task.FromResult(mappings.Execute(r)); });
+            Register(op, (r, ct) => { ct.ThrowIfCancellationRequested(); return Task.FromResult(mappings.Execute(r, ct)); });
         Register("network_diagnose", (r, ct) => NetworkMappings.DiagnoseAsync(r.Path ?? "", ct));
         Register("revit_discover", RevitConnection.ExecuteAsync);
         Register("revit_request", RevitConnection.ExecuteAsync);
@@ -28,13 +28,14 @@ public sealed class ExtensionRouter
         {
             var report = await ApplicationDiscovery.ReadAsync(r.Paths, ct);
             if (r.Scope == "all") return new(JsonSerializer.Serialize(report), Method: "registry+StartApps/Appx");
-            var matches = report.Applications.Where(a => r.Name is null || a.Name.Contains(r.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
-            return new(JsonSerializer.Serialize(new { Applications = matches.Take(40), TotalMatches = matches.Length,
-                Omitted = Math.Max(0, matches.Length - 40), Dependencies = report.Dependencies.Count,
-                report.Gaps, Hint = "Use name para filtrar; scope=all retorna inventário completo somente quando necessário." }), Method: "registry+StartApps/Appx");
+            return new(ApplicationDiscovery.Matches(report, r.Name), Method: "registry+StartApps/Appx");
         });
-        Register("dynamo_inspect", async (r, ct) => new(JsonSerializer.Serialize(
-            await DynamoGraphInspection.ReadAsync(r.Path ?? "", ct)), Method: "Dynamo/JSON/read-only"));
+        Register("dynamo_inspect", async (r, ct) =>
+        {
+            var graph = await DynamoGraphInspection.ReadAsync(r.Path ?? "", ct);
+            return new(JsonSerializer.Serialize(graph), Success: graph.Status == "ok", Method: "Dynamo/JSON/read-only",
+                Status: graph.Status switch { "ok" => DesktopStatus.Done, "partial" => DesktopStatus.Partial, _ => DesktopStatus.Blocked });
+        });
         Register("capabilities", (r, _) => Task.FromResult(Capabilities(r, false)));
         Register("settings_catalog", (r, _) => Task.FromResult(Capabilities(r, true)));
     }
@@ -94,7 +95,10 @@ public static class DeterministicRecipes
             new("verify", new("office", Application: "word", Op: "state", Target: document), Effect.Read, ["format"])
         ];
     }
-    public static PlanStep[] ApplySetting(string id, string value) => [
+    // CoreAudio captures, reads, writes and verifies one device inside this mutation.
+    public static PlanStep[] ApplySetting(string id, string value) => id is "audio.volume" or "audio.mute"
+        ? [new("apply", new("system", Op: "setting_apply", Name: id, Value: value), Effect.Mutation, [])]
+        : [
         new("before", new("system", Op: "setting_read", Name: id), Effect.Read, []),
         new("apply", new("system", Op: "setting_apply", Name: id, Value: value), Effect.Mutation, ["before"]),
         new("after", new("system", Op: "setting_read", Name: id), Effect.Read, ["apply"])

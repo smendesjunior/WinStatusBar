@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -34,19 +33,75 @@ public sealed class ApiResumeStore(string root)
     public List<ApiResumeJob> Load(out bool corrupt, Action<string>? log = null)
     {
         corrupt = false;
-        if (ReadJobsFile() is not { } text) return [];
+        List<ApiResumeJob> jobs = [];
+        if (ReadJobsFile() is { } text)
+        {
+            try
+            {
+                jobs = JsonSerializer.Deserialize<List<ApiResumeJob>>(text, Options) ?? throw new JsonException();
+                if (jobs.Any(j => !Valid(j)) || jobs.Select(j => j.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != jobs.Count)
+                    throw new JsonException();
+            }
+            catch (JsonException)
+            {
+                corrupt = true;
+                jobs = [];
+                string aside = Path.Combine(root, $"jobs.corrompido-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json");
+                File.Move(JobsFile, aside);
+                log?.Invoke($"Continuar pela API: jobs.json corrompido; posto de lado em {Path.GetFileName(aside)}");
+            }
+        }
+        // Uma gravação interrompida pode deixar o índice antigo, mesmo quando o JSON continua válido.
+        foreach (var dir in RunFolders())
+        {
+            var manifest = ReadManifest(dir);
+            if (manifest is null) continue;
+            int i = jobs.FindIndex(j => j.Id == manifest.Id);
+            if (i < 0)
+            {
+                if (manifest.IsActive || corrupt) jobs.Add(manifest);
+                continue;
+            }
+            var indexed = jobs[i];
+            if (indexed.RunId != manifest.RunId)
+            {
+                if (manifest.IsActive && !indexed.IsActive) jobs[i] = manifest;
+                continue;
+            }
+            if (manifest.IsFinished && indexed.IsActive ||
+                manifest.IsActive && (indexed.State == ApiResumeState.Starting && indexed.Pid is null && manifest.Pid is not null
+                    || indexed.IsActive && (manifest.StopRequestedAt != null && indexed.StopRequestedAt == null
+                    || manifest.ForceRequested && !indexed.ForceRequested)))
+                jobs[i] = manifest;
+        }
+        return jobs;
+    }
+
+    private static bool Valid(ApiResumeJob? job) => job != null && Guid.TryParseExact(job.Id, "N", out _)
+        && !string.IsNullOrWhiteSpace(job.ThreadId) && job.ExtraDirs != null && Enum.IsDefined(job.State);
+
+    private IEnumerable<string> RunFolders()
+    {
+        if (!Directory.Exists(root)) yield break;
+        foreach (var path in Directory.EnumerateDirectories(root))
+            if (Guid.TryParseExact(Path.GetFileName(path), "N", out _) && !IsLink(path)) yield return path;
+    }
+
+    private static bool IsLink(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    private static ApiResumeJob? ReadManifest(string dir)
+    {
+        string path = Path.Combine(dir, "run.json");
         try
         {
-            return JsonSerializer.Deserialize<List<ApiResumeJob>>(text, Options)?.Where(j => j is not null).ToList() ?? [];
+            if (IsLink(path)) return null;
+            var job = JsonSerializer.Deserialize<ApiResumeJob>(File.ReadAllText(path), Options);
+            if (!Valid(job) || job!.Id != Path.GetFileName(dir) || !Guid.TryParseExact(job.RunId, "N", out _))
+                throw new JsonException();
+            return job;
         }
-        catch (JsonException)
-        {
-            corrupt = true;
-            string aside = Path.Combine(root, $"jobs.corrompido-{DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)}.json");
-            try { File.Move(JobsFile, aside, overwrite: true); } catch (IOException) { }
-            log?.Invoke($"Continuar pela API: jobs.json corrompido; posto de lado em {Path.GetFileName(aside)}");
-            return [];
-        }
+        catch (FileNotFoundException) { return null; } // pasta antiga, sem manifesto: preservar
+        catch (JsonException) { return null; }
     }
 
     internal const int ReadAttempts = 3;
@@ -57,15 +112,38 @@ public sealed class ApiResumeStore(string root)
     {
         for (int attempt = 1; ; attempt++)
         {
-            if (!File.Exists(JobsFile)) return null;
             try { return File.ReadAllText(JobsFile); }
             catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException && attempt < ReadAttempts) { Thread.Sleep(ReadRetryDelay); }
         }
     }
 
-    public void Save(IEnumerable<ApiResumeJob> jobs) =>
-        CodexIntegration.WriteAtomic(JobsFile, JsonSerializer.Serialize(jobs.ToList(), Options));
+    public void Save(IEnumerable<ApiResumeJob> jobs) => WriteDurable(JobsFile, jobs.ToList());
+
+    internal void SaveManifest(ApiResumeJob job)
+    {
+        if (!Valid(job) || !Guid.TryParseExact(job.RunId, "N", out _)) throw new IOException("Identidade de execução inválida.");
+        var folder = FolderOf(job.Id);
+        Directory.CreateDirectory(folder);
+        if (IsLink(folder)) throw new IOException("Pasta da execução redirecionada.");
+        WriteDurable(Path.Combine(folder, "run.json"), job);
+    }
+
+    private static void WriteDurable<T>(string path, T value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, value, Options);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
 
     /// <summary>Tira os terminados há mais de 7 dias e guarda só os 20 terminados mais novos; os não terminados sempre ficam.</summary>
     public static List<ApiResumeJob> Prune(IEnumerable<ApiResumeJob> jobs, DateTimeOffset now)
@@ -76,15 +154,23 @@ public sealed class ApiResumeStore(string root)
         return list.Where(j => !j.IsFinished || finishedKept.Contains(j)).ToList();
     }
 
-    /// <summary>Apaga as pastas de continuações que não estão mais no registro.</summary>
+    /// <summary>Só limpa uma execução própria com fim comprovado. Pastas legadas ou sem prova de fim ficam preservadas.</summary>
     public void DeleteOrphanFolders(IEnumerable<ApiResumeJob> kept)
     {
-        if (!Directory.Exists(root)) return;
         var ids = kept.Select(j => j.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var dir in Directory.EnumerateDirectories(root))
+        foreach (var dir in RunFolders())
         {
             if (ids.Contains(Path.GetFileName(dir))) continue;
-            try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try
+            {
+                if (ReadManifest(dir) is not { IsFinished: true, EndedAt: not null }) continue;
+                var entries = Directory.GetFileSystemEntries(dir);
+                if (entries.Any(p => IsLink(p) || Directory.Exists(p) ||
+                    Path.GetFileName(p) is not ("run.json" or "events.jsonl" or "stderr.txt"))) continue;
+                foreach (var file in entries.OrderBy(p => Path.GetFileName(p) == "run.json")) File.Delete(file);
+                Directory.Delete(dir, recursive: false);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 }

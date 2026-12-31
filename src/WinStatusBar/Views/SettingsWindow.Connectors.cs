@@ -44,8 +44,9 @@ public sealed partial class SettingsWindow
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
                     string output = await Task.Run(() => RunListAsync(AgentPrompt.FindClaudeExecutable(), ["mcp", "list"], cts.Token, _ => true));
                     var servers = ConnectorPermissions.ParseMcpList(output);
-                    var fresh = servers.Where(x => x.State == ConnectorPermissions.ServerState.Connected)
-                        .Select(x => ConnectorPermissions.RuleForServer(x.Name)).Where(r => !S.AllowedConnectors.Contains(r)).Distinct().ToList();
+                    var fresh = servers.GroupBy(x => ConnectorPermissions.RuleForServer(x.Name))
+                        .Where(group => group.All(x => x.State == ConnectorPermissions.ServerState.Connected))
+                        .Select(group => group.Key).Where(r => !S.AllowedConnectors.Contains(r)).ToList();
                     if (fresh.Count > 0) Commit(s => s.AllowedConnectors.AddRange(fresh));
                     int pending = servers.Count(x => x.State == ConnectorPermissions.ServerState.NeedsSignIn);
                     detectNote = servers.Count == 0 ? "Nenhum conector encontrado no Claude Code deste PC."
@@ -204,7 +205,8 @@ public sealed partial class SettingsWindow
         try { await p.WaitForExitAsync(ct); }
         // Sem Kill: a listagem termina sozinha, e matar o Claude Code no meio de uma renovação apaga o login do PC.
         catch (OperationCanceledException) { throw; }
-        string all = (await stdout) + "\n" + (await stderr);
+        await Task.WhenAll(stdout, stderr);
+        string all = ConnectorPermissions.VerifiedOutput(await stdout, p.ExitCode);
         var lines = all.Split('\n').Select(l => l.TrimEnd('\r').Trim()).Where(l => l.Length > 0 && keep(l)).ToList();
         return lines.Count == 0 ? "Nenhum." : string.Join("\n", lines);
     }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using WinStatusBar.Core.Integration;
 
 namespace WinStatusBar.Services;
 
@@ -25,25 +26,25 @@ public static class WindowsLauncherService
     {
         if (!System.Text.RegularExpressions.Regex.IsMatch(threadId ?? "", "^[0-9A-Za-z-]{8,64}$"))
         {
-            App.Log("Abrir conversa do Codex: id inválido ignorado");
+            Report(new(ShellLaunchStatus.Unavailable, "Não foi possível abrir a conversa. O identificador é inválido."));
             return;
         }
         Shell("codex://threads/" + threadId);
     }
 
-    public static void Shell(string target, string? args = null)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo(target) { UseShellExecute = true };
-            if (args is not null) psi.Arguments = args;
-            Process.Start(psi);
-        }
-        catch (Exception ex) { App.Log($"Falha ao abrir {target}: {ex.Message}"); }
-    }
+    public static ShellLaunch Shell(string target, string? args = null) =>
+        Report(ShellLaunch.Request(target, args, Process.Start));
 
-    public static void OpenFolder(string path)
+    public static ShellLaunch OpenFolder(string path) =>
+        Report(ShellLaunch.Folder(path, Directory.Exists, Process.Start));
+
+    private static ShellLaunch Report(ShellLaunch result)
     {
-        if (Directory.Exists(path)) Shell("explorer.exe", $"\"{path}\"");
+        if (!result.Requested)
+        {
+            App.Log("Falha ao abrir: " + result.Message);
+            App.Current.Notify("Não foi possível abrir", result.Message);
+        }
+        return result;
     }
 }

@@ -9,6 +9,8 @@ namespace WinStatusBar.Views;
 
 internal static class ConnectionsFlyout
 {
+    private static readonly BluetoothPairing Pairing = new();
+
     public static void Show(Button anchor, bool wifi)
     {
         const double contentWidth = 320;
@@ -31,34 +33,50 @@ internal static class ConnectionsFlyout
         bool closed = false, busy = false;
         DeviceWatcher? watcher = null;
         var devices = new Dictionary<string, DeviceInformation>();
+        string? pairingMessage = null;
+        void PairingCompleted(string message) => anchor.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed) return;
+            pairingMessage = message;
+            status.Text = message;
+            RenderDevices();
+        });
         void RenderDevices()
         {
-            if (closed || busy) return;
+            if (closed) return;
+            bool pairing = Pairing.Active is not null;
+            refresh.IsEnabled = !pairing;
+            if (pairing) status.Text = "Pareamento solicitado ao Windows. Fechar este painel não cancela o pedido.";
             rows.Children.Clear();
-            foreach (var device in devices.Values.Where(d => !string.IsNullOrWhiteSpace(d.Name)).OrderByDescending(BluetoothConnections.IsConnected).ThenByDescending(d => d.Pairing.IsPaired).ThenBy(d => d.Name))
+            foreach (var device in devices.Values.OrderByDescending(BluetoothConnections.IsConnected).ThenByDescending(d => d.Pairing.IsPaired).ThenBy(d => d.Name))
             {
-                bool connected = BluetoothConnections.IsConnected(device);
+                bool? connected = BluetoothConnections.IsConnected(device);
+                string labelText = BluetoothPairing.Label(device.Name, device.Id);
                 var label = new StackPanel { Spacing = 2 };
-                label.Children.Add(new TextBlock { Text = device.Name, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
-                label.Children.Add(PanelKit.Caption(connected ? "Conectado" : device.Pairing.IsPaired ? "Pareado · não conectado" : "Disponível para pareamento", 11));
-                var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, IsEnabled = !device.Pairing.IsPaired && device.Pairing.CanPair };
-                if (connected)
+                label.Children.Add(new TextBlock { Text = labelText, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
+                label.Children.Add(PanelKit.Caption(BluetoothPairing.Description(connected, device.Pairing.IsPaired, device.Pairing.CanPair), 11));
+                var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, IsEnabled = !pairing && !device.Pairing.IsPaired && device.Pairing.CanPair };
+                if (connected == true)
                 {
-                    button.IsEnabled = true;
+                    button.IsEnabled = !pairing;
                     button.Style = ((Button)Microsoft.UI.Xaml.Markup.XamlReader.Load("<Button xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Style='{StaticResource AccentButtonStyle}' />")).Style;
                     foreach (var text in label.Children.OfType<TextBlock>()) text.Foreground = ThemeBrushes.Get("TextOnAccentFillColorPrimaryBrush");
                 }
                 button.Click += async (_, _) =>
                 {
-                    if (connected || device.Pairing.IsPaired) return;
-                    busy = true; button.IsEnabled = false; refresh.IsEnabled = false; status.Text = "Pareando " + device.Name + "…";
+                    if (closed || connected == true || device.Pairing.IsPaired || !device.Pairing.CanPair ||
+                        !devices.TryGetValue(device.Id, out var latest) || latest != device || !Pairing.TryStart(device.Id)) return;
+                    string message = "O Windows não confirmou o pareamento.";
                     try
                     {
+                        RenderDevices();
                         var result = await device.Pairing.PairAsync();
-                        if (!closed) status.Text = result.Status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired ? "Pareamento concluído. A conexão depende do tipo de dispositivo." : "Pareamento não concluído: " + result.Status;
+                        message = result.Status is DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired
+                            ? $"Pareamento concluído com {labelText}. A conexão depende do tipo de dispositivo."
+                            : "Pareamento não concluído. " + result.Status;
                     }
-                    catch (Exception ex) { if (!closed) status.Text = ex.Message; }
-                    finally { busy = false; refresh.IsEnabled = true; if (!closed) RenderDevices(); }
+                    catch (Exception ex) { message = ex.Message; }
+                    finally { Pairing.Finish(device.Id, message); }
                 };
                 rows.Children.Add(button);
             }
@@ -69,16 +87,18 @@ internal static class ConnectionsFlyout
             busy = true; refresh.IsEnabled = false; status.Text = "Procurando redes…"; rows.Children.Clear();
             try
             {
-                var networks = await Task.Run(() => WifiNetworks.Read(true), lifetime.Token);
-                if (networks.Count == 0) { await Task.Delay(1800, lifetime.Token); networks = await Task.Run(() => WifiNetworks.Read(false), lifetime.Token); }
+                var scan = await Task.Run(() => WifiNetworks.ScanAsync(lifetime.Token), lifetime.Token);
                 if (closed) return;
-                status.Text = networks.Count == 0 ? "Nenhuma rede encontrada. Confira se o Wi-Fi está ligado e fora do modo avião." : "Escolha uma rede para conectar.";
+                var networks = scan.Networks;
+                status.Text = !scan.Fresh ? "Busca incompleta. Os resultados do Windows podem estar desatualizados."
+                    : networks.Count == 0 ? "Nenhuma rede encontrada. Confira se o Wi-Fi está ligado e fora do modo avião." : "Escolha uma rede para conectar.";
                 foreach (var network in networks)
                 {
                     var item = new StackPanel { Spacing = 5 };
                     var label = new StackPanel { Spacing = 2 };
                     label.Children.Add(new TextBlock { Text = network.Name, FontSize = 13, TextWrapping = TextWrapping.Wrap });
-                    label.Children.Add(PanelKit.Caption(network.Connected ? "Conectado" : $"Sinal {network.Signal}% · " + (network.Secure ? "Protegida" : "Aberta"), 11));
+                    string profile = network.Profile.Length > 0 ? " · " + network.Profile : "";
+                    label.Children.Add(PanelKit.Caption((network.Connected ? "Conectado" : $"Sinal {network.Signal}% · " + (network.Secure ? "Protegida" : "Aberta")) + profile, 11));
                     var choose = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, IsEnabled = !network.Connected && network.Connectable };
                     if (network.Connected && Application.Current.Resources.TryGetValue("AccentButtonStyle", out var selectedStyle)) { choose.Style = (Style)selectedStyle; choose.IsEnabled = true; foreach (var text in label.Children.OfType<TextBlock>()) text.Foreground = ThemeBrushes.Get("TextOnAccentFillColorPrimaryBrush"); }
                     item.Children.Add(choose);
@@ -108,18 +128,48 @@ internal static class ConnectionsFlyout
         }
         void LoadBluetooth()
         {
-            if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop(); devices.Clear(); rows.Children.Clear(); status.Text = "Procurando dispositivos visíveis…";
-            watcher = BluetoothConnections.CreateWatcher(true);
-            var currentWatcher = watcher;
-            watcher.Added += (_, device) => anchor.DispatcherQueue.TryEnqueue(() => { if (closed || watcher != currentWatcher) return; devices[device.Id] = device; status.Text = "Selecione um dispositivo para parear. Os já pareados são indicados abaixo."; RenderDevices(); });
-            watcher.Updated += (_, change) => anchor.DispatcherQueue.TryEnqueue(() => { if (!closed && watcher == currentWatcher && devices.TryGetValue(change.Id, out var device)) { device.Update(change); RenderDevices(); } });
-            watcher.Removed += (_, change) => anchor.DispatcherQueue.TryEnqueue(() => { if (closed || watcher != currentWatcher) return; devices.Remove(change.Id); RenderDevices(); });
-            watcher.EnumerationCompleted += (_, _) => anchor.DispatcherQueue.TryEnqueue(() => { if (!closed && watcher == currentWatcher && devices.Count == 0) status.Text = "Nenhum dispositivo encontrado. Ative o Bluetooth e deixe o dispositivo visível para pareamento."; });
-            watcher.Start();
+            if (closed) return;
+            pairingMessage = null;
+            if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop();
+            devices.Clear();
+            status.Text = "Procurando dispositivos visíveis…";
+            RenderDevices();
+            var current = watcher = BluetoothConnections.CreateWatcher(true);
+            void Update(Action update) => anchor.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (closed || watcher != current) return;
+                update();
+                RenderDevices();
+            });
+            current.Added += (_, device) => Update(() =>
+            {
+                devices[device.Id] = device;
+                status.Text = pairingMessage ?? "Selecione um dispositivo para parear. Os já pareados são indicados abaixo.";
+            });
+            current.Updated += (_, change) => Update(() =>
+            {
+                if (devices.TryGetValue(change.Id, out var device)) device.Update(change);
+            });
+            current.Removed += (_, change) => Update(() => devices.Remove(change.Id));
+            current.EnumerationCompleted += (_, _) => Update(() =>
+            {
+                if (devices.Count == 0 && pairingMessage is null)
+                    status.Text = "Nenhum dispositivo encontrado. Ative o Bluetooth e deixe o dispositivo visível para pareamento.";
+            });
+            current.Stopped += (_, _) => Update(() =>
+            {
+                watcher = null;
+                devices.Clear();
+                status.Text = current.Status == DeviceWatcherStatus.Aborted
+                    ? "A busca Bluetooth falhou. Confira as permissões e atualize."
+                    : "Busca Bluetooth interrompida. Atualize para tentar novamente.";
+            });
+            current.Start();
         }
+        if (!wifi) Pairing.Completed += PairingCompleted;
         refresh.Click += async (_, _) => { try { if (wifi) await LoadWifi(); else LoadBluetooth(); } catch (Exception ex) { status.Text = ex.Message; } };
         flyout.Opened += async (_, _) => { try { if (wifi) await LoadWifi(); else LoadBluetooth(); } catch (Exception ex) { status.Text = ex.Message; } };
-        flyout.Closed += (_, _) => { closed = true; lifetime.Cancel(); if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop(); };
+        flyout.Closed += (_, _) => { closed = true; lifetime.Cancel(); if (!wifi) Pairing.Completed -= PairingCompleted; if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop(); };
         flyout.ShowAt(anchor);
     }
 }

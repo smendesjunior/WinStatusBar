@@ -14,7 +14,11 @@ internal sealed class TaskBriefingService : IDisposable
 {
     public sealed record Briefing(string Session, string Text, string Status, DateTimeOffset? UpdatedAt)
     {
+        public string? TurnId { get; init; }
+        public bool Matches(AgentSession? session) => session is not null
+            && Session == session.Kind + ":" + session.Id && TurnId == TurnKey(session);
         public IReadOnlyList<ActivityStep> Steps { get; init; } = [];
+        public IReadOnlyList<ActivityStep> ResponseSteps { get; init; } = [];
         /// <summary>Etapas deduzidas por IA (a sessão não registrou um plano).</summary>
         public bool Inferred { get; init; }
         /// <summary>Início da conversa lido do transcript (vale também depois de a barra reiniciar).</summary>
@@ -35,8 +39,16 @@ internal sealed class TaskBriefingService : IDisposable
         public bool Loaded;
     }
     private sealed record Saved(List<ActivityStep> Steps, string Fingerprint, DateTimeOffset? UpdatedAt, int Calls = 0, string? Turn = null);
-    private static string CacheFile(string id) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "WinStatusBar", "TaskBriefings", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))) + ".plan.json");
+    private sealed record Budget(DateTimeOffset LastAttempt, Dictionary<string, int> Calls);
+    internal string CacheDirectory { get; init; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "WinStatusBar", "TaskBriefings");
+    internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
+    internal Func<AgentSession, bool>? AnalysisRunning { get; init; }
+    internal Func<AgentSession, string, CancellationToken, Task<IReadOnlyList<ActivityStep>>> Infer { get; init; } = InferAsync;
+    private static string? TurnKey(AgentSession session) => session.TurnId
+        ?? session.StartedAt?.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private static string Hash(string id) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+    private string CacheFile(string id) => Path.Combine(CacheDirectory, Hash(id) + ".plan.json");
     private readonly Func<AgentSession?> _session;
     private readonly Func<bool> _enabled;
     private readonly Func<int> _interval;
@@ -44,7 +56,7 @@ internal sealed class TaskBriefingService : IDisposable
     // Até 20 conversas; ao encher, sai a que está há mais tempo sem acompanhamento (não a recém-selecionada).
     private readonly WinStatusBar.Core.RecentCache<string, Entry> _cache = new(20);
     private int _started;
-    private Briefing _currentValue = new("", "", "Aguardando uma tarefa selecionada.", null);
+    private volatile Briefing _currentValue = new("", "", "Aguardando uma tarefa selecionada.", null);
     private string _currentKey = "";
     public Briefing Current => _currentValue;
     /// <summary>Etapas/estado mudaram: a barra recalcula o donut na hora, em vez de esperar o próximo ciclo de 5 s.</summary>
@@ -53,14 +65,16 @@ internal sealed class TaskBriefingService : IDisposable
     public Func<AgentSession, bool>? SkipInference { get; set; }
     /// <summary>Pastas das conversas conhecidas, para achar uma análise do Editor de Relatórios em andamento (<see cref="ReportAnalysisLock"/>).</summary>
     public Func<IEnumerable<string?>>? KnownFolders { get; set; }
-    // A15: última dedução de qualquer conversa (intervalo global) e a conferência da trava da análise do Editor, guardada por 30 s.
-    private DateTimeOffset _lastAnyAttempt, _lockChecked;
+    // O intervalo global também sobrevive a reinícios e à remoção de planos antigos.
+    private DateTimeOffset _lastAnyAttempt, _lastCleanup, _lockChecked;
     private bool _analysisRunning;
 
     private bool ReportAnalysisRunning(AgentSession session)
     {
-        var now = DateTimeOffset.UtcNow;
-        if (now - _lockChecked < TimeSpan.FromSeconds(30)) return _analysisRunning;
+        if (AnalysisRunning is not null) return AnalysisRunning(session);
+        // Reutilizar somente uma trava positiva. Uma análise nova deve interromper a chamada no próximo ciclo.
+        var now = UtcNow();
+        if (_analysisRunning && now - _lockChecked < TimeSpan.FromSeconds(30)) return true;
         _lockChecked = now;
         bool running = false;
         try { running = ReportAnalysisLock.FindAlive((KnownFolders?.Invoke() ?? []).Prepend(session.ProjectDir)) is not null; }
@@ -75,7 +89,7 @@ internal sealed class TaskBriefingService : IDisposable
         set
         {
             _currentValue = value;
-            string key = value.Session + "|" + value.Inferred + "|" + string.Join(";", value.Steps.Select(s => s.Status + ":" + s.Text));
+            string key = value.Session + "|" + value.TurnId + "|" + value.Inferred + "|" + string.Join(";", value.Steps.Select(s => s.Status + ":" + s.Text));
             if (key == _currentKey) return;
             _currentKey = key;
             Changed?.Invoke(this, EventArgs.Empty);
@@ -97,6 +111,7 @@ internal sealed class TaskBriefingService : IDisposable
         // Login do Claude Code vencido: não chama o CLI (a renovação concorrente apagava o login do PC).
         if (target == AgentPrompt.Target.Claude && WinStatusBar.Core.Ai.Claude.ClaudeCredentials.NeedsRefresh()) return [];
         var catalog = await AgentPrompt.CatalogAsync(target, null, ct);
+        ct.ThrowIfCancellationRequested();
         var (model, effort) = InferredPlan.SimplestModel(catalog, target == AgentPrompt.Target.Codex ? CodexDescriptions() : null);
         var result = await AgentPrompt.RunAsync(target, prompt, model, effort, null,
             new AgentPrompt.Options([], false, false, null, [], Ephemeral: true)
@@ -131,7 +146,11 @@ internal sealed class TaskBriefingService : IDisposable
     public void Start()
     {
         if (Interlocked.Exchange(ref _started, 1) != 0) return;
-        _ = Task.Run(Loop);
+        _ = Task.Run(async () =>
+        {
+            try { await Loop(); }
+            finally { CancelPending(); }
+        });
     }
 
     private async Task Loop()
@@ -139,6 +158,7 @@ internal sealed class TaskBriefingService : IDisposable
         while (!_stop.IsCancellationRequested)
         {
             // Tela apagada ou sessão bloqueada: o acompanhamento espera; ao acender, lê só o que a conversa acrescentou.
+            if (_pending is not null && WinStatusBar.Core.Presence.Away) CancelPending();
             try { await WinStatusBar.Core.Presence.WhenVisibleAsync(_stop.Token); } catch (OperationCanceledException) { return; }
             try { await Refresh(); }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
@@ -152,38 +172,53 @@ internal sealed class TaskBriefingService : IDisposable
     private string? _pendingId;
     private string? _pendingFingerprint, _pendingTurn;
 
-    private async Task Refresh()
+    private void CancelPending()
+    {
+        if (_timeout is not { } timeout) return;
+        _timeout = null;
+        var pending = _pending;
+        _pending = null;
+        timeout.Cancel();
+        if (pending is null || pending.IsCompleted) timeout.Dispose();
+        else _ = pending.ContinueWith(_ => timeout.Dispose(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    internal async Task Refresh()
     {
         var session = _session()?.Clone();
-        if (session is null) { _timeout?.Cancel(); _current = new("", "", "Nenhuma tarefa selecionada.", null); return; }
+        if (session is null) { CancelPending(); _current = new("", "", "Nenhuma tarefa selecionada.", null); return; }
         string id = session.Kind + ":" + session.Id;
-        if (_pendingId != id || _pendingTurn != session.TurnId) _timeout?.Cancel();
-        if (_pending is { IsCompleted: true } && _timeout is { IsCancellationRequested: true })
-        {
-            _timeout.Dispose();
-            _timeout = null;
-            _pending = null;
-        }
+        string? turn = TurnKey(session);
+        if (_pending is not null && (_pendingId != id || _pendingTurn != turn || _timeout!.IsCancellationRequested
+            || !_enabled() || SkipInference?.Invoke(session) == true || ReportAnalysisRunning(session)))
+            CancelPending();
         if (session.Kind == AgentKind.Api)
         {
             var tasks = session.TaskFile is { } path && File.Exists(path)
                 ? TaskChecklist.Parse(File.ReadAllText(path)) : [];
-            _current = tasks.Count > 0 ? new(id, "", "Lista de tarefas do Antigravity · task.md", DateTimeOffset.Now) { Steps = tasks }
-                : session.ResponseSteps.Count > 0 ? new(id, "", "Lista de tarefas na resposta da IA", DateTimeOffset.Now) { Steps = session.ResponseSteps }
-                : new(id, "", "Aguardando uma lista de tarefas da IA.", null);
+            _current = tasks.Count > 0 ? new(id, "", "Lista de tarefas do Antigravity · task.md", DateTimeOffset.Now) { TurnId = turn, Steps = tasks }
+                : session.ResponseSteps.Count > 0 ? new(id, "", "Lista na resposta da IA · execução não confirmada", DateTimeOffset.Now) { TurnId = turn, ResponseSteps = session.ResponseSteps }
+                : new(id, "", "Aguardando uma lista de tarefas da IA.", null) { TurnId = turn };
             return;
         }
-        var entry = _cache.GetOrAdd(id + ":" + session.TurnId, () => new Entry());
+        var now = UtcNow();
+        var entry = _cache.GetOrAdd(id + ":" + turn, () => new Entry());
         if (!entry.Loaded)
         {
             entry.Loaded = true;
             try
             {
-                if (File.Exists(CacheFile(id)) && JsonSerializer.Deserialize<Saved>(File.ReadAllText(CacheFile(id))) is { } saved && saved.Turn == session.TurnId)
-                { entry.Inferred = saved.Steps; entry.Fingerprint = saved.Fingerprint; entry.UpdatedAt = saved.UpdatedAt; entry.Calls = saved.Calls; }
+                if (File.Exists(CacheFile(id)) && JsonSerializer.Deserialize<Saved>(File.ReadAllText(CacheFile(id))) is { } saved)
+                {
+                    entry.Calls = saved.Calls;
+                    if (saved.Turn == turn)
+                    { entry.Inferred = saved.Steps; entry.Fingerprint = saved.Fingerprint; entry.UpdatedAt = saved.UpdatedAt; }
+                }
             }
             catch (Exception ex) { App.Log("Cache de acompanhamento: " + ex.Message); }
         }
+        if (now - _lastCleanup >= TimeSpan.FromDays(1)) PrunePlans(id, now);
         var fileInfo = string.IsNullOrEmpty(session.TranscriptPath) ? null : new FileInfo(session.TranscriptPath);
         bool fileChanged = fileInfo is { Exists: true } && (entry.Path != fileInfo.FullName
             || entry.Length != fileInfo.Length || entry.WriteTime != fileInfo.LastWriteTimeUtc);
@@ -194,19 +229,27 @@ internal sealed class TaskBriefingService : IDisposable
             entry.Path = fileInfo?.Exists == true ? fileInfo.FullName : null;
             entry.Length = fileInfo is { Exists: true } ? fileInfo.Length : 0;
             entry.WriteTime = fileInfo is { Exists: true } ? fileInfo.LastWriteTimeUtc : default;
-            entry.LastChange = DateTimeOffset.UtcNow;
+            entry.LastChange = now;
         }
         var digest = entry.Digest;
         if (!digest.HasTranscript)
         {
-            _current = new(id, "", "Esta sessão informa somente o estado de atividade, sem as etapas.", null);
+            CancelPending();
+            _current = new(id, "", "Esta sessão informa somente o estado de atividade, sem as etapas.", null) { TurnId = turn };
             return;
         }
+        if (session.Kind == AgentKind.Codex && session.TurnId is not null && digest.TurnId != session.TurnId)
+        {
+            CancelPending();
+            _current = new(id, "", "Aguardando o registro do turno atual.", null) { TurnId = turn };
+            return;
+        }
+        var started = digest.TurnStartedAt ?? (turn is null ? digest.StartedAt : session.StartedAt);
         if (digest.Steps.Count > 0)
         {
-            _timeout?.Cancel();
+            CancelPending();
             entry.Inferred = [];
-            _current = new(id, "", session.Kind == AgentKind.Codex ? "Roteiro do Codex · update_plan" : "Etapas registradas pela IA", DateTimeOffset.Now) { Steps = digest.Steps, StartedAt = digest.StartedAt };
+            _current = new(id, "", session.Kind == AgentKind.Codex ? "Roteiro do Codex · update_plan" : "Etapas registradas pela IA", DateTimeOffset.Now) { TurnId = turn, Steps = digest.Steps, StartedAt = started };
             return;
         }
 
@@ -224,56 +267,105 @@ internal sealed class TaskBriefingService : IDisposable
         bool paused = allowed && SkipInference?.Invoke(session) == true;
         string waiting = !allowed ? "A IA não registrou etapas. A dedução automática está desativada nas configurações."
             : entry.Inferred.Count > 0 ? "Roteiro deduzido pela IA a partir da conversa"
-            : paused ? Localization.T("A IA não registrou etapas; a dedução fica parada enquanto a cota do Codex estiver esgotada.")
+            : paused ? WinStatusBar.Core.LocalizedText.T("A IA não registrou etapas; a dedução fica parada enquanto a cota do Codex estiver esgotada.")
             : "A IA não registrou etapas; montando o roteiro…";
-        _current = new(id, "", waiting, entry.UpdatedAt) { Steps = entry.Inferred, Inferred = entry.Inferred.Count > 0, StartedAt = digest.StartedAt };
+        _current = new(id, "", waiting, entry.UpdatedAt) { TurnId = turn, Steps = entry.Inferred, Inferred = entry.Inferred.Count > 0, StartedAt = started };
         // A dedução pode demorar minutos. Continue lendo o roteiro nativo a cada segundo.
         if (_pending is { } pending)
         {
             if (!pending.IsCompleted) return;
             _pending = null;
-            bool discard = !allowed || paused || _pendingId != id || _timeout!.IsCancellationRequested;
+            bool discard = !allowed || paused || _pendingId != id || _pendingTurn != turn
+                || _pendingFingerprint != fingerprint || _timeout!.IsCancellationRequested;
             _timeout!.Dispose();
             _timeout = null;
             var result = await pending;
-            if (!discard) SaveInference(entry, id, _pendingFingerprint!, result, digest);
+            if (!discard && _current.Matches(_session())) SaveInference(entry, id, turn, fingerprint, result, started);
             return;
         }
         // Modo econômico: primeira dedução logo; depois, só com a conversa parada, 5 min entre chamadas e até 12 por conversa.
-        if (!allowed || paused || !InferredPlan.ShouldInfer(DateTimeOffset.UtcNow, changed, entry.Inferred.Count > 0, entry.Calls,
+        if (!allowed || paused || !InferredPlan.ShouldInfer(now, changed, entry.Inferred.Count > 0, entry.Calls,
                 entry.Attempt, entry.LastChange, session.State.IsActive(), _interval())) return;
         // A15: no máximo uma dedução a cada 10 min somando todas as conversas, e nenhuma durante uma análise do Editor de Relatórios.
-        if (!InferredPlan.GlobalGapElapsed(DateTimeOffset.UtcNow, _lastAnyAttempt, _interval())) return;
+        if (!InferredPlan.GlobalGapElapsed(now, _lastAnyAttempt, _interval())) return;
         if (ReportAnalysisRunning(session))
         {
             if (entry.Inferred.Count == 0)
-                _current = new(id, "", "A IA não registrou etapas; a dedução fica parada enquanto houver análise do Editor de Relatórios em andamento.", entry.UpdatedAt) { StartedAt = digest.StartedAt };
+                _current = new(id, "", "A IA não registrou etapas; a dedução fica parada enquanto houver análise do Editor de Relatórios em andamento.", entry.UpdatedAt) { TurnId = turn, StartedAt = started };
             return;
         }
-        entry.Attempt = _lastAnyAttempt = DateTimeOffset.UtcNow;
-        entry.Calls++;
+        if (!_enabled() || SkipInference?.Invoke(session) == true || !_current.Matches(_session()) || !ReserveAttempt(entry, id, now)) return;
         _timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         _timeout.CancelAfter(TimeSpan.FromSeconds(180));
         _pendingId = id;
-        _pendingTurn = session.TurnId;
+        _pendingTurn = turn;
         _pendingFingerprint = fingerprint;
         _pending = RunInferenceAsync(session, InferredPlan.Prompt(evidence, digest.Partial, entry.Inferred), _timeout.Token);
     }
 
     // A sessão pode mudar e nunca mais consumir o resultado. Observe as falhas mesmo nesse caso.
-    private static async Task<IReadOnlyList<ActivityStep>> RunInferenceAsync(AgentSession session, string prompt, CancellationToken token)
+    private async Task<IReadOnlyList<ActivityStep>> RunInferenceAsync(AgentSession session, string prompt, CancellationToken token)
     {
-        try { return await InferAsync(session, prompt, token); }
+        try { token.ThrowIfCancellationRequested(); return await Infer(session, prompt, token); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return []; }
         catch (Exception ex) { App.Log("Dedução do roteiro: " + ex.Message); return []; }
     }
 
-    private void SaveInference(Entry entry, string id, string fingerprint, IReadOnlyList<ActivityStep> steps, ActivityDigest digest)
+    // Registra antes de chamar o modelo, mesmo quando a tentativa falhar ou for cancelada.
+    private bool ReserveAttempt(Entry entry, string id, DateTimeOffset now)
+    {
+        try
+        {
+            Directory.CreateDirectory(CacheDirectory);
+            string file = Path.Combine(CacheDirectory, "attempts.json");
+            using var gate = File.Open(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            var budget = File.Exists(file)
+                ? JsonSerializer.Deserialize<Budget>(File.ReadAllText(file)) ?? throw new InvalidDataException()
+                : new Budget(default, new());
+            string key = Hash(id);
+            _lastAnyAttempt = budget.LastAttempt;
+            entry.Calls = Math.Max(entry.Calls, budget.Calls.GetValueOrDefault(key));
+            if (entry.Calls >= InferredPlan.MaxCallsPerConversation
+                || !InferredPlan.GlobalGapElapsed(now, _lastAnyAttempt, _interval())) return false;
+            budget.Calls[key] = entry.Calls + 1;
+            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(budget with { LastAttempt = now }));
+            File.Move(file + ".tmp", file, true);
+            entry.Calls++;
+            entry.Attempt = _lastAnyAttempt = now;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            entry.Attempt = now;
+            App.Log("Contagem de deduções indisponível, chamada adiada: " + ex.Message);
+            return false;
+        }
+    }
+
+    private void PrunePlans(string id, DateTimeOffset now)
+    {
+        _lastCleanup = now;
+        if (!Directory.Exists(CacheDirectory)) return;
+        try
+        {
+            string current = CacheFile(id);
+            foreach (var file in Directory.EnumerateFiles(CacheDirectory, "*.plan.json"))
+            {
+                string name = Path.GetFileName(file);
+                if (file.Equals(current, StringComparison.OrdinalIgnoreCase) || name.Length != 64 + ".plan.json".Length
+                    || !name.Take(64).All(Uri.IsHexDigit) || now - File.GetLastWriteTimeUtc(file) <= TimeSpan.FromDays(90)) continue;
+                File.Delete(file);
+            }
+        }
+        catch (Exception ex) { App.Log("Limpeza de roteiros antigos: " + ex.Message); }
+    }
+
+    private void SaveInference(Entry entry, string id, string? turn, string fingerprint, IReadOnlyList<ActivityStep> steps, DateTimeOffset? started)
     {
         if (steps.Count == 0)
         {
             if (entry.Inferred.Count == 0)
-                _current = new(id, "", "A IA não registrou etapas e não foi possível montar o roteiro agora. Nova tentativa em breve.", entry.UpdatedAt) { StartedAt = digest.StartedAt };
+                _current = new(id, "", "A IA não registrou etapas e não foi possível montar o roteiro agora. Nova tentativa em breve.", entry.UpdatedAt) { TurnId = turn, StartedAt = started };
             return;
         }
         entry.Inferred = steps;
@@ -283,12 +375,12 @@ internal sealed class TaskBriefingService : IDisposable
         {
             string file = CacheFile(id);
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(new Saved(steps.ToList(), fingerprint, entry.UpdatedAt, entry.Calls, _pendingTurn)));
+            File.WriteAllText(file + ".tmp", JsonSerializer.Serialize(new Saved(steps.ToList(), fingerprint, entry.UpdatedAt, entry.Calls, turn)));
             File.Move(file + ".tmp", file, true);
         }
         catch (Exception ex) { App.Log("Salvar acompanhamento: " + ex.Message); }
-        if (_session() is { } selected && selected.Kind + ":" + selected.Id == id)
-            _current = new(id, "", "Roteiro deduzido pela IA a partir da conversa", entry.UpdatedAt) { Steps = steps, Inferred = true, StartedAt = digest.StartedAt };
+        if (_current.Matches(_session()))
+            _current = new(id, "", "Roteiro deduzido pela IA a partir da conversa", entry.UpdatedAt) { TurnId = turn, Steps = steps, Inferred = true, StartedAt = started };
     }
 
     public void Dispose() => _stop.Cancel();

@@ -40,8 +40,13 @@ public static class CodexQuotaText
         var reached = quota.Access?.ReachedType;
         if (reached?.StartsWith("workspace_", StringComparison.Ordinal) == true) return CauseOf(reached);
         if (quota.Access?.SpendControlReached == true) return CodexBlockCause.SpendControl;
-        if (IsFull(quota.Primary, now)) return CodexBlockCause.FiveHourWindow;
-        if (IsFull(quota.Secondary, now)) return CodexBlockCause.WeeklyWindow;
+        var full = IsFull(quota.Primary, now) ? quota.Primary : IsFull(quota.Secondary, now) ? quota.Secondary : null;
+        if (full is not null) return full.WindowMinutes switch
+        {
+            300 => CodexBlockCause.FiveHourWindow,
+            10080 => CodexBlockCause.WeeklyWindow,
+            _ => CodexBlockCause.RateLimitReached,
+        };
         var byType = CauseOf(reached);
         return byType == CodexBlockCause.None ? CodexBlockCause.AccountBlocked : byType;
     }
@@ -181,8 +186,8 @@ public static class CodexQuotaText
         var a = quota.Access;
         string why = !string.IsNullOrEmpty(a?.ReachedType) ? a!.ReachedType!
             : a?.SpendControlReached == true ? "spendControlReached"
-            : IsFull(quota.Primary, now) ? "janela 5h em 100%"
-            : IsFull(quota.Secondary, now) ? "janela 7d em 100%"
+            : IsFull(quota.Primary, now) ? $"janela {quota.Primary!.Label} em 100%"
+            : IsFull(quota.Secondary, now) ? $"janela {quota.Secondary!.Label} em 100%"
             : "ordinaryUsageAllowed=false";
         var until = quota.BlockedUntil(now);
         string when = until is null ? "horário não informado" : $"{DayMonth(until.Value)} {Time(until.Value)}";

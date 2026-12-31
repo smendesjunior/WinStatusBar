@@ -23,7 +23,6 @@ internal sealed class CodexApiResumeService : IApiResumeHost
     private readonly OpenAiModelCheck _models = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly SemaphoreSlim _scanGate = new(1, 1);
-    private readonly HashSet<string> _dismissed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _rescannedEnds = new(StringComparer.Ordinal);
     private DispatcherQueueTimer? _dashboardTimer;
     private bool _stopped, _awake;
@@ -43,6 +42,7 @@ internal sealed class CodexApiResumeService : IApiResumeHost
     public bool CodexBlocked => _hub.Codex.Quota?.IsBlocked(Now) == true;
     /// <summary>Opção Continuar pela API (Configurações › Codex e modelos). Desligada, continuações já iniciadas seguem até o fim.</summary>
     public bool Enabled => _settings.Current.CodexApiResumeEnabled;
+    bool IApiResumeHost.Enabled => !_stopped && Enabled && !IsStoreBuild;
     /// <summary>A busca do menu; até ela terminar, a que a barra fez quando a conta bloqueou.</summary>
     public QuotaStopScan? LastScan => _lastScan ?? _hub.Codex.LastStopScan;
     private QuotaStopScan? _lastScan;
@@ -53,7 +53,9 @@ internal sealed class CodexApiResumeService : IApiResumeHost
         get
         {
             if (_hasKey is { } cached && Now - cached.At < TimeSpan.FromSeconds(30)) return cached.Value;
-            bool exists = OpenAiApiKey.Exists() || (OpenAiApi() is { } api && ApiKeyStore.Exists(api.Resource));
+            var settings = _settings.Current;
+            bool exists = OpenAiApiKey.Profile(settings) is { } api ? ApiKeyStore.Exists(api)
+                : OpenAiApiKey.LegacyAllowed(settings) && OpenAiApiKey.Exists();
             _hasKey = (exists, Now);
             return exists;
         }
@@ -61,12 +63,12 @@ internal sealed class CodexApiResumeService : IApiResumeHost
 
     /// <summary>Não terminadas e terminadas há menos de 24 h ainda não dispensadas; mais novas primeiro.</summary>
     public IReadOnlyList<ApiResumeJob> VisibleJobs => Supervisor.Jobs
-        .Where(j => !j.IsFinished || (!_dismissed.Contains(j.Id) && Now - (j.EndedAt ?? j.UpdatedAt) < TimeSpan.FromHours(24)))
+        .Where(j => !j.IsFinished || (!j.Dismissed && Now - (j.EndedAt ?? j.UpdatedAt) < TimeSpan.FromHours(24)))
         .OrderByDescending(j => j.CreatedAt).ToList();
 
     /// <summary>A continuação da sessão do Codex mostrada: não terminada, ou terminada há menos de 15 min.</summary>
     public ApiResumeJob? JobFor(AgentSession? session) => session is { Kind: AgentKind.Codex } s
-        ? Supervisor.Jobs.Where(j => j.ThreadId == s.Id && (!j.IsFinished || Now - (j.EndedAt ?? j.UpdatedAt) < TimeSpan.FromMinutes(15)))
+        ? Supervisor.Jobs.Where(j => j.ThreadId == s.Id && !j.Dismissed && (!j.IsFinished || Now - (j.EndedAt ?? j.UpdatedAt) < TimeSpan.FromMinutes(15)))
             .OrderByDescending(j => j.CreatedAt).FirstOrDefault()
         : null;
 
@@ -135,6 +137,7 @@ internal sealed class CodexApiResumeService : IApiResumeHost
     /// <summary>Monta a lista para marcar: conferência grátis do modelo, da pasta e da trava de cada conversa parada.</summary>
     public async Task<ApiResumeChoices> PrepareAsync(CancellationToken ct)
     {
+        if (!Enabled || IsStoreBuild || _stopped) return new([], new(0, 0, 0, 0, 0), false, null, null, null);
         var scan = await ScanAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false)
             ?? new QuotaStopScan([], new QuotaStopExclusions(0, 0, 0, 0, 0), false, Now);
         string? key = LoadKey(out string source);
@@ -163,6 +166,7 @@ internal sealed class CodexApiResumeService : IApiResumeHost
     /// <summary>Confirma as marcadas: pede uma base recente do painel e põe na fila (da mais nova para a mais antiga).</summary>
     public int Confirm(IReadOnlyList<QuotaStop> stops, bool parallel)
     {
+        if (!Enabled || IsStoreBuild || _stopped) return 0;
         RequestDashboardRefresh();
         if (stops.Count >= 2 && _settings.Current.CodexApiParallel != parallel)
         {
@@ -175,8 +179,7 @@ internal sealed class CodexApiResumeService : IApiResumeHost
     /// <summary>[OK] no cartão de uma continuação terminada: some da lista.</summary>
     public void Acknowledge(string jobId)
     {
-        _dismissed.Add(jobId);
-        OnSupervisorChanged();
+        Supervisor.Acknowledge(jobId);
     }
 
     /// <summary>Barra fechando: só para timers e o laço e grava. Nunca espera nem encerra o codex.exe.</summary>
@@ -224,35 +227,26 @@ internal sealed class CodexApiResumeService : IApiResumeHost
 
     public DateTimeOffset Now => DateTimeOffset.Now;
     public bool ScreenOn => !Presence.Away;
-    public QuotaSnapshot? CodexQuota => _hub.Codex.Quota;
+    public QuotaSnapshot? CodexQuota => _hub.Codex.LastError is null ? _hub.Codex.Quota : null;
     public DashboardSnapshot? Dashboard => OpenAiDashboardSession.Current;
 
     public string? FindCodexExecutable() => CodexAppServerClient.FindCodexExecutable();
 
     public string? LoadKey(out string sourceName)
     {
-        if (OpenAiApiKey.Read() is { Length: > 0 } fileKey) { sourceName = OpenAiApiKey.FileSourceName; return fileKey; }
-        if (OpenAiApi() is { } api && ApiKeyStore.Get(api.Resource) is { Length: > 0 } vaultKey)
-        {
-            sourceName = Localization.F("API própria «{0}» (Cofre de Credenciais do Windows)", api.Name);
-            return vaultKey;
-        }
-        sourceName = "";
-        return null;
+        var settings = _settings.Current;
+        var profile = OpenAiApiKey.Profile(settings);
+        string? key = OpenAiApiKey.Resolve(settings, api => ApiKeyStore.Get(api));
+        sourceName = string.IsNullOrEmpty(key) ? "" : profile is null ? OpenAiApiKey.FileSourceName
+            : Localization.F("API própria «{0}» (Cofre de Credenciais do Windows)", profile.Name);
+        return key;
     }
-
-    private CustomApi? OpenAiApi() => _settings.Current.CustomApis.FirstOrDefault(a =>
-        a.Kind == "openai" && Uri.TryCreate(a.BaseUrl.Trim(), UriKind.Absolute, out var u)
-        && u.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase));
 
     public string? ReadCodexConfig()
     {
-        try
-        {
-            string path = Path.Combine(_hub.Codex.Home, "config.toml");
-            return File.Exists(path) ? File.ReadAllText(path) : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        string path = Path.Combine(_hub.Codex.Home, "config.toml");
+        try { return File.ReadAllText(path, new System.Text.UTF8Encoding(false, true)); }
+        catch (FileNotFoundException) { return null; }
     }
 
     public Task<ModelCheck> CheckModelAsync(string model, string apiKey, bool fresh, CancellationToken ct) =>
@@ -299,14 +293,14 @@ internal sealed class CodexApiResumeService : IApiResumeHost
     });
 
     /// <summary>Ctrl+C pelo auxiliar sem console (Automation --parar-codex): a barra nunca mexe no próprio console.</summary>
-    public async Task<InterruptOutcome> SendInterruptAsync(int pid, DateTimeOffset createdAt)
+    public async Task<InterruptOutcome> SendInterruptAsync(int pid, DateTimeOffset createdAt, string image)
     {
         string helper = Path.Combine(AppContext.BaseDirectory, "Automation", "WinStatusBar.Automation.exe");
         if (!File.Exists(helper)) return InterruptOutcome.HelperMissing;
         try
         {
             var psi = new ProcessStartInfo(helper) { UseShellExecute = false, CreateNoWindow = true };
-            foreach (var arg in ConsoleInterrupt.HelperArgs(pid, createdAt)) psi.ArgumentList.Add(arg);
+            foreach (var arg in ConsoleInterrupt.HelperArgs(pid, createdAt, image)) psi.ArgumentList.Add(arg);
             using var p = Process.Start(psi);
             if (p is null) return InterruptOutcome.HelperFailed;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -319,11 +313,16 @@ internal sealed class CodexApiResumeService : IApiResumeHost
 
     public void SetNote(string threadId, string? note, DateTimeOffset? keepUntil) => _hub.Codex.SetNote(threadId, note, keepUntil);
 
-    public void Notify(ApiResumeNotice notice) => _ui.TryEnqueue(() =>
+    public void Notify(ApiResumeNotice notice) => NotifyResult(notice, () => { });
+
+    public void NotifyResult(ApiResumeNotice notice, Action attempted) => _ui.TryEnqueue(() =>
     {
         if (_stopped) return;
         string? id = notice.ThreadId;
-        App.Current.Notify(notice.Title, notice.Message, id is null ? null : () => WindowsLauncherService.CodexThread(id));
+        if (id is not null && _settings.Current.PrivacyMode)
+            App.Current.Notify(AgentKind.Codex.Display(), ApiResumeText.CardTitle, () => WindowsLauncherService.CodexThread(id));
+        else App.Current.Notify(notice.Title, notice.Message, id is null ? null : () => WindowsLauncherService.CodexThread(id));
+        attempted();
     });
 
     public void Log(string line) => App.Log(line);

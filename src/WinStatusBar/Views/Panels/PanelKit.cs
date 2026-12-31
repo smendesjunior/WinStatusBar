@@ -342,6 +342,7 @@ internal sealed class AreaChart
         double length = 0;
         for (int i = 0; i < dropped; i++)
         {
+            if (!double.IsFinite(h.Values[i]) || !double.IsFinite(h.Values[i + 1])) continue;
             double a = Math.Clamp(h.Values[i] / previous.Max, 0, 1);
             double b = Math.Clamp(h.Values[i + 1] / previous.Max, 0, 1);
             length += ChartScroll.SegmentLength(_step, (b - a) * height);
@@ -430,10 +431,27 @@ internal sealed class AreaChart
         }
     }
 
-    private PathGeometry Smooth(Point[] p, bool close, double bottom)
+    private PathGeometry Smooth(Point[] points, bool close, double bottom)
+    {
+        var geometry = new PathGeometry();
+        int start = 0;
+        while (start < points.Length)
+        {
+            if (!double.IsFinite(points[start].Y)) { start++; continue; }
+            int end = start + 1;
+            while (end < points.Length && double.IsFinite(points[end].Y)) end++;
+            AddRun(geometry, points.AsSpan(start, end - start), close, bottom);
+            start = end;
+        }
+        return geometry;
+    }
+
+    private void AddRun(PathGeometry geometry, ReadOnlySpan<Point> p, bool close, double bottom)
     {
         var figure = new PathFigure { StartPoint = close ? new Point(p[0].X, bottom) : p[0], IsClosed = close, IsFilled = close };
         if (close) figure.Segments.Add(new LineSegment { Point = p[0] });
+        // Uma medição isolada fica visível como uma marca, sem unir intervalos não observados.
+        if (p.Length == 1) figure.Segments.Add(new LineSegment { Point = new Point(p[0].X - 2, p[0].Y) });
         for (int i = 0; i < p.Length - 1; i++)
         {
             // Tangentes horizontais: a próxima amostra nunca altera um trecho já visível.
@@ -443,9 +461,7 @@ internal sealed class AreaChart
             figure.Segments.Add(new BezierSegment { Point1 = c1, Point2 = c2, Point3 = c });
         }
         if (close) figure.Segments.Add(new LineSegment { Point = new Point(p[^1].X, bottom) });
-        var geometry = new PathGeometry();
         geometry.Figures.Add(figure);
-        return geometry;
     }
 
     /// <summary>Texto de cabeçalho no tamanho padrão do cartão.</summary>

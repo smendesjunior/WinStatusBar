@@ -11,6 +11,8 @@ namespace WinStatusBar.Views;
 /// </summary>
 public sealed partial class SettingsWindow
 {
+    private Action? _releaseChangelog;
+
     private void BuildUpdatesSection(StackPanel page)
     {
         var assembly = typeof(SettingsWindow).Assembly;
@@ -36,26 +38,46 @@ public sealed partial class SettingsWindow
         string help = AppUpdater.SourceKind == UpdateSourceKind.Local
             ? "Procura novas versões sozinha a cada 15 minutos, pela pasta local Instalador, e se atualiza sem pedir administrador."
             : "Procura novas versões sozinha a cada 15 minutos, pelo GitHub, e se atualiza sem pedir administrador.";
+        help += " A instalação automática espera até 2 horas por respostas da barra e do Office. Verificar agora pode interrompê-las.";
         page.Children.Add(TopicTitle(Localization.T("Atualizações")));
         page.Children.Add(Group(
             Row(Localization.T("Versão instalada"), null, new TextBlock { Text = build is { Length: 14 } ? $"{version} · compilação {build}" : $"{version} · compilação local", TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }),
             Row(Localization.T("Novas versões"), help, panel)));
 
-        // O que mudou: CHANGELOG.md que acompanha o app (mais recente primeiro, como no arquivo). Recolhido, e os cartões
-        // só são criados na primeira abertura: a lista inteira de versões pesava na memória da janela.
+        // Um cartão por vez. Ao recolher, solte também o texto e o índice das versões.
         var list = new StackPanel { Spacing = 12 };
         var changes = new Expander { Header = Localization.T("O que mudou"), Content = list, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        bool built = false;
+        var selector = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(selector, Localization.T("O que mudou"));
+        var content = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        ChangelogIndex? catalog = null;
+        selector.SelectionChanged += (_, _) =>
+        {
+            int index = selector.SelectedIndex;
+            if (catalog is null || index < 0 || index >= catalog.Versions.Count) return;
+            var entry = catalog.Read(index);
+            content.Content = Group(ChangelogCard(entry, entry.Version == version));
+        };
+        void Release()
+        {
+            catalog = null;
+            selector.ItemsSource = null;
+            content.Content = null;
+            list.Children.Clear();
+        }
         changes.Expanding += (_, _) =>
         {
-            if (built) return;
-            built = true;
+            Release();
             string file = Path.Combine(AppContext.BaseDirectory, "CHANGELOG.md");
-            IReadOnlyList<ChangelogVersion> versions = [];
-            try { if (File.Exists(file)) versions = ChangelogParser.Parse(File.ReadAllText(file)); } catch { }
-            if (versions.Count == 0) { list.Children.Add(Help("O histórico de mudanças não está disponível nesta compilação.")); return; }
-            foreach (var entry in versions) list.Children.Add(Group(ChangelogCard(entry, entry.Version == version)));
+            try { if (File.Exists(file)) catalog = new ChangelogIndex(File.ReadAllText(file)); } catch { }
+            if (catalog is null || catalog.Versions.Count == 0) { list.Children.Add(Help("O histórico de mudanças não está disponível nesta compilação.")); return; }
+            list.Children.Add(selector);
+            list.Children.Add(content);
+            selector.ItemsSource = catalog.Versions;
+            selector.SelectedIndex = 0;
         };
+        changes.Collapsed += (_, _) => { if (!changes.IsExpanded) Release(); };
+        _releaseChangelog = () => { changes.IsExpanded = false; Release(); };
         page.Children.Add(changes);
     }
 

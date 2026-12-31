@@ -25,7 +25,7 @@ internal sealed class QiraProvider : IProvider
     private const string Binding = "__cdxQira";
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly ConcurrentDictionary<string, (string Session, int Turns)> _sessions = new();
+    private readonly Dictionary<string, (string Session, string History)> _sessions = new();
 
     public string Name => "qira";
     public string Label => "Lenovo Qira";
@@ -37,7 +37,10 @@ internal sealed class QiraProvider : IProvider
             : new Listing([new AiModel(CodexCatalog.Prefix + "qira", "qira", "hybrid", "Lenovo Qira — híbrido",
                 "Lenovo Qira no modo Híbrido, pela WinStatusBar (o mesmo Qira da barra, um pedido por vez). Só texto.", [], null, -3)]));
 
-    public async Task<Answer> RunAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText, CancellationToken ct)
+    public Task<Answer> RunAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText, CancellationToken ct)
+        => RunTrackedAsync(model, conversation, onText, () => { }, ct);
+
+    internal async Task<Answer> RunTrackedAsync(AiModel model, Conversation conversation, Action<string> onText, Action submitted, CancellationToken ct)
     {
         if (!File.Exists(HubExe)) return new("", "Lenovo Qira não está instalado neste PC.");
         await _gate.WaitAsync(ct);
@@ -102,31 +105,22 @@ internal sealed class QiraProvider : IProvider
             }
             if (QiraProtocol.ModeError(mode, wanted) is { } modeError) return new("", modeError);
 
-            // Uma sessão do Qira por conversa do Codex; continua nela quando o pedido é a sequência da conversa.
-            int userTurns = conversation.History.Count(h => h.Role == "user");
-            string? session = conversation.Key is { Length: > 0 } key && _sessions.TryGetValue(key, out var known) && known.Turns == userTurns ? known.Session : null;
-            bool newSession = session is null;
+            // Consome a referência antes do envio. Só volta a existir após a confirmação do turno.
+            string? session = conversation.Key is { Length: > 0 } key && _sessions.Remove(key, out var known)
+                && known.History == ConversationIdentity.History(model.Slug, conversation) ? known.Session : null;
+            string text = QiraProtocol.WithHistory(conversation, continuing: session is not null);
             session ??= Guid.NewGuid().ToString();
-            string text = newSession ? QiraProtocol.WithHistory(conversation.Prompt, conversation.History) : conversation.Prompt;
             var data = new JsonObject { ["data"] = text, ["fileList"] = new JsonArray(), ["type"] = "", ["sessionId"] = session, ["live"] = new JsonObject() };
 
-            for (int attempt = 0; ; attempt++)
-            {
-                var acc = await StreamAsync(cdp, data, onText, ct);
-                if (acc.Handler is { } h) Log.Write($"Qira: resposta via {h} ({acc.Text.Length} caracteres)");
-                if (acc.Text.Length > 0)
-                {
-                    if (conversation.Key is { Length: > 0 } k) _sessions[k] = (session, userTurns + 1);
-                    return new(acc.Final(), null);
-                }
-                if (attempt == 0 && acc.Failure == "O Qira não conseguiu responder.") { await Task.Delay(3000, ct); continue; }
-                if (attempt == 0 && acc.NoReply) { Log.Write("Qira: pergunta sem resposta em 25 s; reenviando"); continue; }
-                if (acc.NoReply) return new("", "O Qira não respondeu. Tente de novo em instantes.");
-                if (attempt == 0 && acc.Failure?.StartsWith("O Qira escolheu o modelo local dele", StringComparison.Ordinal) == true && EnsureModelService())
-                { await Task.Delay(6000, ct); continue; }
-                if (acc.OtherTypes.Count > 0) return new("", $"O Qira respondeu com um conteúdo que só o aplicativo dele exibe ({string.Join(", ", acc.OtherTypes)}).");
-                return new("", acc.Failure is { Length: > 0 } f ? "Qira: " + f : "O Qira não respondeu.");
-            }
+            var acc = await StreamAsync(cdp, data, onText, submitted, ct);
+            if (acc.Handler is { } h) Log.Write($"Qira: resposta via {h} ({acc.Text.Length} caracteres)");
+            var answer = acc.Finish();
+            if (answer.Error is null && conversation.Key is { Length: > 0 } k)
+                _sessions[k] = (session, ConversationIdentity.After(model.Slug, conversation, answer.Text));
+            // O Hub já recebeu o pedido e pode ter executado ferramentas. Recupera o serviço sem repetir o envio.
+            if (acc.Failure?.StartsWith("O Qira escolheu o modelo local dele", StringComparison.Ordinal) == true)
+                EnsureModelService();
+            return answer;
         }
         catch (OperationCanceledException) { throw; }
         catch (QiraException ex) { return new("", ex.Message); }
@@ -206,7 +200,7 @@ internal sealed class QiraProvider : IProvider
         Log.Write("Qira: reaberto pelo iniciador oficial");
     }
 
-    private static async Task<QiraProtocol.Accumulator> StreamAsync(Cdp cdp, JsonObject data, Action<string> onText, CancellationToken ct)
+    private static async Task<QiraProtocol.Accumulator> StreamAsync(Cdp cdp, JsonObject data, Action<string> onText, Action submitted, CancellationToken ct)
     {
         var acc = new QiraProtocol.Accumulator();
         bool gotAny = false;
@@ -215,9 +209,11 @@ internal sealed class QiraProvider : IProvider
         cdp.OnBinding = payload => queue.Add(payload);
         await cdp.SendAsync("Runtime.addBinding", new JsonObject { ["name"] = Binding }, ct);
         var msg = new JsonObject { ["MessageMethod"] = "AIGCChat", ["Data"] = data.DeepClone() };
-        await cdp.EvalAsync<bool>($"window.__cdxQ.stream({JsonSerializer.Serialize(mid)}, {msg.ToJsonString()}), true", ct);
         try
         {
+            ct.ThrowIfCancellationRequested();
+            submitted();
+            await cdp.EvalAsync<bool>($"window.__cdxQ.stream({JsonSerializer.Serialize(mid)}, {msg.ToJsonString()}), true", ct);
             while (!acc.Done)
             {
                 string? payload = await queue.TakeAsync(TimeSpan.FromSeconds(gotAny ? 240 : 25), ct);
@@ -227,7 +223,11 @@ internal sealed class QiraProvider : IProvider
                 using var doc = JsonDocument.Parse(payload);
                 var root = doc.RootElement;
                 if (root.TryGetProperty("ErrorCode", out var ec) && ec.ValueKind == JsonValueKind.Number && ec.GetInt32() != 0)
-                    throw new QiraException("O Qira recusou o pedido" + (root.TryGetProperty("ErrorMessage", out var em) && em.ValueKind == JsonValueKind.String ? ": " + em.GetString() : "."));
+                {
+                    string error = "O Qira recusou o pedido" + (root.TryGetProperty("ErrorMessage", out var em) && em.ValueKind == JsonValueKind.String ? ": " + em.GetString() : ".");
+                    acc.Add(new("failed", "text", error, []));
+                    break;
+                }
                 if (root.TryGetProperty("KeepAlive", out var ka) && ka.ValueKind == JsonValueKind.True) continue;
                 var body = root.TryGetProperty("Data", out var d) ? d : default;
                 string? chunk = body.ValueKind == JsonValueKind.Object && body.TryGetProperty("Chunk", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;

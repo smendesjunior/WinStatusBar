@@ -71,7 +71,8 @@ internal sealed class OpenAiDashboardView : Grid
                     using var reader = new StreamReader(content.AsStreamForRead());
                     string json = await reader.ReadToEndAsync();
                     if (_closed || reading != _reading) return; // saiu da conta, pausou ou iniciou outra leitura
-                    if (reading.Observe(uri, json) is not { } result) return;
+                    string? Id(string header) => e.Response.Headers.Contains(header) ? e.Response.Headers.GetHeader(header) : null;
+                    if (reading.Observe(uri, json, Id("openai-organization"), Id("openai-project")) is not { } result) return;
                     OpenAiDashboardSession.Publish(result, reading.Complete);
                     if (reading.Complete)
                     {

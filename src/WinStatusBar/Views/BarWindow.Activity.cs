@@ -50,13 +50,16 @@ public sealed partial class BarWindow
         {
             if (_closing) return;
             var selected = _hub.Priority;
-            heading.Text = selected is null ? "Acompanhamento da tarefa" : "Acompanhamento · " + selected.DisplayAgent;
-            task.Text = selected?.DisplayTitle ?? "Nenhuma tarefa selecionada";
+            bool privacy = _settings.Current.PrivacyMode;
+            var display = selected is null ? default : ActivityPrivacy.Session(selected, privacy);
+            heading.Text = selected is null ? "Acompanhamento da tarefa" : "Acompanhamento · " + display.Agent;
+            task.Text = selected is null ? "Nenhuma tarefa selecionada" : display.Title;
             var brief = _hub.Briefing.Current;
             string id = selected is null ? "" : selected.Kind + ":" + selected.Id;
+            bool sameTurn = brief.Matches(selected);
             string elapsed = "não informado";
             // Início observado pela barra; depois de um reinício dela, o início registrado no transcript.
-            if ((selected?.StartedAt ?? (brief.Session == id ? brief.StartedAt : null)) is { } started && selected is not null)
+            if ((selected?.StartedAt ?? (sameTurn ? brief.StartedAt : null)) is { } started && selected is not null)
             {
                 var end = selected.State is AgentState.Completed or AgentState.Error or AgentState.Idle or AgentState.Interrupted
                     ? selected.LastActivity : DateTimeOffset.Now;
@@ -64,10 +67,13 @@ public sealed partial class BarWindow
                 elapsed = duration.TotalHours >= 1 ? $"{(int)duration.TotalHours}h {duration.Minutes:00}min {duration.Seconds:00}s"
                     : $"{(int)duration.TotalMinutes}min {duration.Seconds:00}s";
             }
-            state.Text = (brief.Session == id ? brief.Status : "Preparando o acompanhamento…") + "\nTempo decorrido: " + elapsed;
-            var steps = brief.Session == id ? brief.Steps : [];
-            bool inferred = brief.Session == id && brief.Inferred;
-            string key = id + inferred + selected?.TurnId + selected?.State + selected?.ProgressPercent + _settings.Current.EstimateProgressWithoutPlan + string.Join("\n", steps.Select(s => s.Status + ":" + s.Text));
+            state.Text = (privacy ? selected?.State.ToPt() ?? "" : sameTurn ? brief.Status : "Preparando o acompanhamento…") + "\nTempo decorrido: " + elapsed;
+            var steps = sameTurn ? brief.Steps : [];
+            bool inferred = sameTurn && brief.Inferred;
+            bool responseList = sameTurn && brief.ResponseSteps.Count > 0;
+            if (responseList) steps = brief.ResponseSteps;
+            steps = ActivityPrivacy.Steps(steps, privacy);
+            string key = id + privacy + inferred + responseList + selected?.TurnId + selected?.State + selected?.ProgressPercent + _settings.Current.EstimateProgressWithoutPlan + string.Join("\n", steps.Select(s => s.Status + ":" + s.Text));
             var svc = App.Current.ApiResume;
             if (svc is not null)
             {
@@ -75,27 +81,38 @@ public sealed partial class BarWindow
                 var other = svc.ActiveElsewhere(selected);
                 var now = DateTimeOffset.Now;
                 if (job is not null) heading.Text = WinStatusBar.Core.Ai.Codex.ApiResume.ApiResumeText.CardTitle;
-                string nextApiKey = $"{job?.Id}|{job?.State}|{job?.Detail}|{job?.Tokens}|{job?.Spend}|{job?.ForceOffered}|{(job?.StartedAt is { } s ? (int)(now - s).TotalMinutes : -1)}|{other?.Id}|{(other?.StartedAt is { } o ? (int)(now - o).TotalMinutes : -1)}";
+                string nextApiKey = $"{privacy}|{job?.Id}|{job?.State}|{job?.Detail}|{job?.Tokens}|{job?.Spend}|{job?.ForceOffered}|{(job?.StartedAt is { } s ? (int)(now - s).TotalMinutes : -1)}|{other?.Id}|{(other?.StartedAt is { } o ? (int)(now - o).TotalMinutes : -1)}";
                 if (nextApiKey != apiKey && !ApiResumeInline.Busy)
                 {
                     apiKey = nextApiKey;
                     apiCard.Content = job is null ? null : CodexApiResumeView.JobCard(job, svc);
                     apiOtherThread = other?.ThreadId;
-                    apiBannerText.Text = other is null ? "" : WinStatusBar.Core.Ai.Codex.ApiResume.ApiResumeText.Banner(other, now);
+                    apiBannerText.Text = other is null ? "" : WinStatusBar.Core.Ai.Codex.ApiResume.ApiResumeText.Banner(ActivityPrivacy.Job(other, privacy), now);
                     apiBanner.Visibility = other is null ? Visibility.Collapsed : Visibility.Visible;
                 }
             }
             if (planKey == key) return;
             planKey = key;
             plan.Children.Clear();
-            var progress = ActivityProgress.From(steps);
+            if (responseList)
+            {
+                plan.Children.Add(PanelKit.Caption("Lista na resposta da IA · execução não confirmada", 12));
+                foreach (var step in steps)
+                {
+                    string mark = step.Status switch { "completed" => "[x]", "in_progress" => "[/]", _ => "[ ]" };
+                    plan.Children.Add(new TextBlock { Text = mark + " " + step.Text, FontSize = 13, TextWrapping = TextWrapping.Wrap });
+                }
+                return;
+            }
+            bool estimating = inferred && selected?.State.IsActive() == true;
+            var progress = ActivityProgress.From(steps, inferred, estimating);
             var line = new Grid();
             line.ColumnDefinitions.Add(new ColumnDefinition());
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             line.Children.Add(new TextBlock { Text = inferred ? "Etapas da tarefa · deduzidas pela IA" : "Etapas da tarefa", FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             if (progress.Percent is { } percent)
             {
-                var number = new TextBlock { Text = $"{Math.Min(inferred && selected?.State.IsActive() == true ? 99 : 100, percent):0}%", FontSize = 12, Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush") };
+                var number = new TextBlock { Text = $"{percent:0}%", FontSize = 12, Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush") };
                 Grid.SetColumn(number, 1); line.Children.Add(number);
             }
             plan.Children.Add(line);
@@ -108,7 +125,9 @@ public sealed partial class BarWindow
                 return;
             }
             plan.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = progress.Percent.Value, Height = 4 });
-            plan.Children.Add(PanelKit.Caption($"{progress.Completed} de {progress.Total} etapas concluídas", 11));
+            plan.Children.Add(PanelKit.Caption(estimating && progress.Completed == progress.Total
+                ? "Estimativa · aguardando confirmação do término"
+                : $"{progress.Completed} de {progress.Total} etapas concluídas", 11));
             foreach (var step in steps)
             {
                 var row = new Grid { ColumnSpacing = 10, Margin = new Thickness(0, 2, 0, 2) };
@@ -139,7 +158,23 @@ public sealed partial class BarWindow
             body.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
             _hub.Briefing.Start(); Update(); _activityTimer.Start();
         };
+        // Limpe inclusive um cartão guardado pelo flyout fechado. Uma confirmação em outra barra
+        // pode adiar a próxima montagem desse cartão.
+        _hub.PrivacyChanged += HideActivity;
+        void HideActivity()
+        {
+            planKey = apiKey = "";
+            task.Text = heading.Text = state.Text = apiBannerText.Text = "";
+            plan.Children.Clear();
+            apiCard.Content = null;
+            apiBanner.Visibility = Visibility.Collapsed;
+            if (_activityTimer.IsRunning) _activityFlyout.Hide();
+        }
         _activityFlyout.Closed += (_, _) => _activityTimer.Stop();
-        Closed += (_, _) => _activityTimer.Stop();
+        Closed += (_, _) =>
+        {
+            _hub.PrivacyChanged -= HideActivity;
+            _activityTimer.Stop();
+        };
     }
 }

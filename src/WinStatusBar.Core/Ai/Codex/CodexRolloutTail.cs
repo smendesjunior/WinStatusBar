@@ -23,29 +23,28 @@ public static class CodexRolloutTail
     public const long MaxBytes = 64L * 1024 * 1024;
     private const int MaxMetaBytes = 1024 * 1024;
 
-    private static readonly ConcurrentDictionary<string, (long Length, DateTime WriteUtc, RolloutTail Tail)> Cache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, (JsonlPosition Position, RolloutTail Tail)> Cache = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Lê o registro; null se não puder ser aberto. O resultado fica em cache por (caminho, tamanho, data de alteração).</summary>
+    /// <summary>Lê o registro; null se não puder ser aberto. O cache confere a identidade e o trecho já lido.</summary>
     public static RolloutTail? Read(string path)
     {
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists) return null;
-            if (Cache.TryGetValue(path, out var hit) && hit.Length == info.Length && hit.WriteUtc == info.LastWriteTimeUtc) return hit.Tail;
-
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.RandomAccess);
             long length = fs.Length;
+            var position = JsonlPosition.Capture(fs, length);
+            if (Cache.TryGetValue(path, out var hit) && position == hit.Position) return hit.Tail;
             long complete = CompleteLengthOf(fs, length);
             string? meta = FirstLine(fs, complete);
             var tail = Analyze(LinesFromEnd(fs, complete), meta, complete);
 
             if (Cache.Count > 256) Cache.Clear();
-            Cache[path] = (info.Length, info.LastWriteTimeUtc, tail);
+            Cache[path] = (position, tail);
             return tail;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
+            Cache.TryRemove(path, out _);
             return null;
         }
     }
@@ -153,6 +152,7 @@ public static class CodexRolloutTail
 
                 if (ptype is "task_started" or "task_complete" or "turn_aborted")
                 {
+                    if (root.TryGetProperty("timestamp", out _) && Timestamp(root) is null) continue;
                     if (decided) break; // na parada, outro evento de ciclo antes do turn_context: sem dados do turno
                     decided = true;
                     lastTurn = CodexParsers.Str(p, "turn_id");
@@ -191,7 +191,7 @@ public static class CodexRolloutTail
     private static RolloutVerdict EndVerdict(JsonElement p)
     {
         if (!p.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object) return RolloutVerdict.Completed;
-        return CodexParsers.Str(error, "codex_error_info") == CodexParsers.UsageLimitExceeded ? RolloutVerdict.QuotaStop : RolloutVerdict.Failed;
+        return CodexParsers.ErrorCode(error) == CodexParsers.UsageLimitExceeded ? RolloutVerdict.QuotaStop : RolloutVerdict.Failed;
     }
 
     private static DateTimeOffset? Timestamp(JsonElement root) =>
@@ -237,7 +237,7 @@ public static class CodexRolloutTail
         {
             using var doc = JsonDocument.Parse(line);
             var root = doc.RootElement;
-            if (CodexParsers.Str(root, "type") != "session_meta" || !root.TryGetProperty("payload", out var p)) return (null, null, null, null, []);
+            if (CodexParsers.Str(root, "type") != "session_meta" || !root.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return (null, null, null, null, []);
             string? source = p.TryGetProperty("source", out var src) ? src.ValueKind switch
             {
                 JsonValueKind.String => src.GetString(),

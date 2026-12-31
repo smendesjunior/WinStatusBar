@@ -13,10 +13,16 @@ namespace WinStatusBar.Views;
 /// </summary>
 internal static class ClaudeApiUsageView
 {
-    private static IReadOnlyList<ApiUsageDay>? _cached;
-    private static DateTimeOffset _updated;
-    private static string? _error;
-    private static Task<IReadOnlyList<ApiUsageDay>>? _pending;
+    private static readonly UsageReportCache Cache = new();
+
+    static ClaudeApiUsageView()
+    {
+        ApiKeyStore.Changed += resource =>
+        {
+            if (resource == ProviderApiKeys.Anthropic.AdminResource) KeysChanged();
+            else if (ApiCredentials.IsCustom(resource)) _keys = default;
+        };
+    }
 
     public static bool Configured(AppSettings s) =>
         ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic) is not null || ProviderApiKeys.ChatKey(s, ProviderApiKeys.Anthropic) is not null;
@@ -24,12 +30,14 @@ internal static class ClaudeApiUsageView
     // Leitura do Cofre guardada por 1 minuto: o painel de tarefas pergunta a cada atualização.
     private static (bool Configured, bool Admin, DateTimeOffset At) _keys;
     /// <summary>Chave salva ou removida no cartão: relê o Cofre e os gastos na próxima atualização.</summary>
-    public static void KeysChanged() { _keys = default; _updated = default; _cached = null; _error = null; }
+    public static void KeysChanged() { _keys = default; Cache.Select(null); }
     private static (bool Configured, bool Admin) Keys(AppSettings s)
     {
         if (DateTimeOffset.Now - _keys.At > TimeSpan.FromMinutes(1))
         {
-            bool admin = ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic) is not null;
+            var credential = ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic);
+            Cache.Select(credential);
+            bool admin = credential is not null;
             _keys = (admin || ProviderApiKeys.ChatKey(s, ProviderApiKeys.Anthropic) is not null, admin, DateTimeOffset.Now);
         }
         return (_keys.Configured, _keys.Admin);
@@ -44,16 +52,12 @@ internal static class ClaudeApiUsageView
         var (configured, admin) = Keys(s);
         if (!configured) return null;
         if (!admin) return "API: chave configurada";
-        if (_pending is null && DateTimeOffset.Now - _updated > TimeSpan.FromMinutes(Math.Max(1, refreshMinutes))
+        if (DateTimeOffset.Now - Cache.Current.Attempted > TimeSpan.FromMinutes(Math.Max(1, refreshMinutes))
             && ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic) is { } key)
-            _ = Task.Run(async () =>
-            {
-                try { _pending ??= AnthropicUsageClient.ReadAsync(key, CancellationToken.None); _cached = await _pending; _updated = DateTimeOffset.Now; _error = null; }
-                catch (Exception ex) { _error = ex.Message; _updated = DateTimeOffset.Now; }
-                finally { _pending = null; }
-            });
+            _ = Cache.RefreshAsync(key, (k, ct) => AnthropicUsageClient.ReadAsync(k, ct));
+        var cached = Cache.Current;
         var pt = System.Globalization.CultureInfo.GetCultureInfo("pt-BR");
-        return _cached is { Count: > 0 } days ? "API usado US$ " + days.Sum(d => d.Cost).ToString("N2", pt) : _error is null ? "API: lendo gastos…" : "API: gastos indisponíveis";
+        return cached.Days is { Count: > 0 } days ? "API usado US$ " + days.Sum(d => d.Cost).ToString("N2", pt) + (days.Any(d => !d.HasCosts) ? " (parcial)" : "") : cached.Error is null ? "API: lendo gastos…" : "API: gastos indisponíveis";
     }
 
     public static FrameworkElement Build()
@@ -87,9 +91,12 @@ internal static class ClaudeApiUsageView
 
         void Render()
         {
-            bool admin = ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic) is not null;
+            var credential = ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic);
+            Cache.Select(credential);
+            bool admin = credential is not null;
             refresh.Visibility = admin ? Visibility.Visible : Visibility.Collapsed;
-            var days = _cached;
+            var cached = Cache.Current;
+            var days = cached.Days;
             charts.Visibility = days is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             if (!admin)
             {
@@ -97,25 +104,37 @@ internal static class ClaudeApiUsageView
                 status.Text = "Para ver tokens e gastos, salve uma chave administrativa (sk-ant-admin…) em Configurações › IAs e contas › Claude Code. A chave de conversa não tem acesso aos relatórios da Anthropic.";
                 return;
             }
-            if (days is not { Count: > 0 }) { total.Text = "Gastos · —"; status.Text = _error ?? "Consultando a Anthropic…"; return; }
+            if (days is not { Count: > 0 }) { total.Text = "Gastos · —"; status.Text = cached.Error ?? "Consultando a Anthropic…"; return; }
             decimal cost = days.Sum(d => d.Cost);
             total.Text = $"Gastos · US$ {cost:N2}";
             costsTitle.Text = $"Gastos · US$ {cost:N2}";
             tokensTitle.Text = $"Tokens · {days.Sum(d => d.Input + d.Output):N0}";
             tokenChart.Update(days); costChart.Update(days);
-            status.Text = $"{days[0].Date:dd/MM} a {days[^1].Date:dd/MM} · atualizado em {_updated.ToLocalTime():dd/MM HH:mm} · relatórios da organização (Anthropic)"
-                + (_error is null ? "" : " · última consulta: " + _error);
+            status.Text = $"{days[0].Date:dd/MM} a {days[^1].Date:dd/MM} · atualizado em {cached.Updated.ToLocalTime():dd/MM HH:mm} · relatórios da organização (Anthropic)"
+                + (days.Any(d => !d.HasUsage || !d.HasCosts) ? " · período parcial, apenas dias informados" : "")
+                + (cached.Error is null ? "" : " · última consulta: " + cached.Error);
         }
         async Task Load()
         {
             if (ProviderApiKeys.AdminKey(ProviderApiKeys.Anthropic) is not { } key) { Render(); return; }
-            refresh.IsEnabled = false; if (_cached is null) status.Text = "Consultando a Anthropic…";
-            try { _pending ??= AnthropicUsageClient.ReadAsync(key, CancellationToken.None); _cached = await _pending; _updated = DateTimeOffset.Now; _error = null; }
-            catch (Exception ex) { _error = ex.Message; }
-            finally { _pending = null; refresh.IsEnabled = true; Render(); }
+            refresh.IsEnabled = false;
+            if (Cache.Current.Days is null) status.Text = "Consultando a Anthropic…";
+            try { await Cache.RefreshAsync(key, (k, ct) => AnthropicUsageClient.ReadAsync(k, ct)); }
+            finally { refresh.IsEnabled = true; Render(); }
+        }
+        void KeyChanged(string resource)
+        {
+            if (resource == ProviderApiKeys.Anthropic.AdminResource)
+                root.DispatcherQueue.TryEnqueue(async () => { Render(); await Load(); });
         }
         refresh.Click += async (_, _) => await Load();
-        root.Loaded += async (_, _) => { Render(); if (DateTimeOffset.Now - _updated > TimeSpan.FromMinutes(Math.Max(1, settings.ApiUsageRefreshMinutes))) await Load(); };
+        root.Loaded += async (_, _) =>
+        {
+            ApiKeyStore.Changed += KeyChanged;
+            Render();
+            if (DateTimeOffset.Now - Cache.Current.Attempted > TimeSpan.FromMinutes(Math.Max(1, settings.ApiUsageRefreshMinutes))) await Load();
+        };
+        root.Unloaded += (_, _) => ApiKeyStore.Changed -= KeyChanged;
         Render();
         return root;
     }

@@ -4929,4 +4929,355 @@ Source : {0} · {1:HH:mm}</value>
   <data name="SC52D7BF2CD2F4C3B" xml:space="preserve">
     <value>Vérification des résultats</value>
   </data>
+  <data name="S78871F793AB76BCA" xml:space="preserve">
+    <value>configuration indisponible</value>
+  </data>
+  <data name="S505B0B0107B01429" xml:space="preserve">
+    <value>Impossible de vérifier le fichier config.toml de Codex. Vérifiez son accès et les règles d’environnement avant de continuer.</value>
+  </data>
+  <data name="S388FB3D0729EA2BB" xml:space="preserve">
+    <value>Recherche incomplète. Certaines conversations peuvent manquer.</value>
+  </data>
+  <data name="S3C9C2B6E0659CA01" xml:space="preserve">
+    <value>File en pause. Activez Continuer via l’API pour lancer une autre conversation.</value>
+  </data>
+  <data name="S5ABBDB5DA5767FE3" xml:space="preserve">
+    <value>Total de l’organisation sur la période, autres utilisations et ajustements compris jusqu’à 3 h après la fin · {0} $ US</value>
+  </data>
+  <data name="SDCA78046A203FF5A" xml:space="preserve">
+    <value>Coût indisponible. Le tableau de bord doit confirmer l’organisation et les montants dans les 3 h suivant la fin.</value>
+  </data>
+  <data name="S276C5469671FCBFA" xml:space="preserve">
+    <value>Impossible d’identifier le processus. La file attend la confirmation.</value>
+  </data>
+  <data name="S971B6D4927A96A8F" xml:space="preserve">
+    <value>Monter</value>
+  </data>
+  <data name="SB063A2B49F639A40" xml:space="preserve">
+    <value>Descendre</value>
+  </data>
+  <data name="S368B8C6839B1EF3E" xml:space="preserve">
+    <value>Quotas dans la barre</value>
+  </data>
+  <data name="SE127CC18C4171CDF" xml:space="preserve">
+    <value>Pour déplacer une IA au clavier, utilisez Alt+↑ ou Alt+↓.</value>
+  </data>
+  <data name="S9914AD2706FB5C42" xml:space="preserve">
+    <value>Commande indisponible.</value>
+  </data>
+  <data name="SF85156E5B5896F2D" xml:space="preserve">
+    <value>Afficher le rapport complet uniquement sur ce PC</value>
+  </data>
+  <data name="S66604080361ACA5C" xml:space="preserve">
+    <value>Raccourci réservé ou non valide. Essayez F9 ou Ctrl+Espace.</value>
+  </data>
+  <data name="S766FC0ACE8185EAD" xml:space="preserve">
+    <value>Utilisez le même raccourci vocal que dans l’application officielle. La barre ne l’envoie qu’après avoir vérifié l’application au premier plan. En cas de doute, laissez le champ vide et utilisez le bouton en forme d’onde dans l’application.</value>
+  </data>
+  <data name="SEEBD2EFEAF4EFEBB" xml:space="preserve">
+    <value>Lancez le mode vocal avec le bouton en forme d’onde dans l’application officielle.</value>
+  </data>
+  <data name="S0B3137977AF8CE82" xml:space="preserve">
+    <value>Impossible de vérifier l’application ou d’envoyer le raccourci. Lancez le mode vocal avec le bouton en forme d’onde dans l’application officielle.</value>
+  </data>
+  <data name="SCA666F2139F54FD4" xml:space="preserve">
+    <value>Chargement de l’historique…</value>
+  </data>
+  <data name="S8C9AAB70D2A26BB6" xml:space="preserve">
+    <value>Les éléments apparaîtront ici dans un instant.</value>
+  </data>
+  <data name="SA2B3758E4F081EDA" xml:space="preserve">
+    <value>Impossible d’enregistrer l’épinglage. Réessayez.</value>
+  </data>
+  <data name="SC5EF306DA76BA1FB" xml:space="preserve">
+    <value>{0:N0} suppressions en attente. Nouvel essai à la réouverture de l’historique.</value>
+  </data>
+  <data name="S5DDF469626F683FE" xml:space="preserve">
+    <value>Impossible de supprimer {0:N0} éléments.</value>
+  </data>
+  <data name="SF3A1764A909D8972" xml:space="preserve">
+    <value>Windows n’a pas confirmé l’envoi complet de l’émoji.</value>
+  </data>
+  <data name="S0FE327B51E100BD7" xml:space="preserve">
+    <value>en pause, coût du réseau inconnu</value>
+  </data>
+  <data name="SCD96FBDA5E00D191" xml:space="preserve">
+    <value>Aucun modèle répertorié pour cette clé.</value>
+  </data>
+  <data name="S31D98C98D7C970BC" xml:space="preserve">
+    <value>Clé d’administration</value>
+  </data>
+  <data name="SA3EE57894D72A602" xml:space="preserve">
+    <value>Enregistrer et vérifier</value>
+  </data>
+  <data name="S169F24C7215E05F0" xml:space="preserve">
+    <value>La clé d’administration facultative active les graphiques d’utilisation et de coûts. Le solde provient de votre compte OpenAI connecté.</value>
+  </data>
+  <data name="SCEE2760D58317C39" xml:space="preserve">
+    <value>Graphiques…</value>
+  </data>
+  <data name="S93B5196E5ACCE2EF" xml:space="preserve">
+    <value>Graphiques avec clé d’administration</value>
+  </data>
+  <data name="S4AB53332E16A8875" xml:space="preserve">
+    <value>Configurer la consultation directe avec une clé d’administration</value>
+  </data>
+  <data name="S93AC580461ECCC5D" xml:space="preserve">
+    <value>Solde disponible</value>
+  </data>
+  <data name="S60D0C40DE98B82C2" xml:space="preserve">
+    <value>Prochaine expiration le {0:d}</value>
+  </data>
+  <data name="S906C3C0E12CC2322" xml:space="preserve">
+    <value>Dépenses</value>
+  </data>
+  <data name="SA039DFB9628B53DD" xml:space="preserve">
+    <value>Jetons</value>
+  </data>
+  <data name="S54C5A92630EA425E" xml:space="preserve">
+    <value>Requêtes</value>
+  </data>
+  <data name="SC1BD315E1C0279A1" xml:space="preserve">
+    <value>Du {0:d} au {1:d} · mise à jour le {2:g}</value>
+  </data>
+  <data name="SBC06A8F8A9868B0A" xml:space="preserve">
+    <value> · clé d’administration</value>
+  </data>
+  <data name="SEA46F7994DAB7AC9" xml:space="preserve">
+    <value>compte connecté</value>
+  </data>
+  <data name="SBD8B8EA562C3AC1C" xml:space="preserve">
+    <value> · filtres du tableau de bord OpenAI</value>
+  </data>
+  <data name="S35C11F6F3F016A50" xml:space="preserve">
+    <value> · période partielle, jours renseignés uniquement</value>
+  </data>
+  <data name="S4940C2D2A0ED7654" xml:space="preserve">
+    <value>Interrogation de l’API…</value>
+  </data>
+  <data name="S84D7FDF4EEE97B48" xml:space="preserve">
+    <value>Le quota de {0} est épuisé. Choisissez une autre destination ou démarrez une conversation.</value>
+  </data>
+  <data name="S653FAE0635842FBB" xml:space="preserve">
+    <value>Posez une question ou choisissez une action…</value>
+  </data>
+  <data name="SF39951382419BE7D" xml:space="preserve">
+    <value>Jusqu’à quatre IA auxiliaires peuvent recevoir le début de votre question, sans la fenêtre ni les fichiers. Modifiez ce choix dans Paramètres › Chat.</value>
+  </data>
+  <data name="S3ED32261D3611539" xml:space="preserve">
+    <value>Choisir selon la disponibilité sans consulter les IA auxiliaires.</value>
+  </data>
+  <data name="S45EBE4E70057BA11" xml:space="preserve">
+    <value>IA locale sélectionnée pour les actions Windows. Vérifiez la demande et envoyez-la depuis le panneau.</value>
+  </data>
+  <data name="S7D3E4D6DC900B59B" xml:space="preserve">
+    <value>Actions</value>
+  </data>
+  <data name="SC41BA08782E1F861" xml:space="preserve">
+    <value>Affichage du dernier catalogue disponible.</value>
+  </data>
+  <data name="S12489F3DB5633AAC" xml:space="preserve">
+    <value>Échec de l’envoi. Vérifiez la destination et réessayez.</value>
+  </data>
+  <data name="SB7B55D6A96234D26" xml:space="preserve">
+    <value>Aucune destination pour Choisir pour moi. Vérifiez les quotas, activez l’IA locale ou choisissez une destination.</value>
+  </data>
+  <data name="S0CA8618B1A910F19" xml:space="preserve">
+    <value>Conversation supprimée sur un autre appareil. Démarrez-en une autre pour continuer.</value>
+  </data>
+  <data name="SCB3F1324A4216C9E" xml:space="preserve">
+    <value>Deux versions de cette conversation existent. Les deux sont conservées dans l’historique.</value>
+  </data>
+  <data name="S472A292612C75B03" xml:space="preserve">
+    <value>Copies en conflit. Continuer créera une nouvelle conversation.</value>
+  </data>
+  <data name="SD5EBA0C2DB380252" xml:space="preserve">
+    <value>Conversation modifiée ou indisponible. Rouvrez l’historique.</value>
+  </data>
+  <data name="S47E3D2F9AED9E9DE" xml:space="preserve">
+    <value>Supprimer {0} conversation(s) et les modèles d’étapes de l’exécuteur</value>
+  </data>
+  <data name="S5D3015B63D8AF4F4" xml:space="preserve">
+    <value>Tableau</value>
+  </data>
+  <data name="S510DADB4553D9653" xml:space="preserve">
+    <value>Arrêter {0}</value>
+  </data>
+  <data name="S15F8A79EF577512D" xml:space="preserve">
+    <value>Processus protégé ou identité invérifiable.</value>
+  </data>
+  <data name="S26C704147EEC9C98" xml:space="preserve">
+    <value>Utilisation cumulée du processeur (100 % = tous les cœurs).</value>
+  </data>
+  <data name="SB28FF03E7410FECD" xml:space="preserve">
+    <value>Session {0}</value>
+  </data>
+  <data name="S2A8FF800C5A814CD" xml:space="preserve">
+    <value>Tout sélectionner</value>
+  </data>
+  <data name="SDE59EBD32A7025A0" xml:space="preserve">
+    <value>L’identité du processus a changé ou Windows a refusé de l’arrêter.</value>
+  </data>
+  <data name="SA8EA10882BFF4FE8" xml:space="preserve">
+    <value>Détails indisponibles</value>
+  </data>
+  <data name="S791E7C6B20051890" xml:space="preserve">
+    <value>Applications utilisant le plus le réseau</value>
+  </data>
+  <data name="SB7FD6A0C2EE72F0D" xml:space="preserve">
+    <value>Lecture…</value>
+  </data>
+  <data name="SDA49AEBB199DACBB" xml:space="preserve">
+    <value>Le composant des capteurs manque dans cette installation.</value>
+  </data>
+  <data name="SDA37CF8490406E31" xml:space="preserve">
+    <value>Windows n’a pas terminé l’autorisation.</value>
+  </data>
+  <data name="SA6E1E71CC5E98868" xml:space="preserve">
+    <value>Autorisation annulée.</value>
+  </data>
+  <data name="S6E65A6D44DEEC8CB" xml:space="preserve">
+    <value>Échec de l’autorisation : </value>
+  </data>
+  <data name="S9B1EC36B83F96CF4" xml:space="preserve">
+    <value>Windows nécessite les droits d’administration pour afficher le trafic par application. Autorisez une fois l’assistant des capteurs de la barre, qui relève aussi la température du processeur.</value>
+  </data>
+  <data name="SB3317A1C9D736946" xml:space="preserve">
+    <value>L’assistant n’indique pas l’état de la collecte. Renouvelez l’autorisation pour le mettre à jour.</value>
+  </data>
+  <data name="SB2D3CC9BD91C7EE9" xml:space="preserve">
+    <value>Aucune réponse récente de l’assistant réseau.</value>
+  </data>
+  <data name="S95446EF1C0527616" xml:space="preserve">
+    <value>La collecte du trafic par application a été interrompue.</value>
+  </data>
+  <data name="S6C55F662338C7F11" xml:space="preserve">
+    <value>Renouveler l’autorisation…</value>
+  </data>
+  <data name="SCA3CFA1DBD251030" xml:space="preserve">
+    <value>Autoriser…</value>
+  </data>
+  <data name="SE117BAD441C6F5F3" xml:space="preserve">
+    <value>Toutes les cartes réseau · 3 dernières s · {0}</value>
+  </data>
+  <data name="S0664C95D33A7DB48" xml:space="preserve">
+    <value>Relevé partiel</value>
+  </data>
+  <data name="SC0086429438B162D" xml:space="preserve">
+    <value>Aucune application n’utilise le réseau actuellement.</value>
+  </data>
+  <data name="SF150AFD3C5994D18" xml:space="preserve">
+    <value>Système</value>
+  </data>
+  <data name="S19FA6D1F8F3A0D4F" xml:space="preserve">
+    <value>Processus {0}</value>
+  </data>
+  <data name="SFF65C2F9960537C8" xml:space="preserve">
+    <value>Réception (moyenne des 3 dernières secondes)</value>
+  </data>
+  <data name="S7296DA4058C4A750" xml:space="preserve">
+    <value>Envoi (moyenne des 3 dernières secondes)</value>
+  </data>
+  <data name="SAD9BEB2E3813C89B" xml:space="preserve">
+    <value>Forfait {0}</value>
+  </data>
+  <data name="S4F8D8E39CB2D928A" xml:space="preserve">
+    <value>Ouvrir Codex</value>
+  </data>
+  <data name="S55F7B9BB10574328" xml:space="preserve">
+    <value>Ouvrir Claude</value>
+  </data>
+  <data name="S1105E0790EA4AAFA" xml:space="preserve">
+    <value>Choisissez le crédit à utiliser. Chaque bouton applique la réinitialisation décrite au-dessus.</value>
+  </data>
+  <data name="S9E06AA3EA4E56C8A" xml:space="preserve">
+    <value>Valable jusqu’au {0:g}</value>
+  </data>
+  <data name="S18DED667289FF900" xml:space="preserve">
+    <value>Expiration non renseignée</value>
+  </data>
+  <data name="S40AB353A6B48DA19" xml:space="preserve">
+    <value>Utiliser cette réinitialisation</value>
+  </data>
+  <data name="SB4775F6DA1C9ABA5" xml:space="preserve">
+    <value>Le compte n’a pas fourni l’identifiant de ce crédit. Utilisez-le depuis le tableau de bord officiel.</value>
+  </data>
+  <data name="S5A332D2EBA1E0B3A" xml:space="preserve">
+    <value>Utiliser cette réinitialisation Codex ?</value>
+  </data>
+  <data name="S720F58BE16A04317" xml:space="preserve">
+    <value>Seul ce crédit sera utilisé. Le solde de l’API ne changera pas.</value>
+  </data>
+  <data name="S518E7C06981533E1" xml:space="preserve">
+    <value>Codex est introuvable sur ce PC.</value>
+  </data>
+  <data name="S5F106577D4BC0528" xml:space="preserve">
+    <value>Demande de la réinitialisation choisie…</value>
+  </data>
+  <data name="SC61F9FDFA2EAAE7B" xml:space="preserve">
+    <value>Réinitialisation appliquée. Quotas mis à jour.</value>
+  </data>
+  <data name="S2EF646822F4AE8BA" xml:space="preserve">
+    <value>Échec de l’opération : </value>
+  </data>
+  <data name="S686C5AD2A3D1155A" xml:space="preserve">
+    <value>Le compte indique des crédits sans identifiants. Ouvrez Codex pour choisir une réinitialisation.</value>
+  </data>
+  <data name="S0F0C6198C8A0E551" xml:space="preserve">
+    <value>Claude ne signale pas à la barre les réinitialisations ponctuelles. Le tableau de bord officiel indique leur expiration lorsqu’elles sont disponibles. Les périodes ci-dessus se renouvellent automatiquement à l’heure indiquée.</value>
+  </data>
+  <data name="S744AD2BC095A75AD" xml:space="preserve">
+    <value>Vérifier dans Claude ↗</value>
+  </data>
+  <data name="S8BEC6D99077C015F" xml:space="preserve">
+    <value>Ouvre uniquement le tableau de bord officiel. Aucune réinitialisation utilisée ni consommation supplémentaire payante activée.</value>
+  </data>
+  <data name="S942EF3828F438070" xml:space="preserve">
+    <value>{0} % utilisés · {1}</value>
+  </data>
+  <data name="SA9DE573E29535606" xml:space="preserve">
+    <value>Une installation propre restaure le fichier commun depuis OneDrive personnel (WinStatusBar\configuracoes.json). Chaque PC conserve aussi les deux dernières versions dans Preferencias. Les clés API restent sur ce PC.</value>
+  </data>
+  <data name="S04D222B975ADDA22" xml:space="preserve">
+    <value>L’horloge ouvre l’historique. L’exécuteur enregistre aussi des modèles d’étapes sans paramètres par destination et dossier. Désactiver cette option suspend l’apprentissage. Supprimer toutes les conversations efface aussi ces modèles.</value>
+  </data>
+  <data name="SF55AB60CC391F753" xml:space="preserve">
+    <value>Session sélectionnée dans la barre</value>
+  </data>
+  <data name="SB8ECB1704D4123AB" xml:space="preserve">
+    <value>Codex a renvoyé une erreur inconnue. La barre conserve le modèle et le niveau. Consultez les détails techniques puis cliquez sur Réessayer.</value>
+  </data>
+  <data name="SB0A9DB58586A9BE1" xml:space="preserve">
+    <value>Reconnectez-vous à Antigravity dans Paramètres › IA et comptes › Google Antigravity › Se connecter.</value>
+  </data>
+  <data name="SCCC2065A061C661F" xml:space="preserve">
+    <value>Cette requête exige une clé d’administration Anthropic (sk-ant-admin…) créée dans console.anthropic.com › Settings › Admin keys.</value>
+  </data>
+  <data name="SBE38AC1368B86933" xml:space="preserve">
+    <value>Requête Anthropic indisponible (HTTP {0}).</value>
+  </data>
+  <data name="S6BB93D3B004C80B9" xml:space="preserve">
+    <value>Antigravity (agy) est absent. Installez-le dans Paramètres › IA et comptes › Google Antigravity.</value>
+  </data>
+  <data name="S998016795056498A" xml:space="preserve">
+    <value>Antigravity (agy) n’a pas répondu. Réessayez dans un instant.</value>
+  </data>
+  <data name="S56149BB443FF1EC4" xml:space="preserve">
+    <value>Vous êtes déconnecté d’Antigravity. Connectez-vous dans Paramètres › IA et comptes › Google Antigravity.</value>
+  </data>
+  <data name="SE9C2091D5E7509FC" xml:space="preserve">
+    <value>Google a refusé ce modèle ({0}). Il a été retiré de la liste. Choisissez-en un autre.</value>
+  </data>
+  <data name="S0A0FAFDD73A380D3" xml:space="preserve">
+    <value>Réponse incomplète. Le modèle a atteint sa limite de sortie.</value>
+  </data>
+  <data name="S0823BF4FD8677C9E" xml:space="preserve">
+    <value>Réponse incomplète. Le fournisseur a arrêté la génération.</value>
+  </data>
+  <data name="S241C7CE8DED93888" xml:space="preserve">
+    <value>Réponse incomplète. La connexion a été interrompue avant la confirmation du fournisseur.</value>
+  </data>
+  <data name="S17BF6859DF2B9066" xml:space="preserve">
+    <value>Réponse incomplète. Le fournisseur a envoyé des données non valides.</value>
+  </data>
 </root>

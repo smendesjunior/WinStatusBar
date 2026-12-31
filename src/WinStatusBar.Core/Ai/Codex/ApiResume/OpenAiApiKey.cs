@@ -1,3 +1,4 @@
+using WinStatusBar.Core.Settings;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -14,6 +15,45 @@ public static class OpenAiApiKey
 
     public static string DefaultFile => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenAI", "CodexApiGateway", "openai-key.dpapi");
+
+    /// <summary>Preferência explícita ou uma única API oficial. Nunca tenta a chave seguinte em caso de falha.</summary>
+    public static CustomApi? Profile(AppSettings settings)
+    {
+        var choices = settings.CustomApis.Where(a => ApiCredentials.IsCustom(a.Resource)
+            && ApiCredentials.IsOpenAi(a.Kind, a.BaseUrl)).ToArray();
+        var selected = choices.Where(a => a.Resource == settings.ApiCredentialResource).ToArray();
+        return selected.Length == 1 ? selected[0] : choices.Length == 1 ? choices[0] : null;
+    }
+
+    private static string RetirementFile(string? legacyFile) => legacyFile is null
+        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinStatusBar", "openai-dpapi-retired")
+        : legacyFile + ".retired";
+
+    /// <summary>O cartão da barra assumiu a gestão da chave. A retirada não apaga o arquivo do outro aplicativo.</summary>
+    public static void RetireLegacy() => RetireLegacy(null);
+
+    internal static void RetireLegacy(string? legacyFile)
+    {
+        string path = RetirementFile(legacyFile);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var marker = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read);
+        marker.WriteByte(1);
+        marker.Flush(flushToDisk: true);
+    }
+
+    public static bool LegacyAllowed(AppSettings settings, string? legacyFile = null)
+    {
+        if (settings.CustomApis.Any(a => ApiCredentials.IsOpenAi(a.Kind, a.BaseUrl))) return false;
+        try { File.GetAttributes(RetirementFile(legacyFile)); return false; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    public static string? Resolve(AppSettings settings, Func<CustomApi, string?> vault, string? legacyFile = null)
+    {
+        if (Profile(settings) is { } api) return vault(api);
+        return LegacyAllowed(settings, legacyFile) ? Read(legacyFile) : null;
+    }
 
     /// <summary>Só confere se o arquivo existe (não carrega a chave).</summary>
     public static bool Exists(string? file = null)

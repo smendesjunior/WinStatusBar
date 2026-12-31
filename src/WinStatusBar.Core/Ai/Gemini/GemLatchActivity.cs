@@ -20,38 +20,70 @@ public sealed class GemLatchActivity : IAgentActivityProvider
     /// <summary>Uma tarefa deixou de estar ativa: a cota do Gemini acabou de mudar.</summary>
     public event Action? TaskEnded;
 
+    private string? _activeId;
+
     public void Poll()
     {
-        AgentSession? session;
-        try { session = File.Exists(StateFile) ? Parse(File.ReadAllText(StateFile), DateTimeOffset.Now, IsGemLatch) : null; }
-        catch (IOException) { return; } // gravação em andamento: fica com a última leitura
-        catch (UnauthorizedAccessException) { return; }
-        var previous = _sessions.FirstOrDefault();
-        if (previous?.Id == session?.Id && previous?.State == session?.State && previous?.Caption == session?.Caption
-            && previous?.LastActivity == session?.LastActivity) return;
-        _sessions = session is null ? [] : [session];
-        SessionsChanged?.Invoke(this, EventArgs.Empty);
-        if (previous is not null && previous.State.IsActive()
-            && (session is null || session.Id != previous.Id || !session.State.IsActive())) TaskEnded?.Invoke();
+        string? json = null;
+        try { if (File.Exists(StateFile)) json = File.ReadAllText(StateFile); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        Observe(json, DateTimeOffset.Now, IsGemLatch);
     }
 
-    private static bool IsGemLatch(int pid)
+    internal void Observe(string? json, DateTimeOffset now, Func<int, DateTimeOffset, bool?> alive)
     {
-        try { using var process = Process.GetProcessById(pid); return process.ProcessName.StartsWith("GemLatch", StringComparison.OrdinalIgnoreCase); }
+        var previous = _sessions.FirstOrDefault();
+        var session = json is null ? null : ParseState(json, now, alive);
+        // Arquivo parcial ou indisponível não é evento de término. Mantém a data da última evidência.
+        if (session is null && previous is not null && now - previous.LastActivity < TimeSpan.FromHours(12))
+        {
+            if (previous.ObservationStale) return;
+            session = previous.Clone();
+            session.ObservationStale = true;
+            session.State = AgentState.Unknown;
+            session.Caption = "Estado do GemLatch indisponível · conclusão não confirmada";
+        }
+        if (previous?.Id == session?.Id && previous?.State == session?.State && previous?.Caption == session?.Caption
+            && previous?.LastActivity == session?.LastActivity && previous?.ObservationStale == session?.ObservationStale) return;
+        bool ended = session is { ExecutionEnded: true, ObservationStale: false } && _activeId == session.Id;
+        if (session is null || ended || session.Id != _activeId) _activeId = null;
+        if (session?.State.IsActive() == true) _activeId = session.Id;
+        _sessions = session is null ? [] : [session];
+        SessionsChanged?.Invoke(this, EventArgs.Empty);
+        if (ended) TaskEnded?.Invoke();
+    }
+
+    internal static bool SameProcess(string name, DateTimeOffset processStarted, DateTimeOffset taskStarted)
+        => name.StartsWith("GemLatch", StringComparison.OrdinalIgnoreCase) && processStarted <= taskStarted.AddSeconds(5);
+
+    private static bool? IsGemLatch(int pid, DateTimeOffset started)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return SameProcess(process.ProcessName, process.StartTime, started);
+        }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return null; }
     }
 
     internal static AgentSession? Parse(string json, DateTimeOffset now, Func<int, bool> alive)
+        => ParseState(json, now, (pid, _) => alive(pid));
+
+    private static AgentSession? ParseState(string json, DateTimeOffset now, Func<int, DateTimeOffset, bool?> alive)
     {
         try
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("versao", out var version)
+                || version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int format) || format != 1) return null;
             string id = Text(root, "id");
-            if (id.Length == 0 || !Date(root, "atualizado", out var updated)) return null;
-            bool active = root.TryGetProperty("ativo", out var flag) && flag.ValueKind == JsonValueKind.True;
+            if (id.Length == 0 || !Date(root, "atualizado", out var updated) || updated - now > TimeSpan.FromSeconds(30)
+                || !root.TryGetProperty("ativo", out var flag) || flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            bool active = flag.GetBoolean();
             // Tarefa encerrada fica como a última do Gemini por 12 h, como as conversas do chat da barra.
             if (!active && now - updated > TimeSpan.FromHours(12)) return null;
 
@@ -64,8 +96,9 @@ public sealed class GemLatchActivity : IAgentActivityProvider
                 "concluido" => AgentState.Completed,
                 "interrompido" => AgentState.Interrupted,
                 "erro" => AgentState.Error,
-                _ => active ? AgentState.Running : AgentState.Completed,
+                _ => AgentState.Unknown,
             };
+            if (state == AgentState.Unknown || active != state.IsActive()) return null;
             string caption = state switch
             {
                 AgentState.WaitingApproval => "Aguardando sua permissão na notificação do GemLatch",
@@ -76,11 +109,23 @@ public sealed class GemLatchActivity : IAgentActivityProvider
                 _ => StepText(step, route) + " · GemLatch",
             };
             // O GemLatch fechou no meio do pedido, ou o prazo dele passou sem o arquivo ser atualizado.
-            int pid = 0;
-            bool pidKnown = root.TryGetProperty("pid", out var pidValue) && pidValue.ValueKind == JsonValueKind.Number && pidValue.TryGetInt32(out pid);
-            bool lost = active && (pidKnown && !alive(pid)
-                || Date(root, "prazo", out var deadline) && now > deadline.AddMinutes(1));
-            if (lost) { state = AgentState.Interrupted; caption = "O GemLatch Switch fechou durante o pedido"; active = false; }
+            bool hasStart = Date(root, "inicio", out var started);
+            if (hasStart && started - updated > TimeSpan.FromSeconds(30)) return null;
+            bool hasDeadline = Date(root, "prazo", out var deadline);
+            bool lost = active && hasDeadline && now - deadline > TimeSpan.FromMinutes(1);
+            if (active && root.TryGetProperty("pid", out var pidValue))
+            {
+                if (pidValue.ValueKind != JsonValueKind.Number || !pidValue.TryGetInt32(out int pid) || pid <= 0
+                    || alive(pid, hasStart ? started : updated) is not { } running) return null;
+                lost |= !running;
+            }
+            if (active && !hasDeadline && now - updated > TimeSpan.FromMinutes(15)) return null;
+            if (lost)
+            {
+                state = AgentState.Interrupted;
+                caption = "O GemLatch Switch fechou ou o prazo terminou · entrega não confirmada";
+                active = false;
+            }
 
             string name = project.Length == 0 ? "" : Path.GetFileName(project.TrimEnd('\\', '/'));
             return new AgentSession
@@ -94,7 +139,8 @@ public sealed class GemLatchActivity : IAgentActivityProvider
                 ProjectDir = project.Length == 0 ? null : project,
                 Model = model.Length == 0 ? null : model,
                 State = state,
-                StartedAt = Date(root, "inicio", out var started) ? started : null,
+                StartedAt = hasStart ? started : null,
+                ObservationStale = lost,
                 LastActivity = updated,
                 ExecutionEnded = !active,
                 Delegated = true,

@@ -30,8 +30,9 @@ public class InstallerHardeningTests
     {
         // Pacote inválido: a barra nem foi fechada. Abrir outra faria a que está aberta mostrar as Configurações.
         string install = Setup("Install");
-        int stopped = At(install, "stopped = true; StopRunningApp();");
-        int reopen = At(install, "if (stopped && File.Exists(AppExe))");
+        int stopped = At(install, "stopped |= InstalledProcesses.Running(AppExe);");
+        int reopen = At(install, "if (stopped && !InstallationFiles.HasPending(InstallDir) && File.Exists(AppExe) && !InstalledProcesses.Running(AppExe))");
+        Assert.True(stopped < At(install, "StopRunningApp();") && At(install, "StopRunningApp();") < reopen);
         Assert.True(stopped < reopen);
         Assert.DoesNotContain("            if (File.Exists(AppExe))", install);
     }
@@ -41,9 +42,9 @@ public class InstallerHardeningTests
     {
         string install = Setup("Install");
         int replaced = At(install, "_filesReplaced = true;");
-        int uninstaller = At(install, "\"Uninstall.exe\"), true);");
+        int uninstaller = At(install, "}, Environment.ProcessPath!);");
         int emergency = At(install, "if (launch && !started && File.Exists(AppExe))");
-        Assert.True(replaced < uninstaller && uninstaller < emergency, "as etapas depois da troca dos arquivos ficam dentro do try");
+        Assert.True(uninstaller < replaced && replaced < emergency, "o desinstalador participa da mesma troca de arquivos");
         foreach (string step in new[] { "CreateShortcut(", "Registry.CurrentUser.CreateSubKey(UninstallKey)", "StartupService.Set(true, AppExe)" })
             Assert.True(At(install, step) < emergency, step + " dentro do try");
         // Na abertura de emergência, a ligação com o Codex já está gravada (instalação nova = desligada) e o erro segue (código 2).
@@ -86,13 +87,10 @@ public class InstallerHardeningTests
     {
         string stop = Setup("StopRunningApp");
         Assert.DoesNotContain("GetProcessesByName", stop);
-        Assert.Contains("InstalledAppRunning()", stop);
-        Assert.Contains("foreach (var p in InstalledAppProcesses())", stop);
-        Assert.Contains("p.Dispose();", stop);
-        string filter = Setup("InstalledAppProcesses");
-        Assert.Contains("p.SessionId == session", filter);
-        Assert.Contains("p.MainModule?.FileName?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true", filter);
-        Assert.Contains("else p.Dispose();", filter);
+        Assert.Contains("InstalledProcesses.Stop(AppExe,", stop);
+        Assert.Contains("InstalledProcesses.Stop(GatewayExe,", stop);
+        Assert.True(At(stop, "InstalledProcesses.Running(GatewayExe)") > At(stop, "InstalledProcesses.Stop(GatewayExe,"));
+        Assert.DoesNotContain("catch", stop);
     }
 
     [Fact]

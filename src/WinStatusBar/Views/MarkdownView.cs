@@ -1,10 +1,10 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
+using WinStatusBar.Core.Ai;
 using WinStatusBar.Views.Panels;
 using L = WinStatusBar.Services.Localization;
 
@@ -63,13 +63,13 @@ internal static class MarkdownView
 
             // Imagem sozinha na linha
             var img = Regex.Match(t, @"^!\[([^\]]*)\]\((\S+?)(?:\s+""[^""]*"")?\)$");
-            if (img.Success) { FlushParagraph(); host.Children.Add(ImageBlock(img.Groups[2].Value, img.Groups[1].Value)); i++; continue; }
+            if (img.Success) { FlushParagraph(); host.Children.Add(ChatImageActions.ImageBlock(img.Groups[2].Value, img.Groups[1].Value)); i++; continue; }
 
             // Tabela | a | b |
             if (t.StartsWith('|') && i + 1 < lines.Length && Regex.IsMatch(lines[i + 1].Trim(), @"^\|?\s*:?-{2,}"))
             {
                 FlushParagraph();
-                var rows = new List<string> { t };
+                var rows = new List<string> { t, lines[i + 1].Trim() };
                 i += 2;
                 while (i < lines.Length && lines[i].Trim().StartsWith('|')) rows.Add(lines[i++].Trim());
                 host.Children.Add(Table(rows));
@@ -230,19 +230,20 @@ internal static class MarkdownView
     private static FrameworkElement Table(List<string> rows)
     {
         static string[] Cells(string row) => row.Trim().Trim('|').Split('|').Select(c => c.Trim()).ToArray();
-        var cells = rows.Select(Cells).ToList();
+        if (!MarkdownTable.FitsGrid(rows)) return CodeBlock(string.Join("\n", rows), L.T("Tabela"));
+        var cells = rows.Where((_, index) => index != 1).Select(Cells).ToList();
         int cols = cells.Max(c => c.Length);
         var grid = new Grid();
         for (int c = 0; c < cols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 60 });
         for (int r = 0; r < cells.Count; r++)
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            for (int c = 0; c < cols; c++)
+            for (int c = 0; c < cells[r].Length; c++)
             {
                 var rtb = NewRich(BodyFontSize);
                 if (r == 0) rtb.FontWeight = FontWeights.SemiBold;
                 var p = new Paragraph();
-                AddInlines(p.Inlines, c < cells[r].Length ? cells[r][c] : string.Empty);
+                AddInlines(p.Inlines, cells[r][c]);
                 rtb.Blocks.Add(p);
                 var cell = new Border
                 {
@@ -263,22 +264,6 @@ internal static class MarkdownView
                 VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled,
             },
         };
-    }
-
-    private static FrameworkElement ImageBlock(string url, string alt)
-    {
-        var image = new Image { Stretch = Stretch.Uniform, MaxHeight = 260, HorizontalAlignment = HorizontalAlignment.Left };
-        try
-        {
-            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && (uri.Scheme is "http" or "https" or "file"))
-                image.Source = new BitmapImage(uri);
-        }
-        catch { }
-        var frame = new Border { CornerRadius = new CornerRadius(10), HorizontalAlignment = HorizontalAlignment.Left, Child = image, Margin = new Thickness(0, 4, 0, 4) };
-        // Clique amplia; botão direito copia, salva, abre no visualizador ou mostra na pasta (todas as IAs).
-        if (Uri.TryCreate(url, UriKind.Absolute, out var target) && target.Scheme is "http" or "https" or "file") ChatImageActions.Attach(frame, target, alt);
-        else if (alt.Length > 0) ToolTipService.SetToolTip(image, alt);
-        return frame;
     }
 
     // ------------------------------------------------------------------ texto em linha
@@ -323,7 +308,7 @@ internal static class MarkdownView
                 };
                 target.Add(new InlineUIContainer { Child = code });
             }
-            else if (m.Groups["iu"].Success) target.Add(Link(m.Groups["ia"].Value.Length > 0 ? "🖼 " + m.Groups["ia"].Value : "🖼", m.Groups["iu"].Value));
+            else if (m.Groups["iu"].Success) target.Add(new InlineUIContainer { Child = ChatImageActions.ImageBlock(m.Groups["iu"].Value, m.Groups["ia"].Value) });
             else if (m.Groups["lt"].Success) target.Add(Link(m.Groups["lt"].Value, m.Groups["lu"].Value));
             else if (m.Groups["au"].Success) target.Add(Link(m.Groups["au"].Value, m.Groups["au"].Value));
             else if (m.Groups["u"].Success) target.Add(Link(ShortUrl(m.Groups["u"].Value), m.Groups["u"].Value));
@@ -334,6 +319,8 @@ internal static class MarkdownView
 
     private static Inline Link(string label, string url)
     {
+        if (ChatMedia.IsReference(url, video: true) || ChatMedia.IsLegacy(url, video: true))
+            return new InlineUIContainer { Child = ChatImageActions.VideoLink(url, label) };
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "mailto"))
             return new Run { Text = label };
         var link = new Hyperlink { NavigateUri = uri, UnderlineStyle = UnderlineStyle.None };

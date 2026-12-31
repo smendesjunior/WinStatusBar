@@ -8,7 +8,10 @@ namespace WinStatusBar.Core.Ai.Codex.ApiResume;
 public enum ModelCheckResult { Ok, ModelNotFound, KeyRejected, OtherError }
 
 /// <summary>Resposta da conferência do modelo: resultado, organização cobrada (cabeçalho openai-organization) e detalhe sem a chave.</summary>
-public sealed record ModelCheck(ModelCheckResult Result, string? Organization, string? Detail, DateTimeOffset CheckedAt);
+public sealed record ModelCheck(ModelCheckResult Result, string? Organization, string? Detail, DateTimeOffset CheckedAt)
+{
+    public string? Project { get; init; }
+}
 
 /// <summary>Confere de graça se a chave enxerga o modelo (GET /v1/models/{id}), com o proxy do sistema e cache de 10 min.</summary>
 public sealed class OpenAiModelCheck(HttpMessageHandler? handler = null, Func<DateTimeOffset>? now = null)
@@ -58,7 +61,10 @@ public sealed class OpenAiModelCheck(HttpMessageHandler? handler = null, Func<Da
             };
             string? detail = verdict == ModelCheckResult.Ok ? null
                 : $"HTTP {code}: {Redact(body.Length > 300 ? body[..300] : body, apiKey)}";
-            return new ModelCheck(verdict, org, detail, _now());
+            return new ModelCheck(verdict, org, detail, _now())
+            {
+                Project = response.Headers.TryGetValues("openai-project", out var projects) ? projects.FirstOrDefault() : null,
+            };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception e)

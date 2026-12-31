@@ -125,10 +125,13 @@ public class ChatRegressionTests
         Assert.Contains("if (_commandLabel is null || _running || _submitting is not null) return;", submit);
         // A senha é tomada depois do teste de pedido vazio e devolvida só por quem a tomou (a continuação dos
         // conectores chama SubmitCommand de dentro do envio anterior e já tem a própria senha).
-        Assert.True(submit.IndexOf("if (prompt.Length == 0) return;", StringComparison.Ordinal) < submit.IndexOf("var ticket = _submitting = new object();", StringComparison.Ordinal));
-        Assert.Contains("try { await SubmitCommandAsync(prompt, ticket); }", submit);
-        Assert.Contains("finally { if (ReferenceEquals(_submitting, ticket)) _submitting = null; }", submit);
-        // Devolvida na linha em que _running liga: dali em diante quem segura o segundo envio é o _running.
+        Assert.True(submit.IndexOf("if (prompt.Length == 0) return;", StringComparison.Ordinal) < submit.IndexOf("var ticket = _submitting = new ChatTurn(", StringComparison.Ordinal));
+        Assert.Contains("try { await SubmitCommandAsync(ticket, cts); }", submit);
+        string cleanup = submit[submit.IndexOf("finally", StringComparison.Ordinal)..];
+        Assert.Contains("if (_commandCts == cts)", cleanup);
+        Assert.Contains("if (ReferenceEquals(_submitting, ticket))", cleanup);
+        Assert.Contains("_submitting = null;", cleanup);
+        // Devolvida no despacho. Durante a resposta quem impede o segundo envio é o _running.
         Assert.Contains("_running = true; _interrupted = false; if (ReferenceEquals(_submitting, ticket)) _submitting = null;", command);
     }
 
@@ -181,7 +184,8 @@ public class ChatRegressionTests
     public void HistorySummaryIsCancelledWhenStaleAndNeverOverwritesANewerOne()
     {
         string command = View("BarWindow.Command.cs");
-        Assert.Contains("if (_summaryConv == conv) _summaryCts?.Cancel();", ApiResumeSourceTests.Body(command, "private async Task SubmitCommandAsync(string prompt, object ticket)"));
+        string prepare = ApiResumeSourceTests.Body(command, "private async Task SubmitCommandAsync(ChatTurn ticket, CancellationTokenSource cts)");
+        Assert.Contains("if (_summaryConv == _conv) _summaryCts?.Cancel();", prepare[..prepare.IndexOf("await ", StringComparison.Ordinal)]);
         string summary = ApiResumeSourceTests.Body(command, "private async void SummarizeConversation(Conversation conv)");
         Assert.Contains("if (_summaryConv == conv) _summaryCts?.Cancel();", summary);
         Assert.Contains("if (count <= conv.AiSummaryFor) return;", summary);
@@ -194,10 +198,11 @@ public class ChatRegressionTests
     {
         string command = View("BarWindow.Command.cs");
         Assert.Contains("try { projects = await Task.Run(() => AgentPrompt.Projects(t)); }", ApiResumeSourceTests.Body(command, "private async void ShowProjectMenu()"));
-        Assert.Contains("try { list = await Task.Run(() => ConversationStore.List(80)); }", ApiResumeSourceTests.Body(command, "private async void ShowHistoryMenu(FrameworkElement anchor)"));
+        Assert.Contains("try { list = await Task.Run(() => ConversationStore.ListCards(80)); }", ApiResumeSourceTests.Body(command, "private async void ShowHistoryMenu(FrameworkElement anchor)"));
         Assert.Contains("catch (Exception ex) { App.Log(\"Projetos do agente: não foi possível ler · \" + ex.Message); return; }", command);
         Assert.Contains("catch (Exception ex) { App.Log(\"Histórico de conversas: não foi possível ler · \" + ex.Message); return; }", command);
-        Assert.Contains("foreach (var process in found) process.Dispose();", command);
+        Assert.DoesNotContain("Process.GetProcessesByName(", command);
+        Assert.Contains("await VoiceShortcut.SendWhenReadyAsync(chatGpt, hotkey, Current)", command);
     }
 
     // ---- Perguntas do chat (ContentDialog)
@@ -225,14 +230,15 @@ public class ChatRegressionTests
 
     // ---- Imagens do chat
     [Fact]
-    public void OldDownloadedChatImagesAreDeletedBeforeANewDownload()
+    public void ChatImagesDoNotFollowMarkdownOrLaunchFilesViaTheShell()
     {
         string images = View("ChatImageActions.cs");
-        string local = ApiResumeSourceTests.Body(images, "private static async Task<string> LocalFileAsync(Uri uri)");
-        Assert.True(local.IndexOf("DeleteOldDownloads();", StringComparison.Ordinal) is > 0 and var at && at < local.IndexOf("Http.GetByteArrayAsync(uri)", StringComparison.Ordinal));
-        string delete = ApiResumeSourceTests.Body(images, "private static void DeleteOldDownloads()");
-        Assert.Contains("var limit = DateTime.UtcNow.AddDays(-1);", delete);
-        Assert.Contains("Directory.EnumerateFiles(Path.GetTempPath(), \"wsb-imagem-*\")", delete);
-        Assert.Contains("if (File.GetLastWriteTimeUtc(old) < limit) File.Delete(old);", delete);
+        Assert.DoesNotContain("Process.Start", images);
+        Assert.DoesNotContain("GetByteArrayAsync", images);
+        Assert.DoesNotContain("wsb-imagem-", images);
+        Assert.DoesNotContain("new BitmapImage(uri)", images);
+        Assert.DoesNotContain("new BitmapImage(uri)", View("MarkdownView.cs"));
+        Assert.Contains("ChatMedia.OpenAsync", images);
+        Assert.Contains("ChatMedia.DownloadAsync", images);
     }
 }

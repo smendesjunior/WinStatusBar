@@ -88,30 +88,7 @@ public class ExecutorSafetyTests
         Assert.False(DesktopSafety.IsInside(@"D:\dados\projeto\x", @"C:\dados\projeto"));
     }
 
-    [Fact] public void HelperRefusesFolderIntoItselfBeforeTouchingTheDestination()
-    {
-        string skills = Skills();
-        int destination = skills.IndexOf("private static string Destination(", StringComparison.Ordinal);
-        Assert.True(destination > 0);
-        int guard = skills.IndexOf("DesktopSafety.IsInside", destination, StringComparison.Ordinal);
-        int recycle = skills.IndexOf("RecycleBin(dest)", destination, StringComparison.Ordinal);
-        int create = skills.IndexOf("Directory.CreateDirectory", destination, StringComparison.Ordinal);
-        Assert.True(guard > destination && guard < recycle && guard < create);
-    }
-
-    // ---- download: não trunca o que já existe e não deixa arquivo pela metade no lugar final
-    [Fact] public void DownloadGoesToATemporaryFileAndNeverOverwritesSilently()
-    {
-        string skills = Skills();
-        int start = skills.IndexOf("case \"download\":", StringComparison.Ordinal);
-        string body = skills[start..skills.IndexOf("case \"powershell\":", start, StringComparison.Ordinal)];
-        Assert.DoesNotContain("File.Create(to)", body);
-        Assert.Contains("r.Overwrite", body);
-        Assert.Contains(".part", body);
-        Assert.Contains("File.Move(", body);
-        Assert.Contains("File.Delete(", body);
-        Assert.Contains("RecycleBin(to)", body);
-    }
+    // Os efeitos de cópia, criação e substituição são exercitados com arquivos temporários em AuditFileTests.
 
     // ---- prazo do auxiliar por operação
     [Fact] public void WaitWindowAndSlowSystemOperationsOutliveTheirOwnLimits()

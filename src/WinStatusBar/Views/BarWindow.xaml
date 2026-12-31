@@ -296,10 +296,10 @@
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
-                            <TextBlock x:Uid="U9214c78c1796c7" Text="Codex 5h" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Codex5hVisible, Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind VM.CodexFirstLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Codex5hVisible, Mode=OneWay}" />
                             <TextBlock Grid.Column="1" Text="{x:Bind VM.Codex5h, Mode=OneWay}" Style="{StaticResource BarTitleText}" Visibility="{x:Bind VM.Codex5hVisible, Mode=OneWay}" HorizontalAlignment="Right" />
 
-                            <TextBlock x:Uid="U769e6415e0da92" Grid.Row="1" Text="Codex 7d" Style="{StaticResource BarValueText}" VerticalAlignment="Center" />
+                            <TextBlock Grid.Row="1" Text="{x:Bind VM.CodexLastLabel, Mode=OneWay}" TextTrimming="CharacterEllipsis" Style="{StaticResource BarValueText}" VerticalAlignment="Center" />
                             <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind VM.Codex7d, Mode=OneWay}" Style="{StaticResource BarValueText}" VerticalAlignment="Center" HorizontalAlignment="Right" />
                         </Grid>
                     </Grid>

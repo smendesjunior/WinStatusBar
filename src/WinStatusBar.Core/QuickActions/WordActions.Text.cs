@@ -30,7 +30,7 @@ public static partial class WordActions
         return await Edit(run, label, (_, range) =>
         {
             Guard(range, old);
-            Replace(range, old, next);
+            ApplyText([((object)range, old, next)], run.Token, protectNumbers);
             return "Seleção alterada no Word. Use Ctrl+Z para desfazer.";
         });
     }
@@ -82,21 +82,39 @@ public static partial class WordActions
             throw new InvalidOperationException("Selecione texto simples, sem campos, links, marcadores ou objetos do Word.");
     }
 
-    private static void Replace(dynamic range, string old, string next)
+    internal static void ApplyText(IReadOnlyList<(object Range, string Old, string Next)> ranges,
+        CancellationToken token, bool proofreading = true)
     {
-        // Mantém as extremidades idênticas (inclusive marcas de parágrafo) com seus estilos.
-        int start = range.Start;
-        int prefix = 0, suffix = 0;
-        int common = Math.Min(old.Length, next.Length);
-        while (prefix < common && old[prefix] == next[prefix]) prefix++;
-        if (prefix > 0 && char.IsHighSurrogate(old[prefix - 1])) prefix--;
-        while (suffix < common - prefix && old[^(suffix + 1)] == next[^(suffix + 1)]) suffix++;
-        if (suffix > 0 && char.IsLowSurrogate(old[^suffix])) suffix--;
-        range.SetRange(start + prefix, start + old.Length - suffix);
-        string replacement = next[prefix..^suffix];
-        range.Text = replacement;
-        if (((string?)range.Text ?? "") != replacement)
-            throw new InvalidOperationException("O Word não confirmou a edição. Confira o texto e use Ctrl+Z se necessário.");
+        // Planeja todas as edições antes da primeira escrita. Não desfaz ações de terceiros.
+        var plan = ranges.Select(r => TextEdits(r.Old, r.Next, proofreading, token)).ToArray();
+        int completed = 0;
+        bool attempted = false;
+        try
+        {
+            foreach (var (target, old, _) in ranges)
+            {
+                token.ThrowIfCancellationRequested();
+                dynamic range = target;
+                if ((string?)range.Text != old) throw new InvalidOperationException(Changed);
+                int start = range.Start;
+                foreach (var edit in plan[completed])
+                {
+                    token.ThrowIfCancellationRequested();
+                    range.SetRange(start + edit.Start, start + edit.End);
+                    if (((string?)range.Text ?? "") != old[edit.Start..edit.End]) throw new InvalidOperationException(Changed);
+                    token.ThrowIfCancellationRequested();
+                    attempted = true;
+                    range.Text = edit.Text;
+                    if (((string?)range.Text ?? "") != edit.Text) throw new InvalidOperationException("O Word não confirmou a edição.");
+                }
+                completed++;
+            }
+        }
+        catch (Exception ex) when (attempted)
+        {
+            throw new PartialActionException($"Edição parcial no Word. {completed}/{ranges.Count} trecho(s) confirmado(s). " +
+                "Confira também o trecho em andamento. Use Ctrl+Z no Word para desfazer.", ex);
+        }
     }
 
     internal sealed record Paragraph(int Id, string Text);
@@ -161,12 +179,7 @@ public static partial class WordActions
                 Guard(range, old);
                 ranges.Add((range, old, next));
             }
-            foreach (var (range, old, next) in ranges)
-            {
-                run.Token.ThrowIfCancellationRequested();
-                if ((string)((dynamic)range).Text != old) throw new InvalidOperationException(Changed);
-                Replace(range, old, next);
-            }
+            ApplyText(ranges, run.Token);
             return summary + " Use Ctrl+Z para desfazer.";
         });
     }

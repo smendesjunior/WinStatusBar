@@ -119,6 +119,8 @@ public sealed class QuotaSnapshot
     public QuotaWindow? Primary { get; init; }
     public QuotaWindow? Secondary { get; init; }
     public bool HasWindows => Primary is not null || Secondary is not null;
+    public bool HasQuotaDetails => AdditionalWindows.Count > 0 || ResetCreditsAvailable is not null
+        || ResetCredits.Count > 0 || CreditsText is not null;
     /// <summary>Só exibe 5h com a duração confirmada, inclusive quando o uso é zero.</summary>
     public bool HasFiveHourWindow => Primary?.WindowMinutes == 300;
     public string? PlanType { get; init; }

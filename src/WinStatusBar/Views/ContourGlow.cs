@@ -7,7 +7,6 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
-using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using WinStatusBar.Services;
 
@@ -19,7 +18,7 @@ namespace WinStatusBar.Views;
 /// ("linear infinite"): as cores deslizam na horizontal. Aqui, cada camada é um único gradiente contínuo (sem emendas):
 /// • linha: borda leve com o gradiente, no contorno inteiro;
 /// • brilho: o mesmo gradiente desfocado, nascendo na borda e esmaecendo para dentro do elemento;
-/// • halo: um contorno suave que continua sobre o título da janela abaixo da barra.
+/// • halo: uma faixa curta que desaparece antes dos limites da barra.
 /// Duas direções: linha e halo deslizam para um lado e o brilho para o outro, com ciclos de tamanhos diferentes, e o
 /// brilho respira devagar; assim o padrão não se repete. Anda pelo relógio único da barra (FrameClock) e respeita
 /// "Efeitos de animação" do Windows.
@@ -44,13 +43,11 @@ internal sealed class ContourGlow : IDisposable
     // Intensidades por tema: no claro, borda mais marcada e cores mais presentes.
     private static float GlowOpacity(bool dark) => dark ? 0.2f : 0.32f;
     private static float LineOpacity(bool dark) => dark ? 0.22f : 0.6f;
-    private static float OuterOpacity(bool dark) => dark ? 0.3f : 0.45f;
 
     private const float BlurAmount = 5f;        // brilho macio para dentro
     private const float GlowStroke = 13f;       // faixa desfocada sobre a borda: só a metade de dentro aparece
     private const float LineWidth = 1f;
-    // Deixa mais de três desvios do desfoque livres para o halo chegar a zero na borda da máscara.
-    private const float OuterPad = 12f, OuterBlur = 3.3f, OuterStroke = 1.9f, OuterGrow = 0.6f;
+    private const float OuterPad = GlowRim.Pad;
     private const float PixelsPerSecond = 156f; // 1,2× a velocidade anterior (pedido de 08/11/2026)
 
     private readonly FrameworkElement _element;
@@ -62,10 +59,9 @@ internal sealed class ContourGlow : IDisposable
     private readonly CompositionDrawingSurface _glowMask, _outerMask;
     private readonly CompositionRoundedRectangleGeometry _geometry;
     private readonly CompositionLinearGradientBrush _lineBrush, _glowBrush, _outerBrush;
-    private Canvas? _outerHost;
+    private readonly Canvas _outerHost = new() { IsHitTestVisible = false };
     private readonly AppBarService _bar;
-    private GlowOverflowWindow? _overflow;
-    private bool _disposed, _overflowFailed;
+    private bool _disposed;
     private Vector3 _placed = new(float.NaN);
     private bool _active, _running, _attached;
     private Vector2 _size;
@@ -73,7 +69,7 @@ internal sealed class ContourGlow : IDisposable
 
     public bool Enabled { get; set; } = true;
 
-    public ContourGlow(FrameworkElement element, float cornerRadius, AppBarService bar)
+    public ContourGlow(FrameworkElement element, float cornerRadius, AppBarService bar, Grid layout)
     {
         _bar = bar;
         _bar.Positioned += OnPositioned;
@@ -91,20 +87,34 @@ internal sealed class ContourGlow : IDisposable
         _root.IsVisible = false;
         _root.Children.InsertAtTop(_glowRoot);
         _root.Children.InsertAtTop(_lineRoot);
-        // Por fora: halo curto numa tela vazia acima do elemento.
+        // O halo compartilha a escala da barra e fica fora do ScrollViewer que recorta a pílula.
         _outerRoot = Masked(_outerBrush, out _outerMask);
+        Grid.SetColumnSpan(_outerHost, Math.Max(1, layout.ColumnDefinitions.Count));
+        layout.Children.Add(_outerHost);
+        ElementCompositionPreview.SetElementChildVisual(_outerHost, _outerRoot);
         _outerRoot.IsVisible = false;
         // Inscrito só enquanto o elemento está na tela: o evento é estático, e uma barra fechada (troca de monitor,
         // configurações aplicadas) ficaria presa na memória por ele.
-        element.Loaded += (_, _) => { DeviceReplaced -= OnDeviceReplaced; DeviceReplaced += OnDeviceReplaced; };
-        element.Unloaded += (_, _) => { DeviceReplaced -= OnDeviceReplaced; Update(restart: false); };
-        if (element.IsLoaded) DeviceReplaced += OnDeviceReplaced;
-
-        if (element.IsLoaded) Attach(); else element.Loaded += (_, _) => Attach();
+        void Loaded()
+        {
+            if (_disposed) return;
+            DeviceReplaced -= OnDeviceReplaced;
+            DeviceReplaced += OnDeviceReplaced;
+            Attach();
+        }
+        element.Loaded += (_, _) => Loaded();
+        element.Unloaded += (_, _) =>
+        {
+            DeviceReplaced -= OnDeviceReplaced;
+            _attached = false;
+            _maskDrawn = (new(float.NaN), float.NaN);
+            Update(restart: false);
+        };
+        if (element.IsLoaded) Loaded();
         element.SizeChanged += (_, _) => Update(restart: true);
         element.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Update(restart: false));
         AnimationGate.Watch(element, () => Update(restart: false)); // tela apagada: para; acesa: volta
-        element.LayoutUpdated += (_, _) => { if (_outerRoot.IsVisible) Place(); };
+        element.LayoutUpdated += (_, _) => { if (_running) Place(); };
         UpdateColors();
     }
 
@@ -157,7 +167,13 @@ internal sealed class ContourGlow : IDisposable
         {
             DrawStroke(_glowMask, size, scale, new Vector2(0.5f), size - new Vector2(1f), corner, GlowStroke, BlurAmount);
             var outer = size + new Vector2(2 * OuterPad);
-            DrawStroke(_outerMask, outer, scale, new Vector2(OuterPad + 0.5f - OuterGrow), size - new Vector2(1f) + new Vector2(2 * OuterGrow), corner + OuterGrow, OuterStroke, OuterBlur);
+            int width = (int)Math.Ceiling(outer.X * scale), height = (int)Math.Ceiling(outer.Y * scale);
+            _outerMask.Resize(new Windows.Graphics.SizeInt32 { Width = width, Height = height });
+            var pixels = GlowRim.Create(width, height, size.X, size.Y, Math.Min(_corner, size.Y / 2));
+            using var ds = CanvasComposition.CreateDrawingSession(_outerMask);
+            using var bitmap = CanvasBitmap.CreateFromBytes(ds.Device, pixels, width, height, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized);
+            ds.Blend = CanvasBlend.Copy;
+            ds.DrawImage(bitmap);
             _maskDrawn = (size, scale);
         }
         catch (Exception ex) { App.Log("Brilho do contorno: máscara não desenhada: " + ex.Message); }
@@ -205,23 +221,6 @@ internal sealed class ContourGlow : IDisposable
         if (_attached) { Update(restart: true); return; }
         _attached = true;
         ElementCompositionPreview.SetElementChildVisual(_element, _root);
-        // Primeiro Grid acima do elemento e de qualquer ScrollViewer (dentro do conteúdo da janela): não recorta o halo.
-        Grid? host = null;
-        var top = _element.XamlRoot?.Content;
-        for (DependencyObject? p = VisualTreeHelper.GetParent(_element); p is not null; p = VisualTreeHelper.GetParent(p))
-        {
-            if (p is ScrollViewer) host = null;
-            else if (host is null && p is Grid { CornerRadius.TopLeft: 0 } grid) host = grid;
-            if (ReferenceEquals(p, top)) break;
-        }
-        if (host is not null)
-        {
-            _outerHost = new Canvas { IsHitTestVisible = false };
-            Grid.SetRowSpan(_outerHost, Math.Max(1, host.RowDefinitions.Count));
-            Grid.SetColumnSpan(_outerHost, Math.Max(1, host.ColumnDefinitions.Count));
-            host.Children.Add(_outerHost);
-            ElementCompositionPreview.SetElementChildVisual(_outerHost, _outerRoot);
-        }
         Update(restart: true);
     }
 
@@ -235,8 +234,7 @@ internal sealed class ContourGlow : IDisposable
         _bar.FullscreenChanged -= OnFullscreenChanged;
         DeviceReplaced -= OnDeviceReplaced;
         SetActive(false);
-        _overflow?.Close();
-        _overflow = null;
+        if (_outerHost.Parent is Grid layout) layout.Children.Remove(_outerHost);
     }
 
     public void SetActive(bool active) { _active = active; Update(restart: false); }
@@ -250,48 +248,27 @@ internal sealed class ContourGlow : IDisposable
             for (int i = 0; i < brush.ColorStops.Count; i++) brush.ColorStops[i].Color = palette[i % palette.Length];
         _lineRoot.Opacity = LineOpacity(dark);
         _glowRoot.Opacity = GlowOpacity(dark);
-        _outerRoot.Opacity = OuterOpacity(dark);
-        _breathe = (GlowOpacity(dark), OuterOpacity(dark));
+        _outerRoot.Opacity = GlowRim.Opacity(HaloBackground, 1f);
+        _glowOpacity = GlowOpacity(dark);
     }
 
     private void Place()
     {
-        if (_outerHost is null) return;
         try
         {
             var p = _element.TransformToVisual(_outerHost).TransformPoint(new Windows.Foundation.Point(0, 0));
             var offset = new Vector3((float)p.X - OuterPad, (float)p.Y - OuterPad, 0);
+            if (!_outerRoot.IsVisible) _outerRoot.IsVisible = true;
             if (offset != _placed) { _outerRoot.Offset = offset; _placed = offset; }
-            PlaceOverflow();
         }
-        catch (ArgumentException) { _overflow?.HideStrip(); } // reorganização dos módulos
-    }
-
-    private void PlaceOverflow()
-    {
-        if (_overflowFailed || _element.XamlRoot is not { ContentIslandEnvironment: { } island } root || _bar.CurrentRect.Height <= 0) return;
-        var size = _outerRoot.Size;
-        var bounds = _element.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(-OuterPad, -OuterPad, size.X, size.Y));
-        var bar = _bar.CurrentRect;
-        var slice = GlowSlice.Below(bar.Width, bar.Height, bounds.X, bounds.Y, bounds.Width, bounds.Height, root.RasterizationScale);
-        if (slice is null) { _overflow?.HideStrip(); return; }
-        try
-        {
-            _overflow ??= new GlowOverflowWindow(Microsoft.UI.Win32Interop.GetWindowFromWindowId(island.AppWindowId), _outerRoot);
-            _overflow.ShowStrip(bar.Left, bar.Bottom, slice.Value, size);
-        }
-        catch (Exception ex)
-        {
-            _overflowFailed = true;
-            _overflow?.HideStrip();
-            App.Log("Brilho abaixo da barra: " + ex.Message);
-        }
+        catch (ArgumentException) { _outerRoot.IsVisible = false; } // reorganização dos módulos
     }
 
     // O contorno, o brilho e o halo compartilham a mesma amostra de tempo da tela da barra.
     private readonly record struct SlideSpec(CompositionLinearGradientBrush Brush, float Distance, double Seconds);
     private readonly List<SlideSpec> _slides = [];
-    private (float Glow, float Outer) _breathe;
+    public Color? HaloBackground { get; set; }
+    private float _glowOpacity;
     private Action<double>? _frame;
 
     /// <summary>Desliza o gradiente um período inteiro por ciclo (emenda perfeita), em velocidade constante.</summary>
@@ -313,10 +290,8 @@ internal sealed class ContourGlow : IDisposable
     private void OnFrame(double t)
     {
         foreach (var slide in _slides) slide.Brush.Offset = new Vector2((float)(slide.Distance * FrameClock.Phase(t, slide.Seconds)), 0);
-        _glowRoot.Opacity = Breath(t, 7.3, _breathe.Glow);
-        float outer = Breath(t, 9.1, _breathe.Outer);
-        _outerRoot.Opacity = outer;
-        if (_overflow is not null) _overflow.Halo.Opacity = outer;
+        _glowRoot.Opacity = Breath(t, 7.3, _glowOpacity);
+        _outerRoot.Opacity = GlowRim.Opacity(HaloBackground, Breath(t, 9.1, 1f));
     }
 
     private void Update(bool restart)
@@ -330,12 +305,11 @@ internal sealed class ContourGlow : IDisposable
             {
                 if (_frame is not null) FrameClock.Remove(_frame);
                 foreach (var brush in new[] { _lineBrush, _glowBrush, _outerBrush }) brush.Offset = Vector2.Zero;
-                _glowRoot.Opacity = GlowOpacity(App.IsDarkTheme); _outerRoot.Opacity = OuterOpacity(App.IsDarkTheme);
+                _glowRoot.Opacity = GlowOpacity(App.IsDarkTheme); _outerRoot.Opacity = GlowRim.Opacity(HaloBackground, 1f);
                 _running = false;
             }
             _root.IsVisible = false;
             _outerRoot.IsVisible = false;
-            _overflow?.HideStrip();
             return;
         }
         if (_running && !restart && size == _size) return;
@@ -353,10 +327,9 @@ internal sealed class ContourGlow : IDisposable
         _slides.Clear();
         Slide(_lineBrush, 0, period, 1, 1.00f);
         Slide(_glowBrush, 0, period * 1.37f, -1, 0.91f);     // sentido oposto ao da linha
-        Slide(_outerBrush, OuterPad, period * 1.18f, 1, 0.87f);
-        _breathe = (GlowOpacity(App.IsDarkTheme), OuterOpacity(App.IsDarkTheme));
+        Slide(_outerBrush, OuterPad, period, 1, 1.00f); // mesma cor da linha em cada ponto
+        _glowOpacity = GlowOpacity(App.IsDarkTheme);
         Place();
-        _outerRoot.IsVisible = _outerHost is not null;
         _root.IsVisible = true;
         _running = true;
         FrameClock.Add(_element, _frame ??= OnFrame);

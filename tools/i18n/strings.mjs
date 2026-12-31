@@ -55,7 +55,11 @@ export function write(lang, entries) {
 export function literals(file) {
   const text = readFileSync(file, 'utf8');
   const found = [];
-  for (const m of text.matchAll(/(?:LocalizedText|Localization)\.[TF]\(\s*"((?:[^"\\]|\\.)*)"/g))
+  const aliases = ['LocalizedText', 'Localization'];
+  for (const m of text.matchAll(/^\s*(?:global\s+)?using\s+(\w+)\s*=\s*(?:global::)?(?:\w+\.)*(?:LocalizedText|Localization)\s*;/gm))
+    aliases.push(escapeRegex(m[1]));
+  const call = new RegExp(String.raw`\b(?:${aliases.join('|')})\s*\.\s*[TF]\s*\(\s*"((?:[^"\\]|\\.)*)"`, 'g');
+  for (const m of text.matchAll(call))
     found.push(m[1].replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
       .replace(/\\(["\\nrt])/g, (_, c) => ({ '"': '"', '\\': '\\', n: '\n', r: '\r', t: '\t' }[c])));
   return found;

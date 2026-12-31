@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
+using WinStatusBar.Core.Ai.Codex;
 using WinStatusBar.Core.Integration;
 
 namespace WinStatusBar.Setup;
@@ -28,6 +29,7 @@ internal static class Program
     private static string DataDir => Path.Combine(LocalAppData, AppName);
     private static string ShortcutPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppName + ".lnk");
     private static string AppExe => Path.Combine(InstallDir, "WinStatusBar.exe");
+    private static string GatewayExe => Path.Combine(InstallDir, "Automation", CodexIntegration.ExeName);
     private static string CollectorExe => Path.Combine(InstallDir, "WinStatusBar.Collector.exe");
 
     [STAThread]
@@ -49,7 +51,7 @@ internal static class Program
             {
                 // O desinstalador fica dentro da pasta de instalação: copia-se para %TEMP% para poder apagá-la.
                 string self = Environment.ProcessPath!;
-                if (self.StartsWith(InstallDir, StringComparison.OrdinalIgnoreCase) && !args.Contains("/fromtemp"))
+                if (string.Equals(Path.GetDirectoryName(self), InstallDir, StringComparison.OrdinalIgnoreCase) && !args.Contains("/fromtemp"))
                 {
                     string temp = Path.Combine(Path.GetTempPath(), $"WinStatusBar.Uninstall.{Guid.NewGuid():N}.exe");
                     File.Copy(self, temp, true);
@@ -70,7 +72,8 @@ internal static class Program
                 // Dois cliques no EXE: assistente de 3 etapas. Ele grava o próprio registro (setup.log).
                 return RunWizard();
             }
-            else Install(args.Any(a => a.Equals("/update", StringComparison.OrdinalIgnoreCase)), launch: true, step: null);
+            else Install(args.Any(a => a.Equals("/update", StringComparison.OrdinalIgnoreCase)), launch: true, step: null,
+                allowBusy: args.Any(a => a.Equals("/allowbusy", StringComparison.OrdinalIgnoreCase)));
             code = 0;
         }
         catch (Exception ex)
@@ -101,7 +104,7 @@ internal static class Program
                 // O registro guarda o erro técnico; a etapa 3 mostra o motivo em português simples.
                 Log.AppendLine("ERRO: " + ex.GetType().Name + ": " + ex.Message);
                 result = 2;
-                throw new InvalidOperationException(SetupErrorText.Explain(ex, installed is not null, _filesReplaced), ex);
+                throw new InvalidOperationException(SetupErrorText.Explain(ex, installed is not null, _filesReplaced, InstallationFiles.HasPending(InstallDir)), ex);
             }
             finally { WriteLog("install"); }
         }, Path.Combine(DataDir, "setup.log"));
@@ -123,19 +126,31 @@ internal static class Program
         catch { return null; }
     }
 
-    private static void Install(bool updateOnly, bool launch, Action<string>? step)
+    private static void Install(bool updateOnly, bool launch, Action<string>? step, bool allowBusy = false)
     {
         using var payload = typeof(Program).Assembly.GetManifestResourceStream("payload.zip")
                            ?? throw new InvalidOperationException("Pacote do aplicativo ausente no instalador.");
         step?.Invoke("Copiando os arquivos…");
         // Só reabre a barra numa falha se ela chegou a ser fechada: com o pacote inválido a barra continua aberta, e uma
         // segunda instância faria a que está aberta mostrar a janela de Configurações no meio de uma atualização silenciosa.
-        bool stopped = false;
-        try { InstallationFiles.Replace(payload, InstallDir, () => { step?.Invoke("Fechando a barra…"); stopped = true; StopRunningApp(); }); _filesReplaced = true; }
+        bool stopped = false, announced = false;
+        try
+        {
+            // Nas atualizações automáticas a barra mantém outra leitura até sair. Um pedido do Office
+            // iniciado em paralelo impede a troca enquanto o encaminhador não estiver livre.
+            using var drain = updateOnly && !allowBusy ? InstallationActivity.Drain() : null;
+            InstallationFiles.Replace(payload, InstallDir, () =>
+            {
+                if (!announced) { announced = true; step?.Invoke("Fechando a barra…"); }
+                stopped |= InstalledProcesses.Running(AppExe);
+                StopRunningApp();
+            }, Environment.ProcessPath!);
+            _filesReplaced = true;
+        }
         catch
         {
-            // A failed update must not leave the previous, preserved installation closed.
-            if (stopped && File.Exists(AppExe))
+            // Nunca abra uma segunda barra nem uma geração que ainda precise de recuperação.
+            if (stopped && !InstallationFiles.HasPending(InstallDir) && File.Exists(AppExe) && !InstalledProcesses.Running(AppExe))
                 try { StartApp(); } catch { }
             throw;
         }
@@ -143,7 +158,6 @@ internal static class Program
         bool started = false;
         try
         {
-            File.Copy(Environment.ProcessPath!, Path.Combine(InstallDir, "Uninstall.exe"), true);
             Log.AppendLine($"Arquivos: {InstallDir}");
 
             step?.Invoke("Criando o atalho no menu Iniciar…");
@@ -170,7 +184,11 @@ internal static class Program
             Log.AppendLine("Registrado em Aplicativos instalados.");
 
             // Toda instalação/atualização migra para a tarefa de logon (sem o atraso do Run; sem administrador).
-            if (ReadStartWithWindows()) { StartupService.Set(true, AppExe); Log.AppendLine("Inicialização automática ativada (" + StartupService.LastMethod + ")."); }
+            if (ReadStartWithWindows())
+            {
+                try { StartupService.Set(true, AppExe); Log.AppendLine("Inicialização automática: " + StartupService.LastMethod + "."); }
+                catch (Exception ex) { Log.AppendLine("Inicialização automática não confirmada: " + ex.Message); }
+            }
 
             // Antes de abrir a barra: ela também grava as configurações do Claude ao iniciar.
             step?.Invoke("Ligando ao Claude Code…");
@@ -192,7 +210,7 @@ internal static class Program
         }
         catch
         {
-            // Os arquivos já foram trocados e a barra está fechada: uma falha nas etapas finais (desinstalador, atalho,
+            // Os arquivos já foram trocados e a barra está fechada: uma falha nas etapas finais (atalho,
             // registro, inicialização automática) não pode deixar a atualização silenciosa sem a barra. O erro segue (código 2).
             if (launch && !started && File.Exists(AppExe))
             {
@@ -259,6 +277,8 @@ internal static class Program
 
     private static void Uninstall(bool keepData)
     {
+        if (InstallationFiles.HasPending(InstallDir))
+            throw new InvalidOperationException("Há uma instalação interrompida. Abra o instalador para recuperar os arquivos antes de remover a barra.");
         // Primeiro, antes de mudar qualquer coisa: a autorização permanente de sensores só sai com administrador (UAC).
         // Se a pessoa recusar, a desinstalação para aqui com tudo como estava (barra aberta, Codex ligado).
         if (SensorPermissionTask.IsEnabled())
@@ -266,24 +286,24 @@ internal static class Program
             var permission = new ProcessStartInfo(Path.Combine(InstallDir, "Sensors", SensorPermissionTask.ExecutableName))
                 { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
             permission.ArgumentList.Add("--disable");
+            permission.ArgumentList.Add(SensorPermissionTask.CurrentSid);
             using var process = Process.Start(permission);
             process?.WaitForExit();
+            if (process?.ExitCode == SensorPermissionTask.DifferentAccount)
+                throw new InvalidOperationException(SensorPermissionTask.AccountMessage + " A desinstalação foi interrompida.");
             if (process is null || process.ExitCode != 0 || SensorPermissionTask.IsEnabled())
                 throw new InvalidOperationException("Não foi possível remover a autorização permanente de sensores. A desinstalação foi interrompida.");
         }
-        // IAs da barra no Codex ligadas: o Codex volta à configuração de antes (senão ficaria apontando para o
-        // encaminhador, que sai junto com a barra).
-        string codexIas = Path.Combine(InstallDir, "Automation", WinStatusBar.Core.Ai.Codex.CodexIntegration.ExeName);
-        if (WinStatusBar.Core.Ai.Codex.CodexIntegration.LoadState().Ligado && File.Exists(codexIas))
+        string codexHome = Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } home
+            ? home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+        CodexRemoval.EnsureRestored(CodexIntegration.StateFile, Path.Combine(codexHome, "config.toml"), () =>
         {
-            try
-            {
-                using var off = Process.Start(new ProcessStartInfo(codexIas, "--desligar") { UseShellExecute = false, CreateNoWindow = true });
-                bool done = off?.WaitForExit(60_000) == true;
-                Log.AppendLine(done && off!.ExitCode == 0 ? "Codex: IAs da barra desligadas (config.toml devolvido)." : "Codex: não foi possível desligar as IAs da barra; confira o config.toml do Codex.");
-            }
-            catch (Exception ex) { Log.AppendLine("Codex: " + ex.Message); }
-        }
+            if (!File.Exists(GatewayExe)) throw new FileNotFoundException("O componente da integração está ausente.");
+            using var off = Process.Start(new ProcessStartInfo(GatewayExe, "--desligar") { UseShellExecute = false, CreateNoWindow = true });
+            if (off is null || !off.WaitForExit(60_000) || off.ExitCode != 0)
+                throw new InvalidOperationException("A integração não confirmou o desligamento.");
+        });
+        Log.AppendLine("Codex: desligamento conferido.");
         StopRunningApp();
         Log.AppendLine("Barra encerrada (registro da AppBar removido).");
         try { Log.AppendLine("Claude Code: " + ClaudeIntegrationInstaller.Uninstall()); }
@@ -295,77 +315,24 @@ internal static class Program
         {
             try { Directory.Delete(InstallDir, true); } catch { Thread.Sleep(500); }
         }
-        Log.AppendLine(Directory.Exists(InstallDir) ? $"Não foi possível remover totalmente {InstallDir}." : "Arquivos do programa removidos.");
+        if (Directory.Exists(InstallDir))
+            throw new InvalidOperationException($"A remoção ficou incompleta. Os dados foram mantidos. Confira {InstallDir}.");
+        Log.AppendLine("Arquivos do programa removidos.");
         if (!keepData)
         {
-            try { if (Directory.Exists(DataDir)) Directory.Delete(DataDir, true); Log.AppendLine("Configurações do WinStatusBar removidas."); } catch { }
+            if (Directory.Exists(DataDir)) Directory.Delete(DataDir, true);
+            Log.AppendLine("Configurações do WinStatusBar removidas.");
         }
     }
 
-    /// <summary>Pede encerramento limpo (evento nomeado → a barra faz ABM_REMOVE); só força se não responder.</summary>
     private static void StopRunningApp()
     {
-        string sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
-        if (EventWaitHandle.TryOpenExisting("WinStatusBar.Exit." + sid, out var ev)) { ev.Set(); ev.Dispose(); }
-        var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (DateTime.UtcNow < deadline && InstalledAppRunning()) Thread.Sleep(200);
-        foreach (var p in InstalledAppProcesses())
-        {
-            try { p.Kill(); p.WaitForExit(3000); Log.AppendLine("Processo encerrado à força."); } catch { }
-            finally { p.Dispose(); }
-        }
-        StopCodexComponent();
-    }
-
-    private static bool InstalledAppRunning()
-    {
-        var running = InstalledAppProcesses();
-        foreach (var p in running) p.Dispose();
-        return running.Count > 0;
-    }
-
-    /// <summary>
-    /// Processos da barra instalada: nesta sessão e com o executável dentro da pasta de instalação. Um WinStatusBar.exe
-    /// de outra pasta (compilação de desenvolvimento) ou de outra sessão não é esperado nem encerrado; executável que
-    /// não pode ser lido não é tratado como nosso. Quem chama libera os processos devolvidos.
-    /// </summary>
-    private static List<Process> InstalledAppProcesses()
-    {
-        var own = new List<Process>();
-        int session;
-        using (var self = Process.GetCurrentProcess()) session = self.SessionId;
-        string prefix = InstallDir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        foreach (var p in Process.GetProcessesByName(AppName))
-        {
-            bool ours = false;
-            try { ours = p.SessionId == session && p.MainModule?.FileName?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true; }
-            catch { }
-            if (ours) own.Add(p); else p.Dispose();
-        }
-        return own;
-    }
-
-    /// <summary>
-    /// Encaminhador das IAs no Codex (pasta Automation): roda sem a barra, então é encerrado à parte antes de trocar os
-    /// arquivos. A barra o inicia de novo ao abrir (se a ligação com o Codex estiver ligada).
-    /// </summary>
-    private static void StopCodexComponent()
-    {
-        string name = WinStatusBar.Core.Ai.Codex.CodexIntegration.ProcessName;
-        if (Process.GetProcessesByName(name).Length == 0) return;
-        if (EventWaitHandle.TryOpenExisting(WinStatusBar.Core.Ai.Codex.CodexIntegration.QuitEventName, out var quit)) { quit.Set(); quit.Dispose(); }
-        var deadline = DateTime.UtcNow.AddSeconds(6);
-        while (DateTime.UtcNow < deadline && Process.GetProcessesByName(name).Length > 0) Thread.Sleep(200);
-        foreach (var p in Process.GetProcessesByName(name))
-        {
-            try
-            {
-                if (p.MainModule?.FileName?.StartsWith(InstallDir, StringComparison.OrdinalIgnoreCase) == false) continue;
-                p.Kill(); p.WaitForExit(3000); Log.AppendLine("Encaminhador do Codex encerrado à força.");
-            }
-            catch { }
-        }
-        Log.AppendLine("Encaminhador do Codex encerrado para a troca dos arquivos.");
+        using var identity = WindowsIdentity.GetCurrent();
+        InstalledProcesses.Stop(AppExe, "WinStatusBar.Exit." + identity.User!.Value, TimeSpan.FromSeconds(8));
+        InstalledProcesses.Stop(GatewayExe, CodexIntegration.QuitEventName, TimeSpan.FromSeconds(6));
+        if (InstalledProcesses.Running(AppExe) || InstalledProcesses.Running(GatewayExe))
+            throw new InvalidOperationException("A barra ou o encaminhador ainda está em execução. Feche ambos e tente de novo.");
+        Log.AppendLine("Barra e encaminhador do Codex encerrados.");
     }
 
     private static bool ReadStartWithWindows()

@@ -4929,4 +4929,355 @@ Claude 5h {4} · 7d {5}</value>
   <data name="SC52D7BF2CD2F4C3B" xml:space="preserve">
     <value>結果を確認中</value>
   </data>
+  <data name="S78871F793AB76BCA" xml:space="preserve">
+    <value>設定を確認できません</value>
+  </data>
+  <data name="S505B0B0107B01429" xml:space="preserve">
+    <value>Codex の config.toml を確認できませんでした。続行する前に、ファイルへのアクセスと環境ルールを確認してください。</value>
+  </data>
+  <data name="S388FB3D0729EA2BB" xml:space="preserve">
+    <value>検索が完了していません。一部の会話が表示されていない可能性があります。</value>
+  </data>
+  <data name="S3C9C2B6E0659CA01" xml:space="preserve">
+    <value>キューを一時停止しています。別の会話を開始するには「API で続行」を有効にしてください。</value>
+  </data>
+  <data name="S5ABBDB5DA5767FE3" xml:space="preserve">
+    <value>期間中の組織の合計（他の利用分と終了後 3 時間以内の調整を含む）· {0} 米ドル</value>
+  </data>
+  <data name="SDCA78046A203FF5A" xml:space="preserve">
+    <value>費用を確認できません。終了から 3 時間以内にダッシュボードで組織と金額を確認する必要があります。</value>
+  </data>
+  <data name="S276C5469671FCBFA" xml:space="preserve">
+    <value>プロセスを特定できません。キューは確認を待っています。</value>
+  </data>
+  <data name="S971B6D4927A96A8F" xml:space="preserve">
+    <value>上へ移動</value>
+  </data>
+  <data name="SB063A2B49F639A40" xml:space="preserve">
+    <value>下へ移動</value>
+  </data>
+  <data name="S368B8C6839B1EF3E" xml:space="preserve">
+    <value>バーの使用枠</value>
+  </data>
+  <data name="SE127CC18C4171CDF" xml:space="preserve">
+    <value>キーボードで AI を移動するには、Alt+↑ または Alt+↓ を押します。</value>
+  </data>
+  <data name="S9914AD2706FB5C42" xml:space="preserve">
+    <value>操作できません。</value>
+  </data>
+  <data name="SF85156E5B5896F2D" xml:space="preserve">
+    <value>この PC のみに完全なレポートを表示</value>
+  </data>
+  <data name="S66604080361ACA5C" xml:space="preserve">
+    <value>予約済みまたは無効なショートカットです。F9 または Ctrl+Space をお試しください。</value>
+  </data>
+  <data name="S766FC0ACE8185EAD" xml:space="preserve">
+    <value>公式アプリと同じ音声ショートカットを指定してください。バーは前面のアプリを確認できた場合にのみ送信します。不明な場合は空欄のままアプリの波形ボタンを使用してください。</value>
+  </data>
+  <data name="SEEBD2EFEAF4EFEBB" xml:space="preserve">
+    <value>公式アプリの波形ボタンで音声モードを開始してください。</value>
+  </data>
+  <data name="S0B3137977AF8CE82" xml:space="preserve">
+    <value>アプリを確認できなかったか、ショートカットを送信できませんでした。公式アプリの波形ボタンで音声モードを開始してください。</value>
+  </data>
+  <data name="SCA666F2139F54FD4" xml:space="preserve">
+    <value>履歴を読み込んでいます…</value>
+  </data>
+  <data name="S8C9AAB70D2A26BB6" xml:space="preserve">
+    <value>まもなく項目がここに表示されます。</value>
+  </data>
+  <data name="SA2B3758E4F081EDA" xml:space="preserve">
+    <value>ピン留めを保存できませんでした。もう一度お試しください。</value>
+  </data>
+  <data name="SC5EF306DA76BA1FB" xml:space="preserve">
+    <value>削除待ちが {0:N0} 件あります。履歴を再度開くと再試行します。</value>
+  </data>
+  <data name="S5DDF469626F683FE" xml:space="preserve">
+    <value>{0:N0} 件の項目を削除できませんでした。</value>
+  </data>
+  <data name="SF3A1764A909D8972" xml:space="preserve">
+    <value>絵文字全体の送信を Windows で確認できませんでした。</value>
+  </data>
+  <data name="S0FE327B51E100BD7" xml:space="preserve">
+    <value>ネットワーク料金が不明なため一時停止</value>
+  </data>
+  <data name="SCD96FBDA5E00D191" xml:space="preserve">
+    <value>このキーで利用可能なモデルが見つかりませんでした。</value>
+  </data>
+  <data name="S31D98C98D7C970BC" xml:space="preserve">
+    <value>管理者キー</value>
+  </data>
+  <data name="SA3EE57894D72A602" xml:space="preserve">
+    <value>保存して確認</value>
+  </data>
+  <data name="S169F24C7215E05F0" xml:space="preserve">
+    <value>任意の管理者キーで使用量と費用のグラフを表示できます。残高はログイン中の OpenAI アカウントから取得します。</value>
+  </data>
+  <data name="SCEE2760D58317C39" xml:space="preserve">
+    <value>グラフ…</value>
+  </data>
+  <data name="S93B5196E5ACCE2EF" xml:space="preserve">
+    <value>管理者キーを使ったグラフ</value>
+  </data>
+  <data name="S4AB53332E16A8875" xml:space="preserve">
+    <value>管理者キーによる直接照会を設定</value>
+  </data>
+  <data name="S93AC580461ECCC5D" xml:space="preserve">
+    <value>利用可能な残高</value>
+  </data>
+  <data name="S60D0C40DE98B82C2" xml:space="preserve">
+    <value>次の有効期限は {0:d} です</value>
+  </data>
+  <data name="S906C3C0E12CC2322" xml:space="preserve">
+    <value>支出</value>
+  </data>
+  <data name="SA039DFB9628B53DD" xml:space="preserve">
+    <value>トークン</value>
+  </data>
+  <data name="S54C5A92630EA425E" xml:space="preserve">
+    <value>リクエスト</value>
+  </data>
+  <data name="SC1BD315E1C0279A1" xml:space="preserve">
+    <value>{0:d} ～ {1:d} · 更新日時 {2:g}</value>
+  </data>
+  <data name="SBC06A8F8A9868B0A" xml:space="preserve">
+    <value> · 管理者キー</value>
+  </data>
+  <data name="SEA46F7994DAB7AC9" xml:space="preserve">
+    <value>接続中のアカウント</value>
+  </data>
+  <data name="SBD8B8EA562C3AC1C" xml:space="preserve">
+    <value> · OpenAI ダッシュボードのフィルター</value>
+  </data>
+  <data name="S35C11F6F3F016A50" xml:space="preserve">
+    <value> · 一部の期間、報告のある日のみ</value>
+  </data>
+  <data name="S4940C2D2A0ED7654" xml:space="preserve">
+    <value>API に問い合わせています…</value>
+  </data>
+  <data name="S84D7FDF4EEE97B48" xml:space="preserve">
+    <value>{0} の利用枠を使い切りました。別の送信先を選ぶか、新しい会話を始めてください。</value>
+  </data>
+  <data name="S653FAE0635842FBB" xml:space="preserve">
+    <value>質問を入力するか操作を選択…</value>
+  </data>
+  <data name="SF39951382419BE7D" xml:space="preserve">
+    <value>最大 4 つの補助 AI に質問の冒頭が送られる場合があります。ウィンドウやファイルは含まれません。設定 › チャットで変更できます。</value>
+  </data>
+  <data name="S3ED32261D3611539" xml:space="preserve">
+    <value>補助 AI に問い合わせずに空き状況で選択します。</value>
+  </data>
+  <data name="S45EBE4E70057BA11" xml:space="preserve">
+    <value>Windows 操作用にローカル AI が選択されました。内容を確認し、パネルから送信してください。</value>
+  </data>
+  <data name="S7D3E4D6DC900B59B" xml:space="preserve">
+    <value>操作</value>
+  </data>
+  <data name="SC41BA08782E1F861" xml:space="preserve">
+    <value>直近の利用可能なカタログを表示しています。</value>
+  </data>
+  <data name="S12489F3DB5633AAC" xml:space="preserve">
+    <value>送信できませんでした。送信先を確認してもう一度お試しください。</value>
+  </data>
+  <data name="SB7B55D6A96234D26" xml:space="preserve">
+    <value>「おまかせ」で利用可能な送信先がありません。利用枠を確認するか、ローカル AI を有効にするか、手動で送信先を選んでください。</value>
+  </data>
+  <data name="S0CA8618B1A910F19" xml:space="preserve">
+    <value>別のデバイスで削除された会話です。新しい会話を始めてください。</value>
+  </data>
+  <data name="SCB3F1324A4216C9E" xml:space="preserve">
+    <value>この会話には 2 つのバージョンがあります。両方とも履歴に保存されています。</value>
+  </data>
+  <data name="S472A292612C75B03" xml:space="preserve">
+    <value>コピーが競合しています。続行すると新しい会話が作成されます。</value>
+  </data>
+  <data name="SD5EBA0C2DB380252" xml:space="preserve">
+    <value>会話が変更されたか、利用できません。履歴を開き直してください。</value>
+  </data>
+  <data name="S47E3D2F9AED9E9DE" xml:space="preserve">
+    <value>会話 {0} 件と実行ステップのテンプレートを削除</value>
+  </data>
+  <data name="S5D3015B63D8AF4F4" xml:space="preserve">
+    <value>表</value>
+  </data>
+  <data name="S510DADB4553D9653" xml:space="preserve">
+    <value>{0} を終了</value>
+  </data>
+  <data name="S15F8A79EF577512D" xml:space="preserve">
+    <value>保護されたプロセスか、識別情報を確認できません。</value>
+  </data>
+  <data name="S26C704147EEC9C98" xml:space="preserve">
+    <value>プロセスの CPU 使用率の合計（100% = 全コア）。</value>
+  </data>
+  <data name="SB28FF03E7410FECD" xml:space="preserve">
+    <value>セッション {0}</value>
+  </data>
+  <data name="S2A8FF800C5A814CD" xml:space="preserve">
+    <value>すべて選択</value>
+  </data>
+  <data name="SDE59EBD32A7025A0" xml:space="preserve">
+    <value>プロセスの識別情報が変わったか、Windows が終了を拒否しました。</value>
+  </data>
+  <data name="SA8EA10882BFF4FE8" xml:space="preserve">
+    <value>詳細を取得できません</value>
+  </data>
+  <data name="S791E7C6B20051890" xml:space="preserve">
+    <value>ネットワーク使用量の多いアプリ</value>
+  </data>
+  <data name="SB7FD6A0C2EE72F0D" xml:space="preserve">
+    <value>読み取り中…</value>
+  </data>
+  <data name="SDA49AEBB199DACBB" xml:space="preserve">
+    <value>このインストールにはセンサーコンポーネントがありません。</value>
+  </data>
+  <data name="SDA37CF8490406E31" xml:space="preserve">
+    <value>Windows で承認が完了しませんでした。</value>
+  </data>
+  <data name="SA6E1E71CC5E98868" xml:space="preserve">
+    <value>承認がキャンセルされました。</value>
+  </data>
+  <data name="S6E65A6D44DEEC8CB" xml:space="preserve">
+    <value>承認できませんでした：</value>
+  </data>
+  <data name="S9B1EC36B83F96CF4" xml:space="preserve">
+    <value>Windows でアプリ別のネットワーク使用量を表示するには管理者権限が必要です。CPU 温度も取得するバーのセンサーヘルパーを一度承認してください。</value>
+  </data>
+  <data name="SB3317A1C9D736946" xml:space="preserve">
+    <value>ヘルパーから収集状態が報告されません。再承認して更新してください。</value>
+  </data>
+  <data name="SB2D3CC9BD91C7EE9" xml:space="preserve">
+    <value>ネットワークヘルパーから最近の応答がありません。</value>
+  </data>
+  <data name="S95446EF1C0527616" xml:space="preserve">
+    <value>アプリ別のネットワーク情報の収集が中断されました。</value>
+  </data>
+  <data name="S6C55F662338C7F11" xml:space="preserve">
+    <value>再承認…</value>
+  </data>
+  <data name="SCA3CFA1DBD251030" xml:space="preserve">
+    <value>承認…</value>
+  </data>
+  <data name="SE117BAD441C6F5F3" xml:space="preserve">
+    <value>すべてのアダプター · 直近 3 秒 · {0}</value>
+  </data>
+  <data name="S0664C95D33A7DB48" xml:space="preserve">
+    <value>一部のデータのみ</value>
+  </data>
+  <data name="SC0086429438B162D" xml:space="preserve">
+    <value>現在ネットワークを使用しているアプリはありません。</value>
+  </data>
+  <data name="SF150AFD3C5994D18" xml:space="preserve">
+    <value>システム</value>
+  </data>
+  <data name="S19FA6D1F8F3A0D4F" xml:space="preserve">
+    <value>プロセス {0}</value>
+  </data>
+  <data name="SFF65C2F9960537C8" xml:space="preserve">
+    <value>受信（直近 3 秒の平均）</value>
+  </data>
+  <data name="S7296DA4058C4A750" xml:space="preserve">
+    <value>送信（直近 3 秒の平均）</value>
+  </data>
+  <data name="SAD9BEB2E3813C89B" xml:space="preserve">
+    <value>{0} プラン</value>
+  </data>
+  <data name="S4F8D8E39CB2D928A" xml:space="preserve">
+    <value>Codex を開く</value>
+  </data>
+  <data name="S55F7B9BB10574328" xml:space="preserve">
+    <value>Claude を開く</value>
+  </data>
+  <data name="S1105E0790EA4AAFA" xml:space="preserve">
+    <value>使用するクレジットを選んでください。各ボタンはその上に表示されたリセットに対応します。</value>
+  </data>
+  <data name="S9E06AA3EA4E56C8A" xml:space="preserve">
+    <value>有効期限 {0:g}</value>
+  </data>
+  <data name="S18DED667289FF900" xml:space="preserve">
+    <value>有効期限の情報なし</value>
+  </data>
+  <data name="S40AB353A6B48DA19" xml:space="preserve">
+    <value>このリセットを使用</value>
+  </data>
+  <data name="SB4775F6DA1C9ABA5" xml:space="preserve">
+    <value>このクレジットの ID がアカウントから提供されていません。公式パネルから使用してください。</value>
+  </data>
+  <data name="S5A332D2EBA1E0B3A" xml:space="preserve">
+    <value>この Codex リセットを使用しますか？</value>
+  </data>
+  <data name="S720F58BE16A04317" xml:space="preserve">
+    <value>このクレジットのみを使用します。API 残高は増えません。</value>
+  </data>
+  <data name="S518E7C06981533E1" xml:space="preserve">
+    <value>この PC に Codex が見つかりません。</value>
+  </data>
+  <data name="S5F106577D4BC0528" xml:space="preserve">
+    <value>選択したリセットをリクエストしています…</value>
+  </data>
+  <data name="SC61F9FDFA2EAAE7B" xml:space="preserve">
+    <value>リセットを適用し、利用枠を更新しました。</value>
+  </data>
+  <data name="S2EF646822F4AE8BA" xml:space="preserve">
+    <value>完了できませんでした：</value>
+  </data>
+  <data name="S686C5AD2A3D1155A" xml:space="preserve">
+    <value>アカウントにクレジットがありますが、ID がありません。Codex を開いてリセットを選んでください。</value>
+  </data>
+  <data name="S0F0C6198C8A0E551" xml:space="preserve">
+    <value>Claude は単発リセットの有無をバーに通知しません。利用可能な場合、公式パネルに有効期限が表示されます。上記の期間は表示された時刻に自動更新されます。</value>
+  </data>
+  <data name="S744AD2BC095A75AD" xml:space="preserve">
+    <value>Claude で確認 ↗</value>
+  </data>
+  <data name="S8BEC6D99077C015F" xml:space="preserve">
+    <value>公式パネルを開くだけです。リセットは使用せず、有料の追加利用も有効にしません。</value>
+  </data>
+  <data name="S942EF3828F438070" xml:space="preserve">
+    <value>{0}% 使用済み · {1}</value>
+  </data>
+  <data name="SA9DE573E29535606" xml:space="preserve">
+    <value>クリーンインストール時は個人用 OneDrive の共有ファイル（WinStatusBar\configuracoes.json）を復元します。各 PC の Preferencias に最新 2 版も保存します。API キーはこの PC にのみ残ります。</value>
+  </data>
+  <data name="S04D222B975ADDA22" xml:space="preserve">
+    <value>時計ボタンで履歴が開きます。実行機能は送信先とフォルダーごとにパラメーターを除く手順のテンプレートを保存します。オフにすると学習を停止します。すべての会話を削除するとテンプレートも消去されます。</value>
+  </data>
+  <data name="SF55AB60CC391F753" xml:space="preserve">
+    <value>バーで選択したセッション</value>
+  </data>
+  <data name="SB8ECB1704D4123AB" xml:space="preserve">
+    <value>Codex が未認識のエラーを返しました。モデルとレベルは変更されません。技術情報を確認し、再試行してください。</value>
+  </data>
+  <data name="SB0A9DB58586A9BE1" xml:space="preserve">
+    <value>設定 › AI とアカウント › Google Antigravity › サインインから再度サインインしてください。</value>
+  </data>
+  <data name="SCCC2065A061C661F" xml:space="preserve">
+    <value>照会には console.anthropic.com › Settings › Admin keys で作成した Anthropic 管理者キー（sk-ant-admin…）が必要です。</value>
+  </data>
+  <data name="SBE38AC1368B86933" xml:space="preserve">
+    <value>Anthropic に問い合わせできません（HTTP {0}）。</value>
+  </data>
+  <data name="S6BB93D3B004C80B9" xml:space="preserve">
+    <value>Antigravity（agy）が未インストールです。設定 › AI とアカウント › Google Antigravity からインストールしてください。</value>
+  </data>
+  <data name="S998016795056498A" xml:space="preserve">
+    <value>Antigravity（agy）から応答がありません。しばらくしてから再試行してください。</value>
+  </data>
+  <data name="S56149BB443FF1EC4" xml:space="preserve">
+    <value>Antigravity にサインインしていません。設定 › AI とアカウント › Google Antigravity からサインインしてください。</value>
+  </data>
+  <data name="SE9C2091D5E7509FC" xml:space="preserve">
+    <value>Google がこのモデル（{0}）を拒否したため一覧から削除しました。別のモデルを選んでください。</value>
+  </data>
+  <data name="S0A0FAFDD73A380D3" xml:space="preserve">
+    <value>モデルが出力上限に達したため、応答が途中で終了しました。</value>
+  </data>
+  <data name="S0823BF4FD8677C9E" xml:space="preserve">
+    <value>プロバイダーが生成を停止したため、応答が途中で終了しました。</value>
+  </data>
+  <data name="S241C7CE8DED93888" xml:space="preserve">
+    <value>プロバイダーの完了確認前に接続が切れたため、応答が不完全です。</value>
+  </data>
+  <data name="S17BF6859DF2B9066" xml:space="preserve">
+    <value>プロバイダーから無効なデータが送信されたため、応答が不完全です。</value>
+  </data>
 </root>

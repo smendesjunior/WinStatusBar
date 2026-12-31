@@ -64,7 +64,7 @@ public sealed partial class SettingsWindow
             {
                 var found = await SensorDriverSetup.SearchAsync();
                 if (found.Count == 0) return "O Windows não ofereceu componentes compatíveis nesta consulta. O sensor pode não ser suportado ou depender de um pacote do fabricante. Nenhum driver foi instalado.";
-                var options = found.Select(c => (Driver: c, Box: new CheckBox { Content = new TextBlock { Text = c.Title + "\n" + c.Manufacturer + " · " + c.DeviceClass, TextWrapping = TextWrapping.Wrap } })).ToList();
+                var options = found.Select(c => (Driver: c, Box: new CheckBox { Content = new TextBlock { Text = c.Title + "\n" + c.Manufacturer + " · " + c.DeviceClass + " · revisão " + c.Revision, TextWrapping = TextWrapping.Wrap } })).ToList();
                 var list = new StackPanel { Spacing = 10 }; foreach (var option in options) list.Children.Add(option.Box);
                 var dialog = new ContentDialog { XamlRoot = GpuPage.XamlRoot, RequestedTheme = GpuPage.ActualTheme, Title = "Componentes oferecidos pelo Windows", Content = new ScrollViewer { Content = list, MaxHeight = 340 }, PrimaryButtonText = "Baixar e instalar selecionados", IsPrimaryButtonEnabled = false, CloseButtonText = "Cancelar", DefaultButton = ContentDialogButton.Close };
                 foreach (var option in options) option.Box.Click += (_, _) => dialog.IsPrimaryButtonEnabled = options.Any(o => o.Box.IsChecked == true);

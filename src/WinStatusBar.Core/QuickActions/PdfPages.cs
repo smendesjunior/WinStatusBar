@@ -14,11 +14,41 @@ public static partial class PdfImageActions
 
     private static PdfDocument Open(string path, PdfDocumentOpenMode mode = PdfDocumentOpenMode.Import)
     {
-        try { return PdfReader.Open(path, mode); }
+        try { return CheckSignatures(PdfReader.Open(path, mode)); }
         catch (PdfReaderException error)
         {
             throw new InvalidOperationException($"Não consegui abrir {Path.GetFileName(path)}. Confira se o PDF está íntegro e sem proteção.", error);
         }
+    }
+
+    // Verifica também dicionários diretos (sem número de objeto) e objetos em streams.
+    // É um bloqueio conservador antes de regravar, não uma validação criptográfica.
+    internal static PdfDocument CheckSignatures(PdfDocument document)
+    {
+        try
+        {
+            var items = new Stack<PdfItem>(document.Internals.GetAllObjects());
+            var seen = new HashSet<PdfItem>(ReferenceEqualityComparer.Instance);
+            while (items.TryPop(out var item))
+            {
+                if (!seen.Add(item)) continue;
+                if (item is PdfDictionary dict)
+                {
+                    var keys = dict.Elements;
+                    if (keys.ContainsKey("/ByteRange") || keys.ContainsKey("/DocMDP") ||
+                        keys.GetName("/Type") is "/Sig" or "/DocTimeStamp" ||
+                        keys.GetName("/FT") == "/Sig" || keys.GetName("/TransformMethod") == "/DocMDP")
+                        throw new InvalidOperationException("O PDF contém sinais de assinatura ou certificação. A transformação foi bloqueada para preservar o original.");
+                    foreach (var value in keys.Values)
+                        if (value is PdfDictionary or PdfArray) items.Push(value);
+                }
+                else if (item is PdfArray array)
+                    foreach (var value in array.Elements)
+                        if (value is PdfDictionary or PdfArray) items.Push(value);
+            }
+            return document;
+        }
+        catch { document.Dispose(); throw; }
     }
 
     private static async Task MergeAsync(ActionRun run, Outputs outputs)

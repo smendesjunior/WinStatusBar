@@ -1,7 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using WinStatusBar.Core.Settings;
@@ -19,6 +23,11 @@ public sealed class AiOrderItem : INotifyPropertyChanged
     public string Name { get; set; } = "";
     public string Detail { get; set; } = "";
     public bool QuotaEnabled { get; set; }
+    public XamlUICommand MoveUp { get; } = new();
+    public XamlUICommand MoveDown { get; } = new();
+    public string QuotaName => Localization.T("Cota na barra") + " · " + Name;
+    public string UpName => Localization.T("Mover para cima") + " · " + Name;
+    public string DownName => Localization.T("Mover para baixo") + " · " + Name;
     public ImageSource? Icon { get => _icon; set { _icon = value; PropertyChanged?.Invoke(this, new(nameof(Icon))); } }
     public bool QuotaOn { get => _quotaOn; set { if (_quotaOn == value) return; _quotaOn = value; PropertyChanged?.Invoke(this, new(nameof(QuotaOn))); } }
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -30,15 +39,19 @@ public sealed partial class SettingsWindow
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
           <Grid ColumnSpacing="12" Padding="0,6">
             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto" /><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="Auto" /><ColumnDefinition Width="24" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <FontIcon Glyph="&#xE700;" FontSize="14" Opacity="0.6" VerticalAlignment="Center" />
             <Image Grid.Column="1" Source="{Binding Icon}" Width="20" Height="20" VerticalAlignment="Center" />
             <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="1">
               <TextBlock Text="{Binding Name}" FontSize="14" />
-              <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.7" />
+              <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.7" TextWrapping="Wrap" />
             </StackPanel>
-            <ToggleSwitch Grid.Column="3" IsOn="{Binding QuotaOn, Mode=TwoWay}" IsEnabled="{Binding QuotaEnabled}" OnContent="{on}" OffContent="{off}" MinWidth="0" />
+            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
+              <Button Content="↑" Command="{Binding MoveUp}" AutomationProperties.Name="{Binding UpName}" />
+              <Button Content="↓" Command="{Binding MoveDown}" AutomationProperties.Name="{Binding DownName}" />
+            </StackPanel>
+            <ToggleSwitch Grid.Column="4" AutomationProperties.Name="{Binding QuotaName}" IsOn="{Binding QuotaOn, Mode=TwoWay}" IsEnabled="{Binding QuotaEnabled}" OnContent="{on}" OffContent="{off}" MinWidth="0" />
           </Grid>
         </DataTemplate>
         """;
@@ -100,9 +113,70 @@ public sealed partial class SettingsWindow
             ItemsSource = items, SelectionMode = ListViewSelectionMode.None, CanReorderItems = true, CanDragItems = true, AllowDrop = true,
             ItemTemplate = (DataTemplate)XamlReader.Load(template), Padding = new Thickness(8, 0, 8, 4),
         };
-        list.DragItemsCompleted += (_, _) => Commit(s => s.AiOrder = items.Select(i => i.Key).Concat(AppSettings.DefaultAiOrder).Distinct().ToList());
+        AutomationProperties.SetName(list, Localization.T("Cotas na barra"));
+        list.ContainerContentChanging += (_, args) =>
+        {
+            if (args.InRecycleQueue || args.Item is not AiOrderItem row) return;
+            AutomationProperties.SetName(args.ItemContainer, row.Name);
+            AutomationProperties.SetPositionInSet(args.ItemContainer, args.ItemIndex + 1);
+            AutomationProperties.SetSizeOfSet(args.ItemContainer, items.Count);
+        };
+        void SaveOrder()
+        {
+            var order = items.Select(i => i.Key).Concat(AppSettings.DefaultAiOrder).Distinct().ToList();
+            if (!S.AiOrder.SequenceEqual(order)) Commit(s => s.AiOrder = order);
+            for (int i = 0; i < items.Count; i++)
+                if (list.ContainerFromIndex(i) is ListViewItem row) AutomationProperties.SetPositionInSet(row, i + 1);
+        }
+        AiOrderItem[]? beforeDrag = null;
+        list.DragItemsStarting += (_, _) => beforeDrag = items.ToArray();
+        list.DragItemsCompleted += (_, e) =>
+        {
+            var before = beforeDrag;
+            beforeDrag = null;
+            if (before is null || before.SequenceEqual(items)) return;
+            if (e.DropResult == DataPackageOperation.Move) { SaveOrder(); return; }
+            // Cancelar um arraste não persiste uma ordem provisória.
+            for (int i = 0; i < before.Length; i++)
+            {
+                int from = items.IndexOf(before[i]);
+                if (from >= 0 && from != i) items.Move(from, i);
+            }
+        };
+        void Move(AiOrderItem item, int delta)
+        {
+            int from = items.IndexOf(item), to = from + delta;
+            if (beforeDrag is not null || from < 0 || to < 0 || to >= items.Count) return;
+            items.Move(from, to);
+            SaveOrder();
+            list.ScrollIntoView(item);
+            int revision = _navigationRevision;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (revision != _navigationRevision || _closingForExit || !list.IsLoaded || items.IndexOf(item) != to) return;
+                list.UpdateLayout();
+                if (list.ContainerFromItem(item) is not ListViewItem row) return;
+                row.Focus(FocusState.Keyboard);
+                row.StartBringIntoView();
+                Announce(row, $"{item.Name} · {to + 1}/{items.Count}");
+            });
+        }
+        foreach (var item in items)
+        {
+            item.MoveUp.ExecuteRequested += (_, _) => Move(item, -1);
+            item.MoveDown.ExecuteRequested += (_, _) => Move(item, 1);
+        }
+        list.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key is not (VirtualKey.Up or VirtualKey.Down)) return;
+            if (!Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down)) return;
+            if (e.OriginalSource is not FrameworkElement { DataContext: AiOrderItem item }) return;
+            e.Handled = true;
+            if (!e.KeyStatus.WasKeyDown) Move(item, e.Key == VirtualKey.Up ? -1 : 1);
+        };
         // O título do grupo ("Cotas na barra") vem do XAML.
         host.Children.Add(Help(Localization.T("Arraste para mudar a ordem no menu de agentes e nos módulos de cota da barra. Ligue o interruptor nas IAs cujas cotas devem aparecer ao lado do agente; o tamanho dos módulos se ajusta sozinho.")));
+        host.Children.Add(Help(Localization.T("Para mover uma IA pelo teclado, use Alt+↑ ou Alt+↓.")));
         var column = new TextBlock { Text = Localization.T("Cota na barra"), Style = (Style)Root.Resources["SettingHelp"], HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(16, 10, 20, 0) };
         var card = new StackPanel();
         card.Children.Add(column);

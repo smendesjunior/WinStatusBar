@@ -30,6 +30,14 @@ public sealed class ApiResumeJob
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
 
+    /// <summary>Identidade desta tentativa, distinta da continuação (um novo valor a cada execução).</summary>
+    public string? RunId { get; set; }
+    public bool IdentityUnknown { get; set; }
+    public bool ForceRequested { get; set; }
+    public bool Dismissed { get; set; }
+    public bool RetryUnsafe { get; set; }
+    public string? OrganizationId { get; set; }
+    public string? ProjectId { get; set; }
     public int? Pid { get; set; }
     public DateTimeOffset? ProcessCreatedAt { get; set; }
     public string? Executable { get; set; }

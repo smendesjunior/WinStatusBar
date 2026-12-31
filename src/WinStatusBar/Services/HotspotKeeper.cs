@@ -13,7 +13,9 @@ internal static class HotspotKeeper
 {
     private static DispatcherQueueTimer? _timer;
     private static SettingsService? _settings;
-    private static bool _busy;
+    internal static SemaphoreSlim Operation { get; } = new(1, 1);
+    private static string JournalPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "WinStatusBar", "Hotspot", "timeout.local");
     private static string? _lastStatus;
     private static string? _lastTimeoutError;
 
@@ -40,10 +42,10 @@ internal static class HotspotKeeper
 
     public static async Task CheckAsync()
     {
-        if (_busy || _settings is not { } settings) return;
+        if (_settings is not { } settings) return;
         var options = settings.Current;
-        if (!options.KeepHotspotOn && !options.RestoreHotspotIdleTimeout) return;
-        _busy = true;
+        if (!options.KeepHotspotOn && !File.Exists(JournalPath)) return;
+        if (!Operation.Wait(0)) return;
         try
         {
             await ApplyIdleTimeoutAsync(settings);
@@ -64,28 +66,21 @@ internal static class HotspotKeeper
             if (_lastStatus != ex.Message) App.Log("Hotspot sempre ligado: " + ex.Message);
             _lastStatus = ex.Message;
         }
-        finally { _busy = false; }
+        finally { Operation.Release(); }
     }
 
     private static async Task ApplyIdleTimeoutAsync(SettingsService settings)
     {
         try
         {
-            var options = settings.Current;
-            bool enabled = NetworkOperatorTetheringManager.IsNoConnectionsTimeoutEnabled();
-            if (options.KeepHotspotOn && enabled)
-            {
-                await NetworkOperatorTetheringManager.DisableNoConnectionsTimeoutAsync();
-                settings.Current.RestoreHotspotIdleTimeout = true;
-                settings.Save();
-                App.Log("Hotspot sempre ligado: suspensão por inatividade desativada");
-            }
-            else if (!options.KeepHotspotOn && options.RestoreHotspotIdleTimeout)
-            {
-                if (!enabled) await NetworkOperatorTetheringManager.EnableNoConnectionsTimeoutAsync();
-                settings.Current.RestoreHotspotIdleTimeout = false;
-                settings.Save();
-            }
+            string owner = Environment.MachineName + "/" + WinStatusBar.Core.Integration.SensorPermissionTask.CurrentSid;
+            var journal = new HotspotTimeoutJournal(JournalPath, owner);
+            await journal.ApplyAsync(settings.Current.KeepHotspotOn,
+                NetworkOperatorTetheringManager.IsNoConnectionsTimeoutEnabled, async enabled =>
+                {
+                    if (enabled) await NetworkOperatorTetheringManager.EnableNoConnectionsTimeoutAsync();
+                    else await NetworkOperatorTetheringManager.DisableNoConnectionsTimeoutAsync();
+                });
             _lastTimeoutError = null;
         }
         catch (Exception ex)

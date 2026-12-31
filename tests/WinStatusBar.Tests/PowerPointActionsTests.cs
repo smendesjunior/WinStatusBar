@@ -62,6 +62,46 @@ public class PowerPointActionsTests
         Assert.Throws<InvalidOperationException>(() => PowerPointActions.Revision("1,25 m²", "1,52 m²"));
         Assert.Throws<InvalidOperationException>(() => PowerPointActions.Revision("5 / 4", "4 / 5"));
         Assert.Throws<InvalidOperationException>(() => PowerPointActions.Revision("−3", "3"));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Revision("Área de 20 m²", "Área de 20 m"));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Revision("Total R$ 25", "Total US$ 25"));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Revision("ABNT 10", "ANTT 10"));
+    }
+
+    [Fact]
+    public void ReductionsMustShortenAndPreserveEachBoxIncludingRepeatedFacts()
+    {
+        string[] original = ["Área total da obra 20 m²", "ABNT 12/02/2025", "5 m + 5 m"];
+        string[] revised = ["Área 20 m²", original[1], original[2]];
+        Assert.Equal(revised, PowerPointActions.Reduce(original, revised));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Reduce(original, [revised[0], revised[1], "5 m"]));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Reduce(original, [revised[0], "ABNT 12/02/2026", revised[2]]));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Reduce(original, [revised[1], revised[0], revised[2]]));
+        Assert.Throws<InvalidOperationException>(() => PowerPointActions.Reduce(original, [revised[0], "Nova ABNT 12/02/2025", revised[2]]));
+    }
+
+    public class FakeTextRange
+    {
+        public FakeTextRange Font => this;
+        public string Name { get; set; } = "Arial";
+        public int Start => 1;
+        public int Length => 5;
+        public float Size => 24;
+        public int Bold => -1;
+        public FakeTextRange Color => this;
+        public int RGB { get; set; }
+        public FakeTextRange[] Runs() => [this];
+    }
+
+    [Fact]
+    public void StyleDigestIncludesFontAndColorWithoutTextChanges()
+    {
+        var text = new FakeTextRange();
+        var before = PowerPointActions.FontDigest(text, default);
+        text.Name = "Aptos";
+        Assert.NotEqual(before, PowerPointActions.FontDigest(text, default));
+        text.Name = "Arial";
+        text.RGB = 100;
+        Assert.NotEqual(before, PowerPointActions.FontDigest(text, default));
     }
 
     [Fact]

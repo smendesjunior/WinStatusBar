@@ -29,6 +29,7 @@ internal sealed class SavedConversation
     [JsonRequired] public DateTimeOffset Updated { get; set; } = DateTimeOffset.Now;
     [JsonRequired] public List<SavedMessage> Messages { get; set; } = new();
     internal ConversationStore.Removal? VersionOnDisk { get; set; }
+    internal bool HasConflict { get; set; }
 }
 
 internal sealed class SavedMessage
@@ -103,10 +104,12 @@ internal static class ConversationStore
         }
     }
 
-    private static IEnumerable<FileInfo> Candidates(string root) => Locations(root)
+    private static IEnumerable<IGrouping<string, FileInfo>> Groups(string root) => Locations(root)
         .SelectMany(dir => new DirectoryInfo(dir).EnumerateFiles("*.json", SearchOption.TopDirectoryOnly))
         .Where(file => ValidId(Path.GetFileNameWithoutExtension(file.Name)))
-        .GroupBy(file => file.Name, StringComparer.OrdinalIgnoreCase)
+        .GroupBy(file => file.Name, StringComparer.OrdinalIgnoreCase);
+
+    private static IEnumerable<FileInfo> Candidates(string root) => Groups(root)
         .Where(group => group.Count() == 1).Select(group => group.First());
 
     // Campos obrigatórios impedem que os valores padrão transformem um JSON alheio em conversa.
@@ -157,19 +160,70 @@ internal static class ConversationStore
         catch (Exception e) when (e is ArgumentException or IOException or NotSupportedException) { return false; }
     }
 
-    private static void WriteFile(string path, SavedConversation c, bool replace)
+    // IDs nunca são reutilizados. O marcador acompanha a pasta entre PCs sem guardar o conteúdo da conversa.
+    // Não expira: um computador offline pode reaparecer a qualquer momento.
+    private sealed record Deletion(string Id, DateTimeOffset Created, string Digest, DateTimeOffset DeletedAt);
+
+    private static string Sidecar(string directory, string name, string id, string extension)
     {
+        string dir = Path.Combine(directory, name);
+        string path = Path.Combine(dir, id + extension);
+        if (new DirectoryInfo(dir).LinkTarget is not null || new FileInfo(path).LinkTarget is not null)
+            throw new InvalidDataException("Atalho inválido na pasta de histórico.");
+        return path;
+    }
+
+    private static string DeleteMarker(string root, string id) => Sidecar(root, ".wsb-deleted", id, ".deleted");
+    private static string IndexPath(string path) => Sidecar(Path.GetDirectoryName(path)!, ".wsb-index",
+        Path.GetFileNameWithoutExtension(path), ".card");
+
+    // Só no worker. A consulta rápida da barra continua consultando apenas a memória.
+    private static bool DeletedOnDisk(string root, string id)
+    {
+        string key = Path.Combine(root, id);
+        if (Deleted.ContainsKey(key)) return true;
+        if (!File.Exists(DeleteMarker(root, id))) return false;
+        Deleted.TryAdd(key, 0);
+        return true;
+    }
+
+    private static void WriteSidecar<T>(string path, T value, bool replace)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
-                JsonSerializer.Serialize(file, c, Json);
+                JsonSerializer.Serialize(file, value, Json);
             File.Move(tmp, path, overwrite: replace);
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
 
-    /// <summary>Retorna a pasta em que a conversa foi salva, ou null se a gravação não ocorreu.</summary>
+    private static void WriteFile(string path, SavedConversation c, bool replace)
+    {
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using var hash = SHA256.Create();
+            using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+            using (var hashed = new CryptoStream(file, hash, CryptoStreamMode.Write))
+                JsonSerializer.Serialize(hashed, c, Json);
+            File.Move(tmp, path, overwrite: replace);
+            c.VersionOnDisk = new(c.Id, Path.GetFullPath(path), Convert.ToHexString(hash.Hash!));
+            Index(c, new FileInfo(path));
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
+    // Metadados de turnos antigos podem ter sido completados ao retomar a sessão.
+    // Uma continuação só pode substituir o mesmo prefixo de perguntas e respostas.
+    private static bool CommonPrefix(SavedConversation a, SavedConversation b) =>
+        a.Messages.Zip(b.Messages).All(pair => pair.First.Role == pair.Second.Role
+            && pair.First.Content == pair.Second.Content
+            && (pair.First.Agent is null || pair.Second.Agent is null || pair.First.Agent == pair.Second.Agent));
+
+    /// <summary>Uma continuação divergente ganha um ID próprio. Retorna a pasta gravada ou null.</summary>
     public static string? Save(SavedConversation c)
     {
         string root;
@@ -178,21 +232,40 @@ internal static class ConversationStore
             try
             {
                 root = Path.GetFullPath(Folder);
-                if (Deleted.ContainsKey(Path.Combine(root, c.Id))) return null;
-                string? current = FindUnique(root, c.Id);
-                if (!Services.ContainsKey(c.Target) || new DirectoryInfo(root).LinkTarget is not null) return null;
-                string path = PathFor(root, c);
-                string dir = Path.GetDirectoryName(path)!;
-                if (new DirectoryInfo(dir).LinkTarget is not null) return null;
+                if (!ValidId(c.Id) || !Services.ContainsKey(c.Target) || new DirectoryInfo(root).LinkTarget is not null
+                    || DeletedOnDisk(root, c.Id)) return null;
+                // Uma cópia em conflito aberta pelo menu pode ser retomada, mas as duas originais ficam intactas.
+                string? current = c.HasConflict ? null : FindUnique(root, c.Id);
+                bool branch = c.HasConflict;
                 if (current is not null)
                 {
                     var existing = Read(root, current) ?? throw new InvalidDataException("O arquivo não pertence ao histórico.");
-                    if (existing.Updated > c.Updated || existing.Messages.Count > c.Messages.Count) return null;
+                    branch = !CommonPrefix(existing, c);
+                    if (!branch && (existing.Updated > c.Updated || existing.Messages.Count > c.Messages.Count)) return null;
                 }
+                if (branch)
+                {
+                    c.Id = Guid.NewGuid().ToString("N");
+                    current = null;
+                    c.HasConflict = false;
+                    App.Log("Histórico de conversas: continuação divergente salva separadamente.");
+                }
+                string path = PathFor(root, c);
+                string dir = Path.GetDirectoryName(path)!;
+                if (new DirectoryInfo(dir).LinkTarget is not null) return null;
                 Directory.CreateDirectory(dir);
                 bool replace = string.Equals(current, path, StringComparison.OrdinalIgnoreCase);
                 WriteFile(path, c, replace);
-                if (current is not null && !replace) File.Delete(current);
+                if (current is not null && !replace)
+                {
+                    try { File.Delete(current); ForgetIndex(current); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        // A gravação já foi concluída. As duas versões continuam acessíveis no menu.
+                        c.HasConflict = true;
+                        App.Log("Histórico de conversas: duas cópias preservadas após a troca de serviço. " + ex.Message);
+                    }
+                }
             }
             catch (Exception ex) { App.Log("Histórico de conversas: não foi possível salvar: " + ex.Message); return null; }
         }
@@ -210,7 +283,7 @@ internal static class ConversationStore
             try
             {
                 if (!string.Equals(root, Path.GetFullPath(Folder), StringComparison.OrdinalIgnoreCase)
-                    || Deleted.ContainsKey(Path.Combine(root, id))
+                    || !ValidId(id) || DeletedOnDisk(root, id)
                     || FindUnique(root, id) is not { } path || Read(root, path) is not { } current
                     || current.Created != created || current.Messages.Count != messages.Count
                     || !current.Messages.Select(m => (m.Role, m.Content)).SequenceEqual(messages)) return false;
@@ -263,6 +336,7 @@ internal static class ConversationStore
                         if (new DirectoryInfo(dir).LinkTarget is not null) continue;
                         Directory.CreateDirectory(dir);
                         File.Move(file, target); // nunca substitui uma cópia já existente
+                        ForgetIndex(file);
                         moved++;
                     }
                     catch (JsonException) { }
@@ -272,6 +346,95 @@ internal static class ConversationStore
             catch (Exception ex) { App.Log("Histórico de conversas: pasta indisponível. " + ex.Message); }
         }
         return moved;
+    }
+
+    // Índice dispensável, sem transcrições, sessões nem caminhos de projeto. A versão do arquivo é
+    // conferida com SHA-256 ao abrir ou apagar, mesmo que tamanho e data coincidam com o índice.
+    private sealed record CardIndex(string Id, string Target, string Title, string Summary, string? Model,
+        string? ProjectName, DateTimeOffset Updated, int Questions, long Length, long Stamp, string Digest);
+    internal sealed record Card(Removal Version, string Target, string Title, string Summary, string? Model,
+        string? ProjectName, DateTimeOffset Updated, int Questions, bool Conflict)
+    {
+        public string Id => Version.Id;
+    }
+
+    private static void ForgetIndex(string path)
+    {
+        try { File.Delete(IndexPath(path)); }
+        catch (Exception ex) { App.Log("Histórico: não foi possível limpar o índice. " + ex.Message); }
+    }
+
+    private static CardIndex Index(SavedConversation c, FileInfo file)
+    {
+        var item = new CardIndex(c.Id, c.Target, c.Title, c.Summary ?? "", c.Model, c.ProjectName, c.Updated,
+            c.Messages.Count(m => m.Role == "user"), file.Length, file.LastWriteTimeUtc.Ticks, c.VersionOnDisk!.Digest);
+        try { WriteSidecar(IndexPath(file.FullName), item, replace: true); }
+        catch (Exception ex) { App.Log("Histórico: índice indisponível. " + ex.Message); }
+        return item;
+    }
+
+    private static CardIndex? ReadIndex(FileInfo file)
+    {
+        try
+        {
+            var index = new FileInfo(IndexPath(file.FullName));
+            if (!index.Exists || index.Length > 32 * 1024) return null;
+            using var input = index.Open(FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            var item = JsonSerializer.Deserialize<CardIndex>(input, Json);
+            return item is { Title: not null, Summary: not null, Digest.Length: 64, Target: not null }
+                && string.Equals(file.Name, item.Id + ".json", StringComparison.OrdinalIgnoreCase)
+                && Services.ContainsKey(item.Target) && item.Length == file.Length
+                && item.Stamp == file.LastWriteTimeUtc.Ticks ? item : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    public static List<Card> ListCards(int max = 80, CancellationToken cancellation = default)
+    {
+        string root = Path.GetFullPath(Folder);
+        var cards = new List<Card>();
+        var files = Groups(root).SelectMany(g => g.Select(f => (File: f, Conflict: g.Count() > 1)));
+        foreach (var (file, conflict) in files.OrderByDescending(x => x.File.LastWriteTimeUtc))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (cards.Count >= max) break;
+            try
+            {
+                if (file.LinkTarget is not null || DeletedOnDisk(root, Path.GetFileNameWithoutExtension(file.Name))) continue;
+                var item = ReadIndex(file);
+                if (item is null)
+                {
+                    // Compatibilidade com arquivos antigos ou índice perdido. Descarta as mensagens a cada arquivo.
+                    if (Read(root, file.FullName, rememberVersion: true) is not { } c) continue;
+                    item = Index(c, file);
+                }
+                cards.Add(new(new(item.Id, file.FullName, item.Digest), item.Target, item.Title, item.Summary,
+                    item.Model, item.ProjectName, item.Updated, item.Questions, conflict));
+            }
+            catch (JsonException) { }
+            catch (Exception ex) { App.Log("Histórico de conversas: leitura indisponível. " + ex.Message); }
+        }
+        return cards.OrderByDescending(c => c.Updated).ToList();
+    }
+
+    public static SavedConversation? Open(Card card)
+    {
+        try
+        {
+            string root = Path.GetFullPath(Folder);
+            if (!ValidId(card.Id) || DeletedOnDisk(root, card.Id)
+                || !Locations(root).Any(dir => string.Equals(Path.Combine(dir, card.Id + ".json"),
+                    card.Version.Path, StringComparison.OrdinalIgnoreCase))) return null;
+            var c = Read(root, card.Version.Path, rememberVersion: true);
+            if (c is null || c.VersionOnDisk != card.Version)
+            {
+                ForgetIndex(card.Version.Path);
+                return null;
+            }
+            c.HasConflict = card.Conflict;
+            return c;
+        }
+        catch (Exception ex) { App.Log("Histórico de conversas: não foi possível abrir. " + ex.Message); return null; }
     }
 
     public static List<SavedConversation> List(int max = 200)
@@ -316,8 +479,12 @@ internal static class ConversationStore
             {
                 string root = Path.GetFullPath(Folder);
                 if (FindUnique(root, id) is not { } path || Read(root, path, rememberVersion: true) is not { } current) return false;
-                if (expected is not null && expected != current.VersionOnDisk) return false;
-                File.Delete(path);
+                if (expected is not null && expected != current.VersionOnDisk) { ForgetIndex(path); return false; }
+                string marker = DeleteMarker(root, id);
+                WriteSidecar(marker, new Deletion(id, current.Created, current.VersionOnDisk!.Digest, DateTimeOffset.UtcNow), replace: false);
+                try { File.Delete(path); }
+                catch { File.Delete(marker); throw; }
+                ForgetIndex(path);
                 Deleted.TryAdd(Path.Combine(root, id), 0);
                 return true;
             }

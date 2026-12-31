@@ -355,13 +355,13 @@ public class CodexQuotaStopsTests
     }
 
     [Fact]
-    public async Task ThreadListStopsAfterFourPagesOrWhenTwoWeeksOld()
+    public async Task ThreadListStopsOnRepeatedCursorOrWhenTwoWeeksOld()
     {
         string home = TempDir();
         try
         {
-            var many = new FakeList { Respond = n => Page([Item($"01aa0000-0000-7000-8000-0000000001{n:00}")], "c" + n) };
-            await CodexQuotaStops.ScanAsync(home, many.Call, Now, CancellationToken.None);
+            var many = new FakeList { Respond = n => Page([Item($"01aa0000-0000-7000-8000-0000000001{n:00}")], "c" + Math.Min(n, 3)) };
+            Assert.True((await CodexQuotaStops.ScanAsync(home, many.Call, Now, CancellationToken.None)).Partial);
             Assert.Equal(new[] { "", "c1", "c2", "c3" }, many.Requests.Select(r => (string?)r["cursor"] ?? "").ToArray());
 
             var old = new FakeList { Respond = n => Page([Item($"01aa0000-0000-7000-8000-0000000002{n:00}", updatedAt: Now.AddDays(-20))], "c" + n) };
@@ -531,6 +531,7 @@ public class CodexQuotaStopsTests
             var log = new List<string>();
             var scan = await hangingList.FindAsync(home, TimeSpan.Zero, CancellationToken.None, log.Add);
             Assert.True(scan.UsedFallback);
+            Assert.True(scan.Partial);
             Assert.Single(scan.Stops);
             Assert.Contains(log, l => l.StartsWith("Conversas paradas pela cota: lista oficial indisponível (", StringComparison.Ordinal));
 

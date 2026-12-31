@@ -5,7 +5,7 @@ public sealed partial class BarWindow
     private ContourGlow? _agentContour;
     private void SetupAgentGlow()
     {
-        _agentContour = new ContourGlow(AgentModule, 18f, AppBar!);
+        _agentContour = new ContourGlow(AgentModule, 18f, AppBar!, BarLayout);
         VM.PropertyChanged += OnGlowVmChanged;
         UpdateAgentGlow(true);
     }

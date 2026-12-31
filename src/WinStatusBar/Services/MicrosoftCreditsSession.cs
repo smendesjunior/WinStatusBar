@@ -33,6 +33,7 @@ internal static class MicrosoftCreditsSession
     private static Window? _window;
     private static WebView2? _web;
     private static bool _interactive, _busy;
+    private static readonly Core.Ai.QuotaBrowserGate Browser = new();
     private static DispatcherQueueTimer? _timer;
 
     private static TimeSpan _interval = TimeSpan.FromMinutes(5);
@@ -62,7 +63,7 @@ internal static class MicrosoftCreditsSession
             Directory.Exists(Path.Combine(Folder, "Profile")));
 
     /// <summary>Saída da barra: para o timer e não abre mais a janela oculta (recriada depois do Exit, ela mantinha o processo vivo).</summary>
-    public static void Stop() { _timer?.Stop(); _ui = null; }
+    public static void Stop() { _timer?.Stop(); _ui = null; Browser.CancelRefresh(); }
 
     /// <summary>
     /// Fecha a janela oculta quando ninguém precisa dela (sem leitura em andamento e sem a janela de login aberta): o
@@ -71,7 +72,7 @@ internal static class MicrosoftCreditsSession
     /// </summary>
     private static void CloseIfIdle()
     {
-        if (_busy || _interactive || _window is not { } window) return;
+        if (_busy || _interactive || Browser.ExclusivePending || _window is not { } window) return;
         var web = _web;
         _window = null; _web = null;
         try { web?.Close(); } catch { }
@@ -92,30 +93,39 @@ internal static class MicrosoftCreditsSession
                 bounds = new(monitor.Work.Left + (monitor.Work.Width - w) / 2, monitor.Work.Top + (monitor.Work.Height - h) / 2, w, h);
             }
             if (File.Exists(App.IconPath)) window.AppWindow.SetIcon(App.IconPath);
-            window.AppWindow.Closing += (sender, e) => { e.Cancel = true; _interactive = false; NoActivate(window, true); sender.Hide(); sender.IsShownInSwitchers = false; Refresh(); };
-            window.Closed += (_, _) => { _window = null; _web = null; };
-            _window = window; _web = web;
-            window.AppWindow.IsShownInSwitchers = false;
-            NoActivate(window, true);
-            var monitors = WinStatusBar.Interop.Win32.GetMonitors();
-            window.AppWindow.MoveAndResize(new(monitors.Select(m => m.Work.Left).DefaultIfEmpty(0).Min() - bounds.Width - 1024,
-                monitors.Select(m => m.Work.Top).DefaultIfEmpty(0).Min() - bounds.Height - 1024, bounds.Width, bounds.Height));
-            window.AppWindow.Show(false);
-            Directory.CreateDirectory(Folder);
-            var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(Folder, "Profile"), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = WinStatusBar.Core.Ai.HiddenWebPage.BrowserArguments });
-            await web.EnsureCoreWebView2Async(env);
-            web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
-            web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
-            web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
-            web.Tag = bounds;
+            window.AppWindow.Closing += (sender, e) => { if (_window != window) return; e.Cancel = true; _interactive = false; NoActivate(window, true); sender.Hide(); sender.IsShownInSwitchers = false; Refresh(); };
+            window.Closed += (_, _) => { if (_window == window) { _window = null; _web = null; _interactive = false; } };
+            try
+            {
+                window.AppWindow.IsShownInSwitchers = false;
+                NoActivate(window, true);
+                var monitors = WinStatusBar.Interop.Win32.GetMonitors();
+                window.AppWindow.MoveAndResize(new(monitors.Select(m => m.Work.Left).DefaultIfEmpty(0).Min() - bounds.Width - 1024,
+                    monitors.Select(m => m.Work.Top).DefaultIfEmpty(0).Min() - bounds.Height - 1024, bounds.Width, bounds.Height));
+                window.AppWindow.Show(false);
+                Directory.CreateDirectory(Folder);
+                var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(Folder, "Profile"), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = WinStatusBar.Core.Ai.HiddenWebPage.BrowserArguments });
+                await web.EnsureCoreWebView2Async(env);
+                web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
+                web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
+                web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
+                web.Tag = bounds;
+                _window = window; _web = web;
+            }
+            catch
+            {
+                try { web.Close(); } catch { }
+                try { window.Close(); } catch { }
+                throw;
+            }
         }
         if (visible)
         {
-            _interactive = true;
             NoActivate(_window, false);
             _window.AppWindow.IsShownInSwitchers = true;
             if (_web!.Tag is Windows.Graphics.RectInt32 b) _window.AppWindow.MoveAndResize(b);
             _window.Activate();
+            _interactive = true;
         }
         return _web!;
     }
@@ -129,41 +139,67 @@ internal static class MicrosoftCreditsSession
         if (next != ex) WinStatusBar.Interop.Win32.SetWindowLongPtr(hwnd, WinStatusBar.Interop.Win32.GWL_EXSTYLE, next);
     }
 
-    /// <summary>Abre a página de limites numa janela visível para a pessoa entrar na conta Google.</summary>
+    /// <summary>Uma solicitação interativa tem precedência sobre a consulta em segundo plano.</summary>
     public static void ShowSignIn() => _ui?.TryEnqueue(async () =>
-    {
-        try { var web = await EnsureAsync(true); web.CoreWebView2.Navigate(UsageUrl); }
-        catch (Exception ex) { App.Log("Créditos do Copilot: " + ex.Message); }
-    });
-
-    public static void SignOut() => _ui?.TryEnqueue(async () =>
     {
         try
         {
-            var web = await EnsureAsync(false);
-            await web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
-            web.CoreWebView2.Navigate("about:blank");
+            await Browser.ExclusiveAsync(async () =>
+            {
+                if (_ui is null) return;
+                if (_interactive) { _window?.Activate(); return; }
+                var web = await EnsureAsync(true);
+                web.CoreWebView2.Navigate(UsageUrl);
+            });
         }
-        catch { }
-        try { File.Delete(CacheFile); } catch { }
-        Current = null; Changed?.Invoke();
-        CloseIfIdle();
+        catch (Exception ex)
+        {
+            _interactive = false;
+            try { _window?.AppWindow.Hide(); } catch { }
+            App.Log("Créditos do Copilot: " + ex.GetType().Name);
+        }
+        finally { CloseIfIdle(); }
     });
 
-    /// <summary>Lê a página em segundo plano (sem ativar janelas); não faz nada com a janela de login aberta.</summary>
-    public static void Refresh() => _ui?.TryEnqueue(async () =>
+    /// <summary>Executada na interface pelo cartão da conta, com o chat já inativo e bloqueado.</summary>
+    public static async Task SignOutAsync()
     {
-        if (_busy || _interactive) return;
+        if (_ui?.HasThreadAccess != true) throw new InvalidOperationException("Interface indisponível.");
+        try
+        {
+            await Browser.ExclusiveAsync(async () =>
+            {
+                if (_interactive) throw new InvalidOperationException("Feche a janela de login antes de sair.");
+                var web = await EnsureAsync(false);
+                web.CoreWebView2.Stop();
+                web.CoreWebView2.Navigate("about:blank");
+                await web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
+                File.Delete(CacheFile);
+                Current = null;
+                Changed?.Invoke();
+            });
+        }
+        finally { CloseIfIdle(); }
+    }
+
+    /// <summary>Lê a página em segundo plano (sem ativar janelas); não faz nada com a janela de login aberta.</summary>
+    public static void Refresh() => _ui?.TryEnqueue(async () => await Browser.RefreshAsync(ReadAsync));
+
+    private static async Task ReadAsync(CancellationToken ct)
+    {
+        if (_busy || _interactive || _ui is null) return;
         _busy = true;
         try
         {
             var web = await EnsureAsync(false);
+            ct.ThrowIfCancellationRequested();
             web.CoreWebView2.Navigate(UsageUrl);
             string text = "";
             for (int i = 0; i < 60; i++)
             {
-                await Task.Delay(500);
+                await Task.Delay(500, ct);
                 string raw = await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+                ct.ThrowIfCancellationRequested();
                 text = JsonSerializer.Deserialize<string>(raw) ?? "";
                 if (Regex.IsMatch(text, @"\d+\s*/\s*\d+\s*(créditos|credits)|(Gerenciar|Manage)\s*:", RegexOptions.IgnoreCase)) break;
                 // Na página de login: o redirecionamento silencioso (conta já conectada no Copilot) pode levar mais de 5 s;
@@ -178,18 +214,22 @@ internal static class MicrosoftCreditsSession
                 // "Gerenciar: Microsoft 365 …" é um botão da página (não um link): clica nele; sem ele, abre os detalhes direto.
                 string clicked = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync(
                     "(() => { const e = [...document.querySelectorAll('a,button,[role=link],[role=button]')].find(x => /(gerenciar|manage)\\s*:\\s*(microsoft 365|copilot)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.innerText || ''))); if (e) { e.click(); return 'ok'; } return ''; })()")) ?? "";
+                ct.ThrowIfCancellationRequested();
                 if (clicked != "ok") web.CoreWebView2.Navigate("https://account.microsoft.com/services/microsoft365/details?lang=pt-BR");
                 {
                     for (int i = 0; i < 60; i++)
                     {
-                        await Task.Delay(500);
+                        await Task.Delay(500, ct);
                         await web.CoreWebView2.ExecuteScriptAsync(
                             "(() => { const e = [...document.querySelectorAll('button,[role=button],[aria-expanded]')].find(x => /(saldo de crédito de ia|ai credit)/i.test(x.innerText || x.getAttribute('aria-label') || '') && x.getAttribute('aria-expanded') !== 'true'); if (e) e.click(); return ''; })()");
+                        ct.ThrowIfCancellationRequested();
                         text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''")) ?? "";
+                        ct.ThrowIfCancellationRequested();
                         if (Regex.IsMatch(text, @"\d+\s*/\s*\d+\s*(créditos|credits)", RegexOptions.IgnoreCase)) break;
                     }
                 }
             }
+            ct.ThrowIfCancellationRequested();
             var parsed = Parse(text);
             if (parsed is not null && parsed.Plan is null && plan is not null) parsed = parsed with { Plan = plan };
             if (parsed is null)
@@ -202,9 +242,10 @@ internal static class MicrosoftCreditsSession
             else if (web.CoreWebView2.Source.Contains("login.", StringComparison.OrdinalIgnoreCase))
                 Save(new(0, 0, null, DateTimeOffset.Now, false));
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { App.Log("Créditos do Copilot: " + ex.Message); }
         finally { _busy = false; CloseIfIdle(); }
-    });
+    }
 
     internal static Snapshot? Parse(string text)
         => WinStatusBar.Core.Ai.MicrosoftCreditsText.Parse(text) is { Total: not null } c ? new(c.Remaining ?? 0, c.Total.Value, c.Used, DateTimeOffset.Now, true, c.Plan) : null;

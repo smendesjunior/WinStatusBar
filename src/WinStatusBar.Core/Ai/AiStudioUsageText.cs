@@ -12,8 +12,17 @@ public sealed record AiStudioModelLimit(string Model, long? RpmUsed, long? RpmLi
 /// <param name="Period">Intervalo aplicado pela página ("1 dia", "28 dias"): os valores "usado" são o MÁXIMO por modelo nesse intervalo.</param>
 public sealed record AiStudioUsage(string? Tier, IReadOnlyList<AiStudioModelLimit> Models, string? Period = null)
 {
-    /// <summary>Intervalo de um dia (ou menos): o RPD lido equivale ao uso de hoje.</summary>
-    public static bool IsDaily(string? period) => period is not null && Regex.IsMatch(period, @"(?i)^\s*(1\s*(dia|day)|24\s*(h|horas|hours)|hoje|today|\d+\s*(hora|hour|min))");
+    /// <summary>Somente a indicação explícita de "hoje" identifica o dia do calendário.</summary>
+    public static bool IsToday(string? period) => period is not null && Regex.IsMatch(period, @"(?i)^\s*(hoje|today)\s*$");
+
+    /// <summary>Janela de no máximo 24 horas. Um intervalo móvel não equivale ao uso de hoje.</summary>
+    public static bool IsDaily(string? period)
+    {
+        if (IsToday(period)) return true;
+        var match = Regex.Match(period ?? "", @"(?i)^\s*(\d+)\s*(dias?|days?|d|h|horas?|hours?|min|minutes?|minutos?)\s*$");
+        if (!match.Success || !int.TryParse(match.Groups[1].Value, out int n) || n < 1) return false;
+        return char.ToLowerInvariant(match.Groups[2].Value[0]) switch { 'd' => n == 1, 'h' => n <= 24, _ => n <= 1440 };
+    }
 }
 
 /// <summary>
@@ -32,10 +41,18 @@ public static class AiStudioUsageText
         if (string.IsNullOrWhiteSpace(text)) return null;
         // Ordem das colunas pelo primeiro cabeçalho que cite as métricas.
         var order = new List<string>();
+        int[]? columns = null;
         foreach (var line in text.Split('\n'))
         {
             var found = Regex.Matches(line, @"\b(RPM|TPM|RPD)\b").Select(m => m.Value.ToUpperInvariant()).Distinct().ToList();
-            if (found.Count >= 2) { order = found; break; }
+            if (found.Count >= 2)
+            {
+                order = found;
+                var header = line.Split('\t');
+                var indices = found.Select(name => Array.FindIndex(header, c => Regex.IsMatch(c, $@"\b{name}\b"))).ToArray();
+                if (indices.All(i => i >= 0) && indices.Distinct().Count() == found.Count) columns = indices;
+                break;
+            }
         }
         // Cabeçalho com uma métrica por linha (uma célula por linha no texto da página): ordem de primeira aparição.
         if (order.Count < 2) order = Regex.Matches(text, @"(?m)^\s*(RPM|TPM|RPD)\s*$").Select(m => m.Groups[1].Value.ToUpperInvariant()).Distinct().ToList();
@@ -62,7 +79,21 @@ public static class AiStudioUsageText
                 current = Regex.Replace(name.Groups["m"].Value, @"\s+", " ").Trim();
             }
             if (current is null) continue;
-            foreach (Match f in Fraction.Matches(line)) values.Add((Number(f.Groups["u"].Value), Number(f.Groups["l"].Value)));
+            static (long?, long?) Cell(Match f) => f.Success ? (Number(f.Groups["u"].Value), Number(f.Groups["l"].Value)) : (null, null);
+            if (name.Success && columns is not null && raw.Contains('\t'))
+            {
+                var cells = raw.Split('\t');
+                foreach (int index in columns)
+                    values.Add(index < cells.Length ? Cell(Fraction.Match(cells[index])) : (null, null));
+                Flush();
+                continue;
+            }
+            foreach (string cell in line.Split('\t'))
+            {
+                if (Regex.IsMatch(cell, @"(?i)^\s*(-+|—|–|N/A|Unlimited|Ilimitad[oa]|∞)\s*$"))
+                    values.Add((null, null));
+                else foreach (Match f in Fraction.Matches(cell)) values.Add(Cell(f));
+            }
         }
         Flush();
         if (models.Count == 0) return null;

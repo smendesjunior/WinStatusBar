@@ -80,8 +80,12 @@ public class AiLifecycleTests
         string select = ApiResumeSourceTests.Body(command, "private void SelectDestination(string key)");
         Assert.Contains("AiResources.ReleaseOthers(DestinationKey())", select);
         string resources = RepoSource.Read("src", "WinStatusBar", "Services", "AiResources.cs");
-        foreach (string release in new[] { "GeminiWebSession.ReleaseAsync()", "CopilotWebSession.ReleaseAsync()", "QiraHubSession.ReleaseAsync()", "OllamaModels.UnloadAsync" })
+        foreach (string release in new[] { "GeminiWebSession.ReleaseAsync()", "CopilotWebSession.ReleaseAsync()", "QiraHubSession.ReleaseAsync()" })
             Assert.Contains(release, resources);
+        // A lista do Ollama é global. Só a duração enviada em cada chamada é da barra.
+        Assert.DoesNotContain("OllamaModels.UnloadAsync", resources);
+        Assert.DoesNotContain("OllamaModels.LoadedAsync", resources);
+        Assert.Contains("LocalKeepAlive.OllamaValue(keep)", RepoSource.Read("src", "WinStatusBar.Core", "Ai", "AgentPrompt.cs"));
     }
 
     [Fact]

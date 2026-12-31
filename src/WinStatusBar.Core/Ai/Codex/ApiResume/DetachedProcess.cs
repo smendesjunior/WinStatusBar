@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -25,7 +26,7 @@ public static class DetachedProcess
         found is not null && Path.GetFileName(found).Equals("codex.exe", StringComparison.OrdinalIgnoreCase) ? found : null;
 
     public static DetachedStart Start(string exe, IReadOnlyList<string> args, string workingDir, string stdoutFile, string stderrFile,
-        IReadOnlyDictionary<string, string?> envChanges)
+        IReadOnlyDictionary<string, string?> envChanges, Action<DetachedStart>? beforeRun = null)
     {
         char[] env = EnvironmentBlock(Environment.GetEnvironmentVariables(), envChanges);
         var envHandle = GCHandle.Alloc(env, GCHandleType.Pinned);
@@ -60,21 +61,39 @@ public static class DetachedProcess
             // O filho herda a marca "ignorar Ctrl+C" de quem o inicia (ex.: um terminal ou executor de testes que a ligou);
             // com ela, o Parar não chegaria. A barra não tem console, então liberar o Ctrl+C aqui não a expõe a nada.
             SetConsoleCtrlHandler(IntPtr.Zero, false);
-            uint flags = CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfoPresent;
+            uint flags = CreateSuspended | CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfoPresent;
             string commandLine = WindowsCommandLine.Join(exe, args);
             bool ok = CreateProcessW(exe, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true, flags | CreateBreakawayFromJob,
                 envHandle.AddrOfPinnedObject(), workingDir, ref si, out pi);
             int error = ok ? 0 : Marshal.GetLastWin32Error();
-            if (!ok && error == 5) // o Windows negou sair do grupo de processos da barra: inicia sem isso
+            if (!ok && error == 5 && beforeRun is null) // só utilitários sem continuação paga podem herdar o grupo
             {
                 ok = CreateProcessW(exe, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true, flags,
                     envHandle.AddrOfPinnedObject(), workingDir, ref si, out pi);
                 error = ok ? 0 : Marshal.GetLastWin32Error();
             }
             if (!ok) throw new Win32Exception(error); // a mensagem do Windows nunca leva o ambiente
-            var created = GetProcessTimes(pi.hProcess, out long creation, out _, out _, out _)
-                ? DateTimeOffset.FromFileTime(creation) : DateTimeOffset.Now;
-            return new DetachedStart(pi.dwProcessId, created);
+            try
+            {
+                if (!GetProcessTimes(pi.hProcess, out long creation, out _, out _, out _))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                var started = new DetachedStart(pi.dwProcessId, DateTimeOffset.FromFileTime(creation));
+                if (beforeRun != null)
+                {
+                    bool queried = IsProcessInJob(pi.hProcess, IntPtr.Zero, out bool attached);
+                    if (!Detached(queried, attached) || Inspect(pi.hProcess, started.CreatedAt, exe) != ProcessIdentity.Same)
+                        throw new IOException("Não foi possível confirmar que o Codex pode rodar separado da barra.");
+                    beforeRun(started);
+                }
+                if (ResumeThread(pi.hThread) == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+                return started;
+            }
+            catch
+            {
+                // Ainda suspenso, sem código do Codex em execução. Nunca matar um worker já liberado.
+                TerminateProcess(pi.hProcess, 1);
+                throw;
+            }
         }
         finally
         {
@@ -89,23 +108,33 @@ public static class DetachedProcess
         }
     }
 
-    /// <summary>É o mesmo processo: vivo, criado no mesmo horário (±2 s) e com a mesma imagem.</summary>
-    public static bool IsSame(int pid, DateTimeOffset createdAt, string image = "codex.exe")
+    internal static bool Detached(bool queried, bool attached) => queried && !attached;
+
+    public static bool IsSame(int pid, DateTimeOffset createdAt, string image = "codex.exe") =>
+        Inspect(pid, createdAt, image) == ProcessIdentity.Same;
+
+    internal static SafeProcessHandle OpenForQuery(int pid) =>
+        OpenProcess(ProcessQueryLimitedInformation | Synchronize, false, pid);
+
+    public static ProcessIdentity Inspect(int pid, DateTimeOffset createdAt, string image)
     {
-        if (pid <= 0) return false;
-        IntPtr h = OpenProcess(ProcessQueryLimitedInformation, false, pid);
-        if (h == IntPtr.Zero) return false;
-        try
-        {
-            if (!GetExitCodeProcess(h, out uint code) || code != StillActive) return false;
-            if (!GetProcessTimes(h, out long creation, out _, out _, out _)) return false;
-            if ((DateTimeOffset.FromFileTime(creation) - createdAt).Duration() > TimeSpan.FromSeconds(2)) return false;
-            var name = new StringBuilder(1024);
-            int len = name.Capacity;
-            if (!QueryFullProcessImageNameW(h, 0, name, ref len)) return false;
-            return Path.GetFileName(name.ToString()).Equals(image, StringComparison.OrdinalIgnoreCase);
-        }
-        finally { CloseHandle(h); }
+        if (pid <= 0) return ProcessIdentity.Unknown;
+        using var held = OpenForQuery(pid);
+        if (held.IsInvalid) return Marshal.GetLastWin32Error() == 87 ? ProcessIdentity.Gone : ProcessIdentity.Unknown;
+        return Inspect(held.DangerousGetHandle(), createdAt, image);
+    }
+
+    internal static ProcessIdentity Inspect(IntPtr process, DateTimeOffset createdAt, string image)
+    {
+        var wait = WaitForSingleObject(process, 0);
+        if (wait == 0) return ProcessIdentity.Gone;
+        if (wait != 258 || !GetProcessTimes(process, out long creation, out _, out _, out _)) return ProcessIdentity.Unknown;
+        if (creation != createdAt.ToFileTime()) return ProcessIdentity.Gone;
+        var name = new StringBuilder(32768);
+        int len = name.Capacity;
+        if (!QueryFullProcessImageNameW(process, 0, name, ref len)) return ProcessIdentity.Unknown;
+        var found = Path.IsPathFullyQualified(image) ? name.ToString() : Path.GetFileName(name.ToString());
+        return string.Equals(found, image, StringComparison.OrdinalIgnoreCase) ? ProcessIdentity.Same : ProcessIdentity.Unknown;
     }
 
     /// <summary>Espera o processo terminar; volta na hora se ele já não for o mesmo.</summary>
@@ -117,10 +146,11 @@ public static class DetachedProcess
     /// <summary>Encerra o processo e os filhos, só depois de conferir que é o mesmo processo. Nunca é chamado sozinho pela barra.</summary>
     public static bool KillTree(int pid, DateTimeOffset createdAt, string image = "codex.exe")
     {
-        if (!IsSame(pid, createdAt, image)) return false;
         try
         {
             using var p = Process.GetProcessById(pid);
+            // A mesma instância mantém o handle aberto até terminar o sinal.
+            if (Inspect(p.SafeHandle.DangerousGetHandle(), createdAt, image) != ProcessIdentity.Same) return false;
             p.Kill(entireProcessTree: true);
             return true;
         }
@@ -159,10 +189,11 @@ public static class DetachedProcess
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000;
     private const uint FileShareRead = 1, FileShareWrite = 2, FileShareDelete = 4;
     private const uint OpenExisting = 3, CreateAlways = 2, FileAttributeNormal = 0x80;
+    private const uint CreateSuspended = 0x4;
     private const uint CreateNoWindow = 0x08000000, CreateUnicodeEnvironment = 0x400, ExtendedStartupInfoPresent = 0x80000, CreateBreakawayFromJob = 0x01000000;
     private const int StartfUseStdHandles = 0x100;
     private const int ProcessQueryLimitedInformation = 0x1000;
-    private const uint StillActive = 259;
+    private const int Synchronize = 0x00100000;
     private static readonly IntPtr ProcThreadAttributeHandleList = (IntPtr)0x20002;
     private static readonly IntPtr InvalidHandle = new(-1);
 
@@ -200,13 +231,22 @@ public static class DetachedProcess
     private static extern void DeleteProcThreadAttributeList(IntPtr list);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    private static extern SafeProcessHandle OpenProcess(int access, bool inherit, int pid);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr thread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool QueryFullProcessImageNameW(IntPtr process, int flags, StringBuilder name, ref int size);

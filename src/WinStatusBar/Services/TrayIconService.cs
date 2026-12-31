@@ -20,6 +20,7 @@ public sealed class TrayIconService : IDisposable
     public event Action<Command>? CommandInvoked;
     public event Action<int, int>? MenuRequested;
     public event Action? HardwareChanged;
+    public event Action? DisplayChanged;
     /// <summary>O usuário clicou no último balão mostrado.</summary>
     public event Action? BalloonClicked;
 
@@ -181,7 +182,9 @@ public sealed class TrayIconService : IDisposable
     {
         // Tela ligada/desligada e bloqueio: não são mudança de hardware (não recarregam adaptadores nem sensores).
         if (HandlePresence(msg, wParam, lParam)) return msg == 0x0218 ? new IntPtr(1) : IntPtr.Zero;
-        // Broadcast de topologia, tela e energia. O destinatário só sinaliza o coletor.
+        // A bandeja existe mesmo quando o Windows ainda não forneceu nenhum monitor.
+        if (msg == WM_DISPLAYCHANGE_U || (msg == WM_POWERBROADCAST && (int)wParam is PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND))
+            DisplayChanged?.Invoke();
         if (msg is 0x0219 or 0x0218 || msg == WM_DISPLAYCHANGE_U)
             HardwareChanged?.Invoke();
         if (msg == CallbackMsg)

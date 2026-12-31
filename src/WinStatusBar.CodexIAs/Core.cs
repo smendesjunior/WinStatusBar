@@ -4,10 +4,19 @@ namespace CodexIAs;
 
 /// <summary>Uma opção do seletor do Codex: provedor, identificador interno, nome e níveis de pensamento.</summary>
 public sealed record AiModel(string Slug, string Provider, string Id, string DisplayName, string Description,
-    IReadOnlyList<string> Efforts, string? DefaultEffort, int Priority);
+    IReadOnlyList<string> Efforts, string? DefaultEffort, int Priority)
+{
+    // Só no catálogo em disco. Models remove o vínculo antes de responder aos clientes.
+    [System.Text.Json.Serialization.JsonInclude]
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    internal string? ApiScope { get; init; }
+}
 
 /// <summary>Resposta de uma IA. Error preenchido quando falhou (vira texto da resposta no Codex).</summary>
-public sealed record Answer(string Text, string? Error);
+public sealed record Answer(string Text, string? Error)
+{
+    public WinStatusBar.Core.Ai.ProviderUsage? Usage { get; init; }
+}
 
 /// <summary>
 /// Pedido atual, histórico (falas, ações executadas e resultados, avisos), pasta e chave da conversa no Codex, regras do
@@ -15,7 +24,11 @@ public sealed record Answer(string Text, string? Error);
 /// uma ação (e não uma fala da pessoa).
 /// </summary>
 public sealed record Conversation(string Prompt, IReadOnlyList<(string Role, string Content)> History, string? Cwd, string? Key,
-    string? Rules = null, bool Actions = false, bool PromptIsResult = false);
+    string? Rules = null, bool Actions = false, bool PromptIsResult = false)
+{
+    internal string? RequestId { get; init; }
+    internal string? PermissionScope { get; init; }
+}
 
 /// <summary>
 /// Leitura de uma IA na verificação: as opções dela, ou o motivo de ficar fora do Codex. <see cref="Failed"/> = falha
@@ -86,13 +99,7 @@ internal static class Log
     /// <summary>Desligado nos testes (não gravam no log real).</summary>
     public static bool Enabled { get; set; } = true;
 
-    // "sk-" só no começo de uma palavra: "task-…" e "risk-…" em caminhos e mensagens não são chaves.
-    private static readonly System.Text.RegularExpressions.Regex Secret = new(@"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{6,}|\b(?i:Bearer)\s+\S+",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-
-    /// <summary>Tira chaves do texto (sk-…, Bearer …) antes de ir para o registro: uma mensagem de erro pode trazer o pedido de volta.</summary>
-    internal static string Mask(string message)
-        => Secret.Replace(message, m => m.Value.StartsWith("sk-", StringComparison.Ordinal) ? "sk-•••" : "Bearer •••");
+    internal static string Mask(string message) => WinStatusBar.Core.Clip.SecretMask.ForLog(message);
 
     public static void Write(string message)
     {

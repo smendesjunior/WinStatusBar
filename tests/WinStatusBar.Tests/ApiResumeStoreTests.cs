@@ -156,7 +156,7 @@ public class ApiResumeStoreTests
             var keep = Job();
             Directory.CreateDirectory(store.FolderOf(keep.Id));
             store.DeleteOrphanFolders([keep]);
-            Assert.False(Directory.Exists(store.FolderOf("velho")));
+            Assert.True(Directory.Exists(store.FolderOf("velho"))); // sem manifesto de encerramento
             Assert.True(Directory.Exists(store.FolderOf(keep.Id)));
         }
         finally { Directory.Delete(root, true); }

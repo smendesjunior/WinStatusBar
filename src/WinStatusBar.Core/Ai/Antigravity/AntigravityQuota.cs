@@ -69,6 +69,14 @@ public static class AntigravityQuota
     /// <summary>Leitura: conta, plano, grupos. SignedIn=false quando o agy pediu login; Error quando não deu para ler.</summary>
     public sealed record Snapshot(string? Account, string? Plan, List<Group> Groups, DateTimeOffset Updated, bool SignedIn = true, string? Error = null);
 
+    public static Snapshot? FreshAt(Snapshot? snapshot, DateTimeOffset now)
+    {
+        if (snapshot is not { SignedIn: true, Error: null, Groups.Count: > 0 } || snapshot.Updated > now
+            || now - snapshot.Updated >= TimeSpan.FromHours(6)) return null;
+        var valid = snapshot.Groups.Where(g => g.ResetTime is null || g.ResetTime > now).ToList();
+        return valid.Count == 0 ? null : valid.Count == snapshot.Groups.Count ? snapshot : snapshot with { Groups = valid };
+    }
+
     private static readonly string CacheFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinStatusBar", "antigravity-quota.json");
 
@@ -209,29 +217,43 @@ public static class AntigravityQuota
 
         var groups = new List<Group>();
         string? name = null, models = null, limit = null; double? remaining = null;
+        int groupStart = 0;
+        bool incomplete = false;
         void Flush(string? refresh)
         {
-            if (name is not null && remaining is { } r) groups.Add(new(name, models ?? "", limit ?? "Limite", r, refresh));
+            if (name is not null && limit is not null && remaining is { } r) groups.Add(new(name, models ?? "", limit, r, refresh));
+            else if (limit is not null) incomplete = true;
             remaining = null; limit = null;
         }
         foreach (var rawLine in body.Split('\n'))
         {
             string line = rawLine.Trim().Trim('│', '┃', '└', ' ').Trim();
             if (line.Length == 0) continue;
-            if (Regex.IsMatch(line, @"^[A-Z][A-Z0-9 &/+.-]*MODELS?$")) { if (remaining is not null) Flush(null); name = Pretty(line); models = null; continue; }
-            if (Regex.Match(line, @"^Models within this group:\s*(.+)$", RegexOptions.IgnoreCase) is { Success: true } mm) { models = mm.Groups[1].Value.Trim(); continue; }
-            if (Regex.Match(line, @"^(.*?Limit)\s+Remaining", RegexOptions.IgnoreCase) is { Success: true } lm) { limit = lm.Groups[1].Value.Trim(); continue; }
-            if (Regex.Match(line, @"(\d{1,3}(?:[.,]\d+)?)\s*%\s*$") is { Success: true } pm && name is not null)
+            if (Regex.IsMatch(line, @"^[A-Z][A-Z0-9 &/+.-]*MODELS?$"))
             {
-                if (remaining is not null) Flush(null);
-                remaining = double.Parse(pm.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture);
+                Flush(null);
+                if (name is not null && groups.Count == groupStart) return null;
+                groupStart = groups.Count;
+                name = Pretty(line);
+                models = null;
+                continue;
+            }
+            if (Regex.Match(line, @"^Models within this group:\s*(.+)$", RegexOptions.IgnoreCase) is { Success: true } mm) { models = mm.Groups[1].Value.Trim(); continue; }
+            if (Regex.Match(line, @"^(.*?Limit)\s+Remaining", RegexOptions.IgnoreCase) is { Success: true } lm) { Flush(null); limit = lm.Groups[1].Value.Trim(); continue; }
+            if (line.EndsWith('%') && name is not null && limit is not null)
+            {
+                var pm = Regex.Match(line, @"(?<![\d.,+\-])(\d{1,3}(?:[.,]\d+)?)\s*%\s*$");
+                if (!pm.Success || !double.TryParse(pm.Groups[1].Value.Replace(',', '.'), NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture, out double percent) || percent is < 0 or > 100) return null;
+                remaining = percent;
                 continue;
             }
             if (Regex.Match(line, @"^Refreshes in\s+(.+)$", RegexOptions.IgnoreCase) is { Success: true } rm) { Flush(rm.Groups[1].Value.Trim()); continue; }
         }
-        if (remaining is not null) Flush(null);
+        Flush(null);
+        if (incomplete || groups.Count == groupStart) return null;
         var now = DateTimeOffset.Now;
-        return groups.Count == 0 ? null : new(account, plan, NormalizeWindows(groups, now), now);
+        return new(account, plan, NormalizeWindows(groups, now), now);
     }
 
     /// <summary>A tela pede login (sem conta conectada no agy).</summary>
@@ -273,12 +295,13 @@ public static class AntigravityQuota
         process.StandardInput.Close();
         try
         {
-            var stdout = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            var stderr = process.StandardError.ReadToEndAsync(timeout.Token);
+            var stdout = BoundedCapture.DrainAsync(process.StandardOutput, timeout.Token);
+            var stderr = BoundedCapture.DrainAsync(process.StandardError, timeout.Token);
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token));
 
-            string error = await stderr;
-            var result = ReadUsageJson(await stdout);
+            if (await stderr is not { } error || await stdout is not { } output)
+                return Fail("a saída do agy excedeu o limite de leitura");
+            var result = ReadUsageJson(output);
             if (process.ExitCode == 0 && ParseUsage(result, DateTimeOffset.Now) is { } snapshot) return snapshot;
             if (Regex.IsMatch(error, @"unknown subcommand:\s*usage\b|(?:flag provided but not defined|unknown flag):\s*-{1,2}json\b",
                 RegexOptions.IgnoreCase)) return null;
@@ -308,7 +331,8 @@ public static class AntigravityQuota
             {
                 ct.ThrowIfCancellationRequested();
                 Thread.Sleep(300);
-                string text = Clean(console.Output);
+                if (console.ReadFrom(0) is not { } raw) return Fail("a saída do agy excedeu o limite de leitura");
+                string text = Clean(raw);
                 if (!trusted && text.Contains("Do you trust the contents of this project", StringComparison.OrdinalIgnoreCase)
                     && (text.Contains(work.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase) || text.Contains(work, StringComparison.OrdinalIgnoreCase)))
                 { console.Write("\r"); trusted = true; continue; }
@@ -318,30 +342,30 @@ public static class AntigravityQuota
                     return AsksForLogin(text) ? SignedOut() : Fail("o agy não abriu o prompt");
             }
             // 2) /usage e espera o painel completo (todas as linhas "Refreshes in" e a tela parada).
-            int panelFrom = console.Output.Length;
             Thread.Sleep(500);
             console.Write("/usage");
             Thread.Sleep(800);
+            long panelFrom = console.Position;
             console.Write("\r");
             asked = true;
-            string last = "";
+            long last = panelFrom;
             int stable = 0;
             while (clock.Elapsed < TimeSpan.FromSeconds(45))
             {
                 ct.ThrowIfCancellationRequested();
                 Thread.Sleep(500);
-                string now = console.Output;
-                if (now.Length > panelFrom && Clean(now[panelFrom..]).Contains("Refreshes in", StringComparison.OrdinalIgnoreCase))
-                {
-                    stable = now == last ? stable + 1 : 0;
-                    if (stable >= 3) break;
-                }
-                last = now;
+                long end = console.Position;
+                if (end == panelFrom) continue;
+                stable = end == last ? stable + 1 : 0;
+                last = end;
+                if (stable != 3) continue;
+                if (console.ReadFrom(panelFrom) is not { } raw) return Fail("a saída do agy excedeu o limite de leitura");
+                string text = Clean(raw);
+                if (AsksForLogin(text)) return SignedOut();
+                if (text.Contains("Refreshes in", StringComparison.OrdinalIgnoreCase) && ParseScreen(text) is { } snapshot)
+                    return snapshot;
             }
-            string output = console.Output;
-            var snapshot = ParseScreen(output);
-            if (snapshot is not null) return snapshot;
-            return AsksForLogin(Clean(output[panelFrom..])) ? SignedOut() : Fail("o painel de cota do agy não apareceu");
+            return Fail("o painel de cota do agy não apareceu ou ficou incompleto");
         }
         finally
         {
@@ -362,6 +386,8 @@ public static class AntigravityQuota
 
     /// <summary>Texto curto para o menu: "Antigravity: Gemini 92 % · Claude e GPT 96 % restantes".</summary>
     public static string MenuText(Snapshot s, bool remaining)
-        => "Antigravity: " + string.Join(" · ", s.Groups.Select(g => $"{GroupLabel(g)} {Math.Round(remaining ? g.RemainingPercent : 100 - g.RemainingPercent):0} %"))
-           + (remaining ? " restantes" : " usados");
+        => FreshAt(s, DateTimeOffset.Now) is { } current
+            ? "Antigravity: " + string.Join(" · ", current.Groups.Select(g => $"{GroupLabel(g)} {Math.Round(remaining ? g.RemainingPercent : 100 - g.RemainingPercent):0} %"))
+                + (remaining ? " restantes" : " usados")
+            : $"Antigravity: aguardando leitura · última verificação às {s.Updated.LocalDateTime:HH:mm}";
 }

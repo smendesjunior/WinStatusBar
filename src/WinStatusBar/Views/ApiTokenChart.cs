@@ -1,3 +1,5 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 ﻿using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
@@ -14,8 +16,9 @@ internal sealed class ApiTokenChart : StackPanel
     private readonly TextBlock _dates = PanelKit.Caption("", 11);
     private readonly ToolTip _tip = new();
     private IReadOnlyList<ApiUsageDay> _days = [];
-    private readonly SolidColorBrush _input = new(Windows.UI.Color.FromArgb(255, 235, 118, 42));
-    private readonly SolidColorBrush _output = new(Windows.UI.Color.FromArgb(255, 216, 65, 128));
+    private readonly Brush _input = PanelKit.Res("TextFillColorPrimaryBrush");
+    private readonly Brush _output = PanelKit.Res("AccentTextFillColorPrimaryBrush");
+    private readonly ComboBox _details = new() { FontSize = 11, HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "Por dia" };
     public ApiTokenChart(string kind = "Tokens")
     {
         _kind = kind;
@@ -23,23 +26,44 @@ internal sealed class ApiTokenChart : StackPanel
         Spacing = 4;
         Children.Add(_scale); Children.Add(_plot); Children.Add(_dates);
         var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        legend.Children.Add(new TextBlock { Text = "● Entrada", Foreground = _input, FontSize = 12 });
-        legend.Children.Add(new TextBlock { Text = "● Saída", Foreground = _output, FontSize = 12 });
+        legend.Children.Add(new TextBlock { Text = "━ Entrada", Foreground = _input, FontSize = 12 });
+        legend.Children.Add(new TextBlock { Text = "┄ Saída", Foreground = _output, FontSize = 12 });
         if (kind == "Tokens") Children.Add(legend);
+        AutomationProperties.SetName(_details, kind switch { "Tokens" => "Tokens por dia", "Costs" => "Gastos por dia", _ => "Requisições por dia" });
+        Children.Add(_details);
         ToolTipService.SetToolTip(_plot, _tip);
         _plot.SizeChanged += (_, _) => Draw();
         _plot.PointerMoved += (_, e) =>
         {
             if (_days.Count == 0 || _plot.ActualWidth <= 0) return;
-            int index = Math.Clamp((int)Math.Round(e.GetCurrentPoint(_plot).Position.X / _plot.ActualWidth * (_days.Count - 1)), 0, _days.Count - 1);
-            var d = _days[index];
-            _tip.Content = $"{d.Date:dd/MM} UTC\nEntrada: {d.Input:N0}\nSaída: {d.Output:N0}\nRequisições: {d.Requests:N0}\nCusto: US$ {d.Cost:N4}";
+            int index = UsageChartGeometry.Index(e.GetCurrentPoint(_plot).Position.X, _plot.ActualWidth, _days.Count, _kind == "Requests");
+            _tip.Content = Describe(_days[index]);
             _tip.IsOpen = true;
         };
         _plot.PointerExited += (_, _) => _tip.IsOpen = false;
         Unloaded += (_, _) => _tip.IsOpen = false;
     }
-    public void Update(IReadOnlyList<ApiUsageDay> days) { _days = days; Draw(); }
+    private string Describe(ApiUsageDay day)
+    {
+        string value = _kind switch
+        {
+            "Costs" when day.HasCosts => $"US$ {day.Cost:N4}",
+            "Tokens" when day.HasUsage => $"Entrada {day.Input:N0} · Saída {day.Output:N0}",
+            "Requests" when day.HasRequests => $"{day.Requests:N0} requisições",
+            _ => "Sem leitura"
+        };
+        return $"{day.Date:dd/MM} UTC · {value}";
+    }
+
+    public void Update(IReadOnlyList<ApiUsageDay> days)
+    {
+        if (ReferenceEquals(_days, days)) return;
+        _days = days;
+        int selected = _details.SelectedIndex;
+        _details.ItemsSource = days.Select(Describe).ToArray();
+        if (days.Count > 0) _details.SelectedIndex = selected < 0 ? days.Count - 1 : Math.Min(selected, days.Count - 1);
+        Draw();
+    }
     private void Draw()
     {
         _plot.Children.Clear();
@@ -57,7 +81,9 @@ internal sealed class ApiTokenChart : StackPanel
             double step = width / _days.Count;
             for (int i = 0; i < _days.Count; i++)
             {
-                double height = Math.Max(1, (bottom - 5) * _days[i].Requests / max);
+                if (!_days[i].HasRequests) continue;
+                double height = UsageChartGeometry.BarHeight(_days[i].Requests, max, bottom - 5);
+                if (height <= 0) continue;
                 var bar = new Rectangle { Width = Math.Max(1, step - 3), Height = height, RadiusX = 2, RadiusY = 2, Fill = PanelKit.Res("AccentFillColorDefaultBrush"), IsHitTestVisible = false };
                 Canvas.SetLeft(bar, i * step); Canvas.SetTop(bar, bottom - height); _plot.Children.Add(bar);
             }
@@ -66,13 +92,32 @@ internal sealed class ApiTokenChart : StackPanel
         foreach (bool input in _kind == "Tokens" ? new[] { true, false } : new[] { true })
         {
             Brush brush = _kind == "Costs" ? PanelKit.Res("AccentFillColorDefaultBrush") : input ? _input : _output;
-            var line = new Polyline { Stroke = brush, StrokeThickness = 1.8, StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false };
+            Polyline? line = null;
+            Point? last = null;
+            void Dot(Point point)
+            {
+                var dot = new Ellipse { Width = 7, Height = 7, Stroke = brush, StrokeThickness = 1.8, Fill = PanelKit.Res("CardBackgroundFillColorDefaultBrush"), IsHitTestVisible = false };
+                Canvas.SetLeft(dot, point.X - 3.5); Canvas.SetTop(dot, point.Y - 3.5); _plot.Children.Add(dot);
+            }
             for (int i = 0; i < _days.Count; i++)
-                line.Points.Add(new Point(4 + (width - 8) * i / Math.Max(1, _days.Count - 1), bottom - (bottom - 5) * (_kind == "Costs" ? (double)_days[i].Cost : input ? _days[i].Input : _days[i].Output) / max));
-            _plot.Children.Add(line);
-            var point = line.Points[^1];
-            var dot = new Ellipse { Width = 7, Height = 7, Stroke = brush, StrokeThickness = 1.8, Fill = PanelKit.Res("CardBackgroundFillColorDefaultBrush"), IsHitTestVisible = false };
-            Canvas.SetLeft(dot, point.X - 3.5); Canvas.SetTop(dot, point.Y - 3.5); _plot.Children.Add(dot);
+            {
+                if (_kind == "Costs" ? !_days[i].HasCosts : !_days[i].HasUsage)
+                {
+                    if (line?.Points.Count == 1) Dot(line.Points[0]);
+                    line = null;
+                    continue;
+                }
+                if (line is null)
+                {
+                    line = new Polyline { Stroke = brush, StrokeThickness = 1.8, StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false };
+                    if (!input) line.StrokeDashArray = new DoubleCollection { 3, 2 };
+                    _plot.Children.Add(line);
+                }
+                double value = _kind == "Costs" ? (double)_days[i].Cost : input ? _days[i].Input : _days[i].Output;
+                last = new Point(4 + (width - 8) * i / Math.Max(1, _days.Count - 1), bottom - (bottom - 5) * value / max);
+                line.Points.Add(last.Value);
+            }
+            if (last is { } point && line is not null) Dot(point);
         }
     }
 }

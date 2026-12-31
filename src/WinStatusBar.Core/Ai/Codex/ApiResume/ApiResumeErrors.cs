@@ -8,7 +8,7 @@ public enum ApiResumeProblem
 {
     NoKey, KeyRejected, ModelNotInApi, EffortNotAccepted, MissingTurnData, BarModel, FolderUnavailable,
     ExtraFolderMissing, CodexNotFound, ForcedChatGptLogin, WriterConflict, ApiNoCredits, ThreadNotFound, AlreadyContinued,
-    StoppedAgainByQuota, EndedWithoutTurnEnd, StopNotAnswered, StopHelperMissing,
+    StoppedAgainByQuota, EndedWithoutTurnEnd, StopNotAnswered, StopHelperMissing, InvalidConfig,
 }
 
 /// <summary>Rótulo, explicação simples e detalhe técnico mascarado dos problemas da continuação pela API (tabela "Parte 2 › Erros").
@@ -44,6 +44,8 @@ public static class ApiResumeErrors
                 LocalizedText.F("A unidade {0} não está conectada; a IA não vai conseguir ler arquivos de lá.", folder ?? "")),
             ApiResumeProblem.CodexNotFound => (LocalizedText.T("Codex não encontrado"),
                 LocalizedText.T("A barra não achou o programa do Codex (codex.exe) neste PC. Abra o app do Codex uma vez para ele se instalar e tente de novo.")),
+            ApiResumeProblem.InvalidConfig => (LocalizedText.T("configuração indisponível"),
+                LocalizedText.T("Não foi possível conferir o config.toml do Codex. Verifique o acesso ao arquivo e as regras de ambiente antes de continuar.")),
             ApiResumeProblem.ForcedChatGptLogin => (LocalizedText.T("login obrigatório pelo ChatGPT"),
                 LocalizedText.T("O config.toml do Codex obriga o login pelo ChatGPT; assim a continuação não pode usar a chave da API.")),
             ApiResumeProblem.WriterConflict => (LocalizedText.T("conversa aberta no app"),

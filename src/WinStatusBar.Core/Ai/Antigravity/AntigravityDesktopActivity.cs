@@ -18,11 +18,37 @@ public sealed class AntigravityDesktopActivity : IAgentActivityProvider
 
     public void Poll()
     {
-        var start = File.Exists(Database) ? DesktopStartedAt() : null;
-        var sessions = start is { } since ? Read(Database, since) : [];
+        if (_sessions.Length == 0 && !File.Exists(Database)) return;
+        try
+        {
+            var start = DesktopStartedAt();
+            Observe(start is { } since ? Read(Database, since) : []);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Observe(null);
+        }
+    }
+
+    // null = a leitura falhou; vetor vazio = app fechado ou consulta completa sem tarefas.
+    internal void Observe(AgentSession[]? sessions)
+    {
+        if (sessions is null)
+        {
+            if (_sessions.All(s => s.ObservationStale)) return;
+            sessions = _sessions.Select(s =>
+            {
+                var old = s.Clone();
+                old.State = AgentState.Unknown;
+                old.ObservationStale = true;
+                old.Caption = "Última leitura do Antigravity · estado atual indisponível";
+                return old;
+            }).ToArray();
+        }
         if (_sessions.Length == sessions.Length && _sessions.Zip(sessions).All(pair =>
             pair.First.Id == pair.Second.Id && pair.First.Title == pair.Second.Title
-            && pair.First.LastActivity == pair.Second.LastActivity)) return;
+            && pair.First.LastActivity == pair.Second.LastActivity && pair.First.ObservationStale == pair.Second.ObservationStale
+            && pair.First.ActiveSubagents == pair.Second.ActiveSubagents && pair.First.ObservationSource == pair.Second.ObservationSource)) return;
         _sessions = sessions;
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -30,6 +56,7 @@ public sealed class AntigravityDesktopActivity : IAgentActivityProvider
     private static DateTimeOffset? DesktopStartedAt()
     {
         DateTimeOffset? earliest = null;
+        bool inaccessible = false;
         foreach (var process in Process.GetProcessesByName("Antigravity"))
         {
             using (process)
@@ -40,36 +67,46 @@ public sealed class AntigravityDesktopActivity : IAgentActivityProvider
                     if (earliest is null || start < earliest) earliest = start;
                 }
                 catch (InvalidOperationException) { }
-                catch (System.ComponentModel.Win32Exception) { }
+                catch (System.ComponentModel.Win32Exception) { inaccessible = true; }
             }
         }
+        if (earliest is null && inaccessible) throw new InvalidOperationException("Não foi possível observar o Antigravity.");
         return earliest;
     }
 
     // A tarefa principal pode estar IDLE entre invocações enquanto os subagentes ainda trabalham.
     // Agrupa os filhos no resumo da tarefa em vez de mostrar uma linha para cada subagente.
     private const string ActiveQuery = """
-        SELECT COALESCE(parent.conversation_id, task.conversation_id),
-               COALESCE(parent.title, task.title),
-               MAX(task.last_modified_time)
-        FROM conversation_summaries AS task
-        LEFT JOIN conversation_summaries AS parent ON parent.conversation_id = task.parent_conversation_id
-        WHERE COALESCE(task.killed, 0) = 0 AND COALESCE(parent.killed, 0) = 0
-          AND (task.status = 'CASCADE_RUN_STATUS_RUNNING' OR task.not_fully_idle = 1)
-          AND COALESCE(task.source, '') <> 'CORTEX_TRAJECTORY_SOURCE_CLI'
-        GROUP BY 1, 2
-        ORDER BY 3 DESC
-        LIMIT 32
+        WITH RECURSIVE tree(leaf, id, title, parent, updated, seen, depth) AS (
+            SELECT conversation_id, conversation_id, title, parent_conversation_id, last_modified_time,
+                   '|' || conversation_id || '|', 0
+            FROM conversation_summaries
+            WHERE COALESCE(killed, 0) = 0
+              AND (status = 'CASCADE_RUN_STATUS_RUNNING' OR not_fully_idle = 1)
+              AND COALESCE(source, '') <> 'CORTEX_TRAJECTORY_SOURCE_CLI'
+            UNION ALL
+            SELECT tree.leaf, p.conversation_id, p.title, p.parent_conversation_id, tree.updated,
+                   tree.seen || p.conversation_id || '|', tree.depth + 1
+            FROM tree JOIN conversation_summaries p ON p.conversation_id = tree.parent
+            WHERE COALESCE(p.killed, 0) = 0 AND tree.depth < 32 AND instr(tree.seen, '|' || p.conversation_id || '|') = 0
+        )
+        SELECT tree.id, tree.title, MAX(tree.updated), COUNT(DISTINCT CASE WHEN tree.leaf <> tree.id THEN tree.leaf END)
+        FROM tree LEFT JOIN conversation_summaries p ON p.conversation_id = tree.parent
+        WHERE p.conversation_id IS NULL
+        GROUP BY tree.id, tree.title
+        ORDER BY 3 DESC, 1
+        LIMIT 33
         """;
 
-    internal static AgentSession[] Read(string database, DateTimeOffset desktopStartedAt)
+    internal static AgentSession[]? Read(string database, DateTimeOffset desktopStartedAt)
     {
         const int readOnly = 1, ok = 0, row = 100, done = 101;
         IntPtr db = IntPtr.Zero, query = IntPtr.Zero;
         try
         {
             if (sqlite3_open_v2(database, out db, readOnly, IntPtr.Zero) != ok
-                || sqlite3_prepare_v2(db, ActiveQuery, -1, out query, IntPtr.Zero) != ok) return [];
+                || sqlite3_busy_timeout(db, 125) != ok
+                || sqlite3_prepare_v2(db, ActiveQuery, -1, out query, IntPtr.Zero) != ok) return null;
 
             var sessions = new List<AgentSession>();
             int result;
@@ -89,10 +126,17 @@ public sealed class AntigravityDesktopActivity : IAgentActivityProvider
                     Caption = "Executando no aplicativo Antigravity",
                     State = AgentState.Running,
                     LastActivity = updated,
+                    ActiveSubagents = sqlite3_column_int(query, 3),
                     ObservationSource = "Resumo local do Antigravity",
                 });
             }
-            return result == done ? sessions.ToArray() : [];
+            if (result != done) return null;
+            if (sessions.Count > 32)
+            {
+                sessions.RemoveAt(32);
+                foreach (var session in sessions) session.ObservationSource += " · exibição limitada a 32 tarefas";
+            }
+            return sessions.ToArray();
         }
         finally
         {
@@ -111,6 +155,12 @@ public sealed class AntigravityDesktopActivity : IAgentActivityProvider
 
     [DllImport("winsqlite3.dll", ExactSpelling = true)]
     private static extern int sqlite3_step(IntPtr query);
+
+    [DllImport("winsqlite3.dll", ExactSpelling = true)]
+    private static extern int sqlite3_busy_timeout(IntPtr db, int milliseconds);
+
+    [DllImport("winsqlite3.dll", ExactSpelling = true)]
+    private static extern int sqlite3_column_int(IntPtr query, int column);
 
     [DllImport("winsqlite3.dll", ExactSpelling = true)]
     private static extern IntPtr sqlite3_column_text(IntPtr query, int column);

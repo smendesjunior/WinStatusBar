@@ -21,8 +21,8 @@ internal sealed class WebChatProvider : IProvider
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WebHostForm? _form;
     private WebView2? _web;
-    private string? _activeKey;      // conversa do Codex aberta na página
-    private int _activeTurns;        // passos do histórico (falas, ações, resultados) esperados no próximo pedido dessa conversa
+    private sealed record ActiveChat(string History, string Address, int Count, string LastReply);
+    private ActiveChat? _active;
     private IReadOnlyList<Mode>? _modes;
     private DateTime _lastUse = DateTime.UtcNow;
     private System.Windows.Forms.Timer? _idle;
@@ -116,7 +116,7 @@ internal sealed class WebChatProvider : IProvider
         _idle.Start();
         var form = new WebHostForm(_site.Label + " · Codex IAs", hidden: true);
         var web = form.Web;
-        _form = form; _web = web;
+        _form = form; _web = web; _active = null;
         form.FormClosed += (_, _) => { if (ReferenceEquals(_form, form)) { _form = null; _web = null; } };
         form.Show();
         try
@@ -136,6 +136,7 @@ internal sealed class WebChatProvider : IProvider
         }
         web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
         web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
+        web.CoreWebView2.NavigationStarting += (_, _) => _active = null;
         web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
         Log.Write($"{_site.Label}: página oculta aberta com o perfil da barra");
         return web;
@@ -147,7 +148,7 @@ internal sealed class WebChatProvider : IProvider
         Log.Write($"{_site.Label}: página oculta fechada (sem uso há {IdleClose.TotalSeconds:0} s)");
         _idle?.Stop();
         var form = _form;
-        _form = null; _web = null; _activeKey = null;
+        _form = null; _web = null; _active = null;
         try { form.Close(); form.Dispose(); } catch { }
     }
 
@@ -185,7 +186,8 @@ internal sealed class WebChatProvider : IProvider
         try
         {
             web.CoreWebView2.Navigate(url);
-            await Task.WhenAny(done.Task, Task.Delay(30000, ct));
+            if (!await done.Task.WaitAsync(TimeSpan.FromSeconds(30), ct))
+                throw new InvalidOperationException("A página não confirmou a navegação.");
         }
         finally { web.CoreWebView2.NavigationCompleted -= Handler; }
     }
@@ -286,14 +288,15 @@ internal sealed class WebChatProvider : IProvider
         try
         {
             var web = page = await EnsureAsync();
-            // Passos da conversa: falas, ações e resultados (cada ação pedida pela IA volta com o resultado na mesma página).
-            int userTurns = conversation.History.Count;
-            // Continua no mesmo chat só quando é a sequência da conversa aberta nesta página; senão, chat novo com o
-            // histórico do Codex como contexto (reabrir o endereço de um chat começa outro).
-            bool samePage = conversation.Key is { Length: > 0 } key && key == _activeKey && userTurns == _activeTurns
-                && (web.CoreWebView2.Source ?? "").StartsWith(_site.HomePrefix, StringComparison.OrdinalIgnoreCase);
+            var previousChat = _active;
+            _active = null; // só restaura depois de uma resposta confirmada
+            bool samePage = previousChat is not null && conversation.Key is { Length: > 0 }
+                && previousChat.History == ConversationIdentity.History(model.Slug, conversation)
+                && previousChat.Address == web.CoreWebView2.Source
+                && previousChat.Address.StartsWith(_site.HomePrefix, StringComparison.OrdinalIgnoreCase)
+                && Matches(previousChat, await EvalAsync(web, _site.Messages));
             Log.Write($"{_site.Label}: {(samePage ? "continua no mesmo chat" : "chat novo")}");
-            if (!samePage) { await NavigateAndWaitAsync(web, _site.Home, ct); _activeKey = null; }
+            if (!samePage) await NavigateAndWaitAsync(web, _site.Home, ct);
             // Chat novo: pacote de passagem (regras do projeto, conversa, ações e resultados) e, quando o Codex pode executar
             // ações pela IA, as instruções de como pedir; na mesma página, só o pedido novo (ou o resultado da ação).
             string request = samePage ? conversation.Prompt
@@ -305,7 +308,11 @@ internal sealed class WebChatProvider : IProvider
             restore = previous;
             if (modeError is not null) return new("", modeError);
 
-            int before = (await EvalAsync(web, _site.Messages)).GetProperty("count").GetInt32();
+            var initial = await EvalAsync(web, _site.Messages);
+            if (!(web.CoreWebView2.Source ?? "").StartsWith(_site.HomePrefix, StringComparison.OrdinalIgnoreCase)
+                || samePage && (previousChat!.Address != web.CoreWebView2.Source || !Matches(previousChat, initial)))
+                return new("", $"A conversa do {_site.Label} mudou. Nada foi enviado.");
+            int before = initial.GetProperty("count").GetInt32();
             // Texto: foco no editor só dentro da página e Input.insertText pelo protocolo do WebView2.
             var focus = await EvalAsync(web, "(() => { const i = " + _site.FindInput.Trim() + """
                 ; if (!i) return JSON.stringify({ ok: false, empty: false });
@@ -367,8 +374,11 @@ internal sealed class WebChatProvider : IProvider
             {
                 await Task.Delay(400, ct);
                 var m = await EvalAsync(web, _site.Messages);
-                // Resposta demorando: guarda uma foto e o estado da página (diagnóstico local, sobrescrito a cada vez).
-                if (!slowSaved && clock.Elapsed > TimeSpan.FromSeconds(40)) { slowSaved = true; await SaveSlowDiagnosticAsync(web, m, before); }
+                if (!slowSaved && clock.Elapsed > TimeSpan.FromSeconds(40))
+                {
+                    slowSaved = true;
+                    Log.Write($"{_site.Label}: {SlowDiagnostic(m, before)}");
+                }
                 bool generating = m.GetProperty("generating").GetBoolean();
                 bool fresh = m.GetProperty("count").GetInt32() > before;
                 string latest = fresh ? NormalizeReply(m.GetProperty("last").GetString() ?? "") : "";
@@ -377,22 +387,21 @@ internal sealed class WebChatProvider : IProvider
                 if (latest != text) { text = latest; if (text.Length > 0) onText(generating && LooksLikeStatus(text) ? "*" + text.Trim() + "*" : text); }
                 if (state.Observe(text, generating, clock.Elapsed))
                 {
-                    _activeKey = conversation.Key;
-                    _activeTurns = userTurns + 2; // o pedido de agora e a resposta (ou a ação) da IA
+                    if (conversation.Key is { Length: > 0 } && web.CoreWebView2.Source is { Length: > 0 } address)
+                        _active = new(ConversationIdentity.After(model.Slug, conversation, text), address,
+                            m.GetProperty("count").GetInt32(), ConversationIdentity.Hash(text));
                     return new(text, null);
                 }
                 if (clock.Elapsed > TimeSpan.FromSeconds(150) && !generating && text.Length == 0) break;
             }
-            _activeKey = null;
             return new(text, $"Tempo limite do {_site.Label}. A resposta não foi confirmada como concluída.");
         }
         catch (OperationCanceledException)
         {
             try { if (_web?.CoreWebView2 is { } core) await core.ExecuteScriptAsync(_site.Stop); } catch { }
-            _activeKey = null;
             return new(text, "Interrompido");
         }
-        catch (Exception ex) { Log.Write($"{_site.Label}: {ex.Message}"); _activeKey = null; return new(text, $"Falha no {_site.Label}: {ex.Message}"); }
+        catch (Exception ex) { Log.Write($"{_site.Label}: {ex.Message}"); return new(text, $"Falha no {_site.Label}: {ex.Message}"); }
         finally
         {
             // Devolve o modo que estava no site (o perfil é o mesmo da barra).
@@ -411,32 +420,14 @@ internal sealed class WebChatProvider : IProvider
     }
 
     /// <summary>
-    /// Diagnóstico de resposta lenta: foto da página escondida e o estado do que a conclusão olha (contagem, botões de
-    /// parar e de ações, diálogos), em %LOCALAPPDATA%\WinStatusBar\codex-ias\lenta-&lt;site&gt;.png/.json. Fica só neste PC.
+    /// Diagnóstico sem captura: só quantidades e o indicador de geração, nunca o conteúdo da página.
     /// </summary>
-    private async Task SaveSlowDiagnosticAsync(WebView2 web, JsonElement messages, int before)
-    {
-        try
-        {
-            Directory.CreateDirectory(Paths.DataDir);
-            string shot = await web.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", "{\"format\":\"png\"}");
-            using (var doc = JsonDocument.Parse(shot))
-                await File.WriteAllBytesAsync(Path.Combine(Paths.DataDir, $"lenta-{_site.Name}.png"), Convert.FromBase64String(doc.RootElement.GetProperty("data").GetString() ?? ""));
-            string page = await web.CoreWebView2.ExecuteScriptAsync("""
-                (() => { const vis = e => e && e.offsetParent !== null;
-                  const lab = b => (b.getAttribute('aria-label') || b.title || b.innerText || '').trim().slice(0, 60);
-                  return { visibility: document.visibilityState, hasFocus: document.hasFocus(),
-                    buttons: [...document.querySelectorAll('button')].filter(vis).map(lab).filter(x => x).slice(0, 60),
-                    dialogs: [...document.querySelectorAll('[role="dialog"],[role="alertdialog"],mat-dialog-container,.cdk-overlay-pane')].filter(vis).map(d => (d.innerText || '').trim().slice(0, 200)),
-                    responses: document.querySelectorAll('model-response').length,
-                    lastResponse: (() => { const r = [...document.querySelectorAll('model-response')].pop(); return r ? { text: (r.innerText || '').trim().slice(0, 300), buttons: [...r.querySelectorAll('button')].map(lab).filter(x => x) } : null; })() }; })()
-                """);
-            File.WriteAllText(Path.Combine(Paths.DataDir, $"lenta-{_site.Name}.json"),
-                $"{{\"antes\": {before}, \"mensagens\": {messages.GetRawText()}, \"pagina\": {page}}}");
-            Log.Write($"{_site.Label}: resposta demorando (40 s); foto e estado da página guardados para diagnóstico");
-        }
-        catch (Exception ex) { Log.Write($"{_site.Label}: diagnóstico da resposta lenta falhou: {ex.Message}"); }
-    }
+    internal static string SlowDiagnostic(JsonElement messages, int before) =>
+        $"resposta demorando (40 s), mensagens de {before} para {messages.GetProperty("count").GetInt32()}, gerando={messages.GetProperty("generating").GetBoolean()}";
+
+    private static bool Matches(ActiveChat chat, JsonElement messages) =>
+        messages.GetProperty("count").GetInt32() == chat.Count && !messages.GetProperty("generating").GetBoolean()
+        && ConversationIdentity.Hash(NormalizeReply(messages.GetProperty("last").GetString() ?? "")) == chat.LastReply;
 
     /// <summary>Texto curto de uma linha terminado em reticências: aviso de andamento da página, não resposta.</summary>
     internal static bool LooksLikeStatus(string text)

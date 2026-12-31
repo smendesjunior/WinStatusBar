@@ -6,27 +6,29 @@ public sealed record ApiResumeNotice(string Title, string Message, string? Threa
 /// <summary>Quem inicia e confere o processo do Codex (trocado por uma versão falsa nos testes).</summary>
 public interface IApiResumeLauncher
 {
-    DetachedStart Start(string exe, IReadOnlyList<string> args, string cwd, string stdoutFile, string stderrFile, IReadOnlyDictionary<string, string?> env);
-    bool IsSame(int pid, DateTimeOffset createdAt);
-    Task WaitForExitAsync(int pid, DateTimeOffset createdAt, CancellationToken ct);
-    bool KillTree(int pid, DateTimeOffset createdAt);
+    /// <summary>Chama registrar com o processo suspenso. Se falhar, o filho não pode executar.</summary>
+    DetachedStart Start(string exe, IReadOnlyList<string> args, string cwd, string stdoutFile, string stderrFile,
+        IReadOnlyDictionary<string, string?> env, Action<DetachedStart> registrar);
+    ProcessIdentity Inspect(int pid, DateTimeOffset createdAt, string image);
+    bool KillTree(int pid, DateTimeOffset createdAt, string image);
 }
 
-/// <summary>Lançador real: <see cref="DetachedProcess"/>, sempre com a imagem codex.exe.</summary>
+public enum ProcessIdentity { Same, Gone, Unknown }
+
 public sealed class DetachedProcessLauncher : IApiResumeLauncher
 {
-    private const string Image = "codex.exe";
-    public DetachedStart Start(string exe, IReadOnlyList<string> args, string cwd, string stdoutFile, string stderrFile, IReadOnlyDictionary<string, string?> env) =>
-        DetachedProcess.Start(exe, args, cwd, stdoutFile, stderrFile, env);
-    public bool IsSame(int pid, DateTimeOffset createdAt) => DetachedProcess.IsSame(pid, createdAt, Image);
-    public Task WaitForExitAsync(int pid, DateTimeOffset createdAt, CancellationToken ct) => DetachedProcess.WaitForExitAsync(pid, createdAt, Image, ct);
-    public bool KillTree(int pid, DateTimeOffset createdAt) => DetachedProcess.KillTree(pid, createdAt, Image);
+    public DetachedStart Start(string exe, IReadOnlyList<string> args, string cwd, string stdoutFile, string stderrFile,
+        IReadOnlyDictionary<string, string?> env, Action<DetachedStart> registrar) =>
+        DetachedProcess.Start(exe, args, cwd, stdoutFile, stderrFile, env, registrar);
+    public ProcessIdentity Inspect(int pid, DateTimeOffset createdAt, string image) => DetachedProcess.Inspect(pid, createdAt, image);
+    public bool KillTree(int pid, DateTimeOffset createdAt, string image) => DetachedProcess.KillTree(pid, createdAt, image);
 }
 
 /// <summary>O que o supervisor precisa da barra (a barra implementa; os testes usam uma versão falsa).</summary>
 public interface IApiResumeHost
 {
     DateTimeOffset Now { get; }
+    bool Enabled { get; }
     bool ScreenOn { get; }
     QuotaSnapshot? CodexQuota { get; }
     DashboardSnapshot? Dashboard { get; }
@@ -45,8 +47,10 @@ public interface IApiResumeHost
     /// <summary>Tokens do turno com gatilho "exec" iniciado depois de <paramref name="startedAt"/>.</summary>
     TokenUsage? ExecTurnTokens(string threadId, DateTimeOffset startedAt);
     void RequestDashboardRefresh();
-    Task<InterruptOutcome> SendInterruptAsync(int pid, DateTimeOffset createdAt);
+    Task<InterruptOutcome> SendInterruptAsync(int pid, DateTimeOffset createdAt, string image);
     void SetNote(string threadId, string? note, DateTimeOffset? keepUntil);
     void Notify(ApiResumeNotice notice);
+    /// <summary>Confirma a tentativa só depois que a interface puder tratar o aviso.</summary>
+    void NotifyResult(ApiResumeNotice notice, Action attempted) { Notify(notice); attempted(); }
     void Log(string line);
 }

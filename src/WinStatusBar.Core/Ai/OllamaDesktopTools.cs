@@ -47,7 +47,7 @@ internal sealed class OllamaDesktopTools
         new("clipboard_set", "Copia texto ou arquivos para a área de transferência.", "text paths path format"),
         new("paste", "Cola no campo da janela preservando a área de transferência.", "text target paths path format"),
         new("keys", "Envia atalho, ex. Ctrl+S.", "keys! target"),
-        new("copy_selection", "Copia o texto selecionado.", "target"),
+        new("copy_selection", "Lê a seleção do campo em foco sem alterar a área de transferência.", "target"),
         new("select_all", "Seleciona tudo.", "target"),
         new("undo", "Desfaz na janela.", "target"),
         new("office", "Word, Excel ou PowerPoint ativos. application em minúsculas. Outlook somente draft.", "application! op! path to text range values find replace scope align font size bold italic underline color value width overwrite target",
@@ -65,7 +65,7 @@ internal sealed class OllamaDesktopTools
         new("type", "Digita o texto.", "target text!"),
         new("click", "Clica em pixels da imagem observada.", "target x! y! button observation!"),
         new("drag", "Arrasta sobre a imagem observada.", "target x! y! toX! toY! observation!"),
-        new("scroll", "Rola o conteúdo.", "target x! y! delta!"),
+        new("scroll", "Rola o conteúdo.", "target x! y! delta! observation!"),
         new("start_search", "Pesquisa no menu Iniciar.", "text!"),
         new("run", "Executa programa de console, com dados separados em arguments.", "application! arguments cwd text timeoutSeconds elevated"),
         new("powershell", "Somente se faltar função específica. Dados em arguments, leia com $args. Confira a saída.", "text! arguments cwd timeoutSeconds elevated")

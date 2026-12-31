@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
+using WinStatusBar.Interop;
 using WinStatusBar.Services;
 
 namespace WinStatusBar.Views;
@@ -19,7 +20,7 @@ internal sealed class ComposerCaret : Grid
     private readonly Rectangle _caret = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly DispatcherQueueTimer _timer;
     private readonly Stopwatch _clock = new();
-    private readonly int _interval;
+    private int _interval = -1;
     private readonly RectangleGeometry _clip = new();
     private Shape? _native;
     private Brush? _nativeFill;
@@ -35,10 +36,7 @@ internal sealed class ComposerCaret : Grid
         Children.Add(input);
         var overlay = new Canvas { IsHitTestVisible = false };
         overlay.Children.Add(_caret); Children.Add(overlay);
-        uint interval = GetCaretBlinkTime();
-        _interval = interval is > 0 and < 10000 ? (int)interval : 530;
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
-        _timer.Interval = TimeSpan.FromMilliseconds(_interval);
         _timer.IsRepeating = true;
         _timer.Tick += (_, _) => Render();
         input.GotFocus += (_, _) => Start();
@@ -46,8 +44,8 @@ internal sealed class ComposerCaret : Grid
         input.TextChanged += (_, _) => Start();
         input.SelectionChanged += (_, _) => Start();
         input.PointerPressed += (_, _) => Start();
-        input.LayoutUpdated += (_, _) => { if (_clock.IsRunning) UpdatePosition(); };
-        ActualThemeChanged += (_, _) => UpdatePosition();
+        input.LayoutUpdated += (_, _) => { if (_clock.IsRunning) Render(); };
+        ActualThemeChanged += (_, _) => { if (_clock.IsRunning) Render(); };
         Unloaded += (_, _) => Pause();
     }
 
@@ -55,23 +53,51 @@ internal sealed class ComposerCaret : Grid
     {
         if (!_active() || _input.FocusState == FocusState.Unfocused) return;
         _clock.Restart(); _reportedEdges = 0; _lastVisible = null;
-        _timer.Start();
+        _timer.Stop();
         Render();
     }
 
     public void Pause()
     {
         _timer.Stop(); _clock.Reset(); _caret.Visibility = Visibility.Collapsed;
-        if (_native is not null) { _native.Fill = _nativeFill; _native.CompositeMode = _nativeCompositeMode; }
+        RestoreNative();
+    }
+
+    private void RestoreNative()
+    {
+        var native = _native;
         _native = null;
+        try
+        {
+            if (native is not null) { native.Fill = _nativeFill; native.CompositeMode = _nativeCompositeMode; }
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException) { }
+        _nativeFill = null;
     }
 
     private void Render()
     {
+        if (!_clock.IsRunning) return;
         if (!_active() || _input.FocusState == FocusState.Unfocused) { Pause(); return; }
-        bool positioned = UpdatePosition();
-        bool visible = positioned && _input.SelectionLength == 0 && (long)(_clock.Elapsed.TotalMilliseconds / _interval) % 2 == 0;
-        _caret.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        int interval = WindowLifetime.CaretInterval(GetCaretBlinkTime());
+        if (interval != _interval)
+        {
+            _timer.Stop();
+            _interval = interval;
+            _clock.Restart();
+            if (interval > 0) _timer.Interval = TimeSpan.FromMilliseconds(interval);
+        }
+        if (interval > 0 && !_timer.IsRunning) _timer.Start();
+        bool positioned;
+        try { positioned = UpdatePosition(); }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
+        {
+            RestoreNative();
+            positioned = false;
+        }
+        bool visible = positioned && _input.SelectionLength == 0 && (interval == 0 || _clock.ElapsedMilliseconds / interval % 2 == 0);
+        var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (_caret.Visibility != visibility) _caret.Visibility = visibility;
         if (_lastVisible != visible && _reportedEdges < 3)
         {
             App.Log($"Chat: cursor desenhado visível={visible}, posição={_input.SelectionStart}, intervalo={_interval} ms");
@@ -83,6 +109,12 @@ internal sealed class ComposerCaret : Grid
     private bool UpdatePosition()
     {
         if (!_input.IsLoaded || _input.ActualWidth <= 0) return false;
+        if (_native is not null)
+        {
+            DependencyObject? parent = _native;
+            while (parent is not null && parent != _input) parent = VisualTreeHelper.GetParent(parent);
+            if (parent is null) RestoreNative();
+        }
         SuppressNativeCaret(_input);
         // Use the editor's actual insertion caret, not a character-edge rectangle.
         // Its transform includes padding, wrapping, scrolling and the active insertion line.

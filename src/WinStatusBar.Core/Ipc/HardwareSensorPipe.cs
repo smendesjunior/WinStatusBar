@@ -7,6 +7,30 @@ using WinStatusBar.Core.Metrics;
 
 namespace WinStatusBar.Core.Ipc;
 
+/// <summary>O leitor anterior também pode responder "iniciando" indefinidamente. Aplique o prazo no cliente.</summary>
+internal sealed class HardwareStartup
+{
+    private readonly Lock _gate = new();
+    private long? _since;
+    private long _last;
+    public HardwareReading Observe(HardwareReading sample, long now)
+    {
+        lock (_gate)
+        {
+            if (now - _last > 60_000) _since = null;
+            _last = now;
+            if (!sample.Starting && (sample.CpuLoadPercent is not null || sample.CpuAverageGHz is not null ||
+                sample.CpuCelsius is not null || sample.RamUsedGB is not null || sample.Gpus.Count > 0))
+            {
+                _since = null;
+                return sample;
+            }
+            _since ??= now;
+            return now - _since >= 30_000 ? sample with { Starting = false, Degraded = true } : sample;
+        }
+    }
+}
+
 /// <summary>
 /// Leituras do LibreHardwareMonitor feitas pelo leitor protegido (administrador, tarefa agendada). Mesmo modelo do sensor
 /// de temperatura: só o usuário atual lê, e a barra só confia num servidor que roda o executável da pasta protegida.
@@ -16,6 +40,7 @@ public static class HardwareSensorPipe
 {
     public static string Name => "WinStatusBar.Hardware." + SensorPermissionTask.CurrentSid;
     private static DateTimeOffset _lastStartAttempt;
+    private static readonly HardwareStartup Startup = new();
 
     /// <summary>Leitura atual; nulo quando o leitor protegido não responde (sem autorização ou versão antiga).</summary>
     public static async Task<HardwareReading?> ReadAsync(CancellationToken ct, int connectMs = 250)
@@ -28,7 +53,7 @@ public static class HardwareSensorPipe
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
             var value = await JsonSerializer.DeserializeAsync(pipe, HardwareReadingJson.Default.HardwareReading, timeout.Token);
-            return value is not null && value.IsFresh(DateTimeOffset.UtcNow) ? value : null;
+            return value is not null && value.IsFresh(DateTimeOffset.UtcNow) && value.Gpus is not null ? Startup.Observe(value, Environment.TickCount64) : null;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
         catch (Exception ex) when (ex is IOException or TimeoutException or UnauthorizedAccessException or JsonException)

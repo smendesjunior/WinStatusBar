@@ -1,5 +1,5 @@
-using System.Text.Json;
-using Windows.Security.Credentials;
+using System.Text;
+using System.Security.Cryptography;
 using WinStatusBar.Core.Ai;
 using WinStatusBar.Core.Settings;
 
@@ -28,29 +28,26 @@ internal sealed partial class ApiProvider : IProvider
         new("grok", "Grok", "openai", "https://api.x.ai/v1", "WinStatusBar.Ai.grok"),
     ];
 
-    internal static string? Key(string resource)
-    {
-        try { var c = new PasswordVault().Retrieve(resource, "api-key"); c.RetrievePassword(); return c.Password; }
-        catch { return null; }
-    }
+    internal static string? Key(string resource) => ApiCredentials.FixedKey(resource);
 
     /// <summary>Os serviços conhecidos e as APIs próprias cadastradas na barra (a da OpenAI fica com "OpenAI — minha API").</summary>
-    public static IReadOnlyList<ApiProvider> All()
+    public static IReadOnlyList<ApiProvider> All() => All(BarSettings.Load().CustomApis ?? []);
+
+    internal static IReadOnlyList<ApiProvider> All(IEnumerable<CustomApi> profiles)
     {
         var list = Known.Select(s => new ApiProvider(s)).ToList();
-        try
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var api in profiles)
         {
-            // BarSettings abre o settings.json sem travar a gravação da barra e guarda a leitura enquanto o arquivo não muda.
-            foreach (var api in BarSettings.Load().CustomApis)
-            {
-                if (string.IsNullOrWhiteSpace(api.BaseUrl) || IsOpenAi(api.BaseUrl)) continue;
-                string name = string.IsNullOrWhiteSpace(api.Name) ? new Uri(api.BaseUrl).Host : api.Name.Trim();
-                string id = "propria-" + Slug.From(name);
-                if (list.Any(p => p._service.Id == id)) continue;
-                list.Add(new(new(id, name, api.Kind, api.BaseUrl.Trim(), api.Resource)));
-            }
+            if (api is null || !ApiCredentials.IsCustom(api.Resource) || api.Kind is not ("openai" or "anthropic")
+                || ApiCredentials.Endpoint(api.BaseUrl) is not { } endpoint || ApiCredentials.IsOpenAi(api.Kind, endpoint)
+                || !seen.Add(api.Resource)) continue;
+            string name = string.IsNullOrWhiteSpace(api.Name) ? new Uri(endpoint).Host : api.Name.Trim();
+            // O recurso é imutável no cadastro. Alterar o nome preserva o ID, trocar o destino invalida o antigo.
+            string binding = $"{api.Resource}\n{api.Kind}\n{endpoint}";
+            string id = "propria-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(binding)))[..20].ToLowerInvariant();
+            list.Add(new(new(id, name, api.Kind, endpoint, api.Resource)));
         }
-        catch (Exception ex) { Log.Write("APIs da barra: configurações não lidas: " + ex.Message); }
         return list;
     }
 
@@ -64,43 +61,48 @@ internal sealed partial class ApiProvider : IProvider
     internal string Origin => _service.Id == "gemini" ? "Google API"
         : _service.Name.Contains("API", StringComparison.OrdinalIgnoreCase) ? _service.Name : _service.Name + " API";
 
-    private static bool IsOpenAi(string baseUrl)
-        => Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var u) && u.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase);
+    private AgentPrompt.ApiConfig? Config()
+    {
+        if (ApiCredentials.IsCustom(_service.Resource) &&
+            !All(BarSettings.Load(fresh: true).CustomApis ?? []).Any(p => p.Name == Name)) return null;
+        return ApiCredentials.Resolve(_service.Resource, _service.Kind, _service.BaseUrl) is { } config
+            ? config with { Profile = _service.Resource } : null;
+    }
 
-    private AgentPrompt.ApiConfig? Config() => Key(_service.Resource) is { Length: > 0 } key ? new(_service.Kind, _service.BaseUrl, key) : null;
+    internal string? CurrentScope() => Config() is { } config ? ApiModelAvailability.Scope(config) : null;
 
-    /// <summary>O serviço recusou este modelo no último teste ou pedido (fica fora das listas).</summary>
-    internal bool Refuses(string modelId) => ApiModelAvailability.IsRefused(_service.BaseUrl, modelId);
-
-    /// <summary>
-    /// Modelos de conversa do serviço que respondem de verdade: cada um listado recebe um pedido mínimo ("ok"). Os que o
-    /// serviço recusa (aposentado, sem acesso no plano) ficam fora do Codex, da barra e do Office, com o motivo no relatório.
-    /// </summary>
+    /// <summary>Atualiza somente a lista do serviço. Pedidos reais alimentam o registro de recusas.</summary>
     public async Task<Listing> ListAsync(CancellationToken ct)
     {
         if (Config() is not { } config) return Listing.Off("sem chave da API na barra");
         var catalog = await AgentPrompt.CatalogAsync(AgentPrompt.Target.Api, config, ct, includeRefused: true);
+        ct.ThrowIfCancellationRequested();
         if (catalog.Error is { Length: > 0 } error)
         {
             // Chave recusada: não adianta manter as opções no Codex. Falha de rede: mantém as de antes.
             bool refused = error.StartsWith("HTTP 401", StringComparison.Ordinal) || error.StartsWith("HTTP 403", StringComparison.Ordinal);
             return refused ? Listing.Off("a API recusou a chave (" + error + ")") : Listing.Fail(error);
         }
-        var chat = catalog.Models.Where(m => IsChatModel(m.Id, m.Label)).ToList();
-        var (usable, refusedModels, noQuota) = await ApiModelAvailability.CheckAsync(_service.BaseUrl, chat, m => m.Id,
-            (m, token) => AgentPrompt.ProbeApiModelAsync(config, m.Id, token), ct);
-        foreach (var (m, why) in refusedModels) Log.Write($"{_service.Name}: {m.Label} fora ({why})");
+        string scope = ApiModelAvailability.Scope(config);
+        return scope == CurrentScope() ? BuildListing(catalog.Models, scope) : Listing.Off("a configuração da API mudou");
+    }
+
+    internal Listing BuildListing(IReadOnlyList<AgentPrompt.ModelOption> catalog, string scope)
+    {
+        var refusal = ApiModelAvailability.Refusals(scope);
+        var chat = catalog.Where(m => IsChatModel(m.Id, m.Label)).Select(m => (Model: m, Reason: refusal(m.Id))).ToList();
+        var refusedModels = chat.Where(m => m.Reason is not null).ToList();
+        var usable = chat.Where(m => m.Reason is null).Select(m => m.Model);
         string prefix = CodexCatalog.Prefix + "api-" + Slug.From(_service.Id) + "-";
         var models = usable
             .Select(m => new AiModel(prefix + Slug.From(m.Id), Name, m.Id, MenuName(m.Label),
                 $"{_service.Name} pela sua chave da API (cobrança da própria API), pela WinStatusBar. Só texto.",
-                m.Efforts, m.DefaultEffort, -2))
+                m.Efforts, m.DefaultEffort, -2) { ApiScope = scope })
             .DistinctBy(m => m.Slug).DistinctBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase).ToList();
-        string? issue = models.Count == 0 && refusedModels.Count > 0 ? "o serviço recusou todos os modelos testados" : null;
+        string? issue = models.Count == 0 && refusedModels.Count > 0 ? "o serviço recusou todos os modelos listados" : null;
         return new(models, issue)
         {
             Refused = refusedModels.Select(r => $"{r.Model.Label} ({r.Reason})").ToList(),
-            NoQuota = noQuota.Select(m => m.Label).ToList(),
         };
     }
 
@@ -117,9 +119,10 @@ internal sealed partial class ApiProvider : IProvider
 
     public async Task<Answer> RunAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText, CancellationToken ct)
     {
-        if (Config() is not { } config) return new("", $"A chave da API do {_service.Name} não está mais na barra. Cadastre de novo em Configurações › IAs e contas.");
+        if (model.Provider != Name || Config() is not { } config || model.ApiScope != ApiModelAvailability.Scope(config))
+            return new("", $"A configuração da API de {_service.Name} mudou. Verifique a chave e atualize a lista de modelos.");
         var result = await AgentPrompt.RunAsync(AgentPrompt.Target.Api, ConversationReader.WithTranscript(conversation, 40000),
             model.Id, effort, config, AgentPrompt.Options.None, onText, ct);
-        return new(result.Text, result.Error);
+        return new(result.Text, result.Error) { Usage = result.Usage };
     }
 }

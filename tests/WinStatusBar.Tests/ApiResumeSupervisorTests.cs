@@ -11,6 +11,9 @@ internal sealed class FakeHost : IApiResumeHost
 {
     public static readonly string FakeKey = "sk-" + new string('k', 30);
     public DateTimeOffset Now { get; set; } = CodexQuotaBlockTests.Seen;
+    public bool Enabled { get; set; } = true;
+    public TaskCompletionSource<ModelCheck>? PendingModel { get; set; }
+    public bool ConfigUnreadable { get; set; }
     public bool ScreenOn { get; set; } = true;
     public QuotaSnapshot? CodexQuota { get; set; } =
         CodexQuotaBlockTests.Snapshot(CodexQuotaBlockTests.Seen, CodexQuotaBlockTests.Official(CodexQuotaBlockTests.Seen, false, "workspace_owner_credits_depleted"));
@@ -41,21 +44,22 @@ internal sealed class FakeHost : IApiResumeHost
 
     public string? FindCodexExecutable() => Exe;
     public string? LoadKey(out string sourceName) { sourceName = "teste"; return Key; }
-    public string? ReadCodexConfig() => Config;
+    public string? ReadCodexConfig() => ConfigUnreadable ? throw new UnauthorizedAccessException() : Config;
     public Task<ModelCheck> CheckModelAsync(string model, string apiKey, bool fresh, CancellationToken ct)
     {
         ModelChecks.Add((model, fresh));
-        return Task.FromResult(new ModelCheck(ModelResult, "org", ModelResult == ModelCheckResult.Ok ? null : ModelDetail ?? "HTTP 500: x", Now));
+        return PendingModel?.Task ?? Task.FromResult(new ModelCheck(ModelResult, "org", ModelResult == ModelCheckResult.Ok ? null : ModelDetail ?? "HTTP 500: x", Now));
     }
     public CodexModelLevels.Levels? Levels(string model) => LevelsValue;
     public bool DirectoryExists(string path) => Dirs(path);
-    public RolloutTail? ReadTail(string rolloutPath) => TailThrows ? throw new InvalidOperationException("registro ilegível") : Tail;
+    public RolloutTail? ReadTail(string rolloutPath) => TailThrows ? throw new InvalidOperationException("registro ilegível") :
+        Tail is null || !rolloutPath.StartsWith("test-") ? Tail : Tail with { ThreadId = rolloutPath[5..] };
     public ThreadLockState ProbeLock(string threadId) { Probes++; return Lock; }
     public bool ChatGptAppRunning() => ChatGpt;
     public Task WaitChatGptExitAsync(CancellationToken ct) => ChatGptExit.Task;
     public TokenUsage? ExecTurnTokens(string threadId, DateTimeOffset startedAt) => TurnTokens;
     public void RequestDashboardRefresh() => Refreshes++;
-    public Task<InterruptOutcome> SendInterruptAsync(int pid, DateTimeOffset createdAt)
+    public Task<InterruptOutcome> SendInterruptAsync(int pid, DateTimeOffset createdAt, string image)
     {
         OnInterrupt?.Invoke();
         Interrupts.Add(pid);
@@ -75,12 +79,14 @@ internal sealed class FakeLauncher(FakeHost host) : IApiResumeLauncher
     public int Kills { get; private set; }
     private int _next = 100;
 
-    public DetachedStart Start(string exe, IReadOnlyList<string> args, string cwd, string stdoutFile, string stderrFile, IReadOnlyDictionary<string, string?> env)
+    public DetachedStart Start(string exe, IReadOnlyList<string> args, string cwd, string stdoutFile, string stderrFile, IReadOnlyDictionary<string, string?> env, Action<DetachedStart> registrar)
     {
         int pid = _next++;
         Directory.CreateDirectory(Path.GetDirectoryName(stdoutFile)!);
         File.WriteAllText(stdoutFile, "");
         File.WriteAllText(stderrFile, "");
+        BeforeRegister?.Invoke();
+        registrar(new(pid, host.Now));
         Starts.Add(new(pid, exe, args, cwd, stdoutFile, stderrFile, new Dictionary<string, string?>(env), host.Now));
         Alive.Add(pid);
         Created[pid] = host.Now;
@@ -88,7 +94,11 @@ internal sealed class FakeLauncher(FakeHost host) : IApiResumeLauncher
     }
     public bool IsSame(int pid, DateTimeOffset createdAt) => Alive.Contains(pid) && Created.TryGetValue(pid, out var c) && c == createdAt;
     public Task WaitForExitAsync(int pid, DateTimeOffset createdAt, CancellationToken ct) => Task.CompletedTask;
-    public bool KillTree(int pid, DateTimeOffset createdAt)
+    public bool DenyQuery { get; set; }
+    public Action? BeforeRegister { get; set; }
+    public ProcessIdentity Inspect(int pid, DateTimeOffset createdAt, string image) =>
+        DenyQuery ? ProcessIdentity.Unknown : IsSame(pid, createdAt) ? ProcessIdentity.Same : ProcessIdentity.Gone;
+    public bool KillTree(int pid, DateTimeOffset createdAt, string image)
     {
         if (!IsSame(pid, createdAt)) return false;
         Kills++;
@@ -122,7 +132,13 @@ internal sealed class Supervisor : IDisposable
 
     public Task Tick(TimeSpan? advance = null)
     {
-        if (advance is { } a) Host.Now += a;
+        if (advance is { } a)
+        {
+            Host.Now += a;
+            // Nos testes de esperas longas a consulta periódica da conta continua confirmando o bloqueio.
+            if (a >= TimeSpan.FromMinutes(15) && Host.CodexQuota?.Access is { Official: true, Blocks: true } access)
+                Host.CodexQuota = CodexQuotaBlockTests.Snapshot(Host.Now, access with { ObservedAt = Host.Now });
+        }
         return Sup.TickAsync();
     }
 
@@ -132,7 +148,7 @@ internal sealed class Supervisor : IDisposable
     public void Dispose() { try { Directory.Delete(Root, true); } catch (IOException) { } }
 
     public static QuotaStop StopB(string id = Id2, string title = "Responder saudação", int minutesBefore = 10) =>
-        Stop(id: id, title: title) with { StoppedAt = At.AddMinutes(-minutesBefore) };
+        Stop(id: id, title: title) with { RolloutPath = "test-" + id, StoppedAt = At.AddMinutes(-minutesBefore) };
 }
 
 public class ApiResumeSupervisorTests
@@ -478,10 +494,10 @@ public class ApiResumeSupervisorTests
     public async Task SpendUpdatedEveryThreeMinutes()
     {
         using var t = new Supervisor();
-        t.Host.Dashboard = new DashboardSnapshot([], 10.00m, null, t.Host.Now);
+        t.Host.Dashboard = new DashboardSnapshot([], 10.00m, null, t.Host.Now) { OrganizationId = "org" };
         t.Sup.Enqueue([Stop()], false);
         await t.Tick();
-        t.Host.Dashboard = new DashboardSnapshot([], 9.79m, null, t.Host.Now);
+        t.Host.Dashboard = new DashboardSnapshot([], 9.79m, null, t.Host.Now) { OrganizationId = "org" };
         await t.Tick(TimeSpan.FromSeconds(179));
         Assert.Null(t.Job().Spend);
         await t.Tick(S1);
@@ -494,17 +510,17 @@ public class ApiResumeSupervisorTests
     public async Task FinalSpendStaysUnknownUntilTheDashboardHasTheCost()
     {
         using var t = new Supervisor();
-        t.Host.Dashboard = new DashboardSnapshot([new ApiUsageDay(new DateTimeOffset(t.Host.Now.UtcDateTime.Date, TimeSpan.Zero), 0, 0, 0m, 17)], 71.87m, null, t.Host.Now);
+        t.Host.Dashboard = new DashboardSnapshot([new ApiUsageDay(new DateTimeOffset(t.Host.Now.UtcDateTime.Date, TimeSpan.Zero), 0, 0, 0m, 17)], 71.87m, null, t.Host.Now) { OrganizationId = "org" };
         t.Sup.Enqueue([Stop()], false);
         await t.Tick();
         await t.Tick(TimeSpan.FromMinutes(3));
         Assert.Equal(0m, t.Job().Spend);
-        t.Host.Dashboard = new DashboardSnapshot([new ApiUsageDay(new DateTimeOffset(t.Host.Now.UtcDateTime.Date, TimeSpan.Zero), 0, 0, 0m, 20)], 71.87m, null, t.Host.Now);
+        t.Host.Dashboard = new DashboardSnapshot([new ApiUsageDay(new DateTimeOffset(t.Host.Now.UtcDateTime.Date, TimeSpan.Zero), 0, 0, 0m, 20)], 71.87m, null, t.Host.Now) { OrganizationId = "org" };
         t.Launcher.Emit("""{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}""");
         t.Launcher.Exit();
         await t.Tick(S1);
         Assert.Null(t.Job().Spend);
-        t.Host.Dashboard = new DashboardSnapshot([new ApiUsageDay(new DateTimeOffset(t.Host.Now.UtcDateTime.Date, TimeSpan.Zero), 0, 0, 0.40m, 20)], 71.87m, null, t.Host.Now);
+        t.Host.Dashboard = new DashboardSnapshot([new ApiUsageDay(new DateTimeOffset(t.Host.Now.UtcDateTime.Date, TimeSpan.Zero), 0, 0, 0.40m, 20)], 71.87m, null, t.Host.Now) { OrganizationId = "org" };
         await t.Tick(TimeSpan.FromMinutes(60));
         Assert.Equal(0.40m, t.Job().Spend);
     }
@@ -527,7 +543,8 @@ public class ApiResumeSupervisorTests
     public async Task CompletedTurnEndsWithNoticeNoteAndLog()
     {
         using var t = await Running();
-        t.Launcher.Emit("""{"type":"turn.started"}""");
+        t.Launcher.Emit($$"""{"type":"thread.started","thread_id":"{{Id1}}"}""");
+        t.Launcher.Emit("""{"type":"turn.started","turn_id":"turn-api-1"}""");
         t.Launcher.Emit("""{"type":"item.completed","item":{"type":"agent_message","text":"pronto"}}""");
         t.Launcher.Emit("""{"type":"turn.completed","usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":50}}""");
         t.Launcher.Exit();
@@ -735,7 +752,8 @@ public class ApiResumeSupervisorTests
     public async Task RetryAfterApiTurnFailedStartsAgain()
     {
         using var t = await Running();
-        t.Launcher.Emit("""{"type":"turn.started"}""");
+        t.Launcher.Emit($$"""{"type":"thread.started","thread_id":"{{Id1}}"}""");
+        t.Launcher.Emit("""{"type":"turn.started","turn_id":"turn-api-1"}""");
         t.Launcher.Emit("""{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}""");
         t.Launcher.Exit();
         t.Host.Tail = Supervisor.Tail(RolloutVerdict.Failed, "turn-api-1");
@@ -751,7 +769,8 @@ public class ApiResumeSupervisorTests
     public async Task ContinueAgainAfterCompletedWhileBlocked()
     {
         using var t = await Running();
-        t.Launcher.Emit("""{"type":"turn.started"}""");
+        t.Launcher.Emit($$"""{"type":"thread.started","thread_id":"{{Id1}}"}""");
+        t.Launcher.Emit("""{"type":"turn.started","turn_id":"turn-api-1"}""");
         t.Launcher.Emit("""{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}""");
         t.Launcher.Exit();
         t.Host.Tail = Supervisor.Tail(RolloutVerdict.Completed, "turn-api-1", t.Host.Now);
@@ -765,7 +784,8 @@ public class ApiResumeSupervisorTests
     public async Task RetryAfterAnAppTurnIsAlreadyContinued()
     {
         using var t = await Running();
-        t.Launcher.Emit("""{"type":"turn.started"}""");
+        t.Launcher.Emit($$"""{"type":"thread.started","thread_id":"{{Id1}}"}""");
+        t.Launcher.Emit("""{"type":"turn.started","turn_id":"turn-api-1"}""");
         t.Launcher.Emit("""{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}""");
         t.Launcher.Exit();
         t.Host.Tail = Supervisor.Tail(RolloutVerdict.Completed, "turn-api-1", t.Host.Now);
@@ -814,7 +834,14 @@ public class ApiResumeSupervisorTests
     {
         using var t = new Supervisor();
         var created = t.Host.Now.AddMinutes(-20);
-        SavedRunning(t, 100, created);
+        var job = SavedRunning(t, 100, created);
+        Directory.CreateDirectory(t.Store.FolderOf(job.Id));
+        File.WriteAllText(t.Store.EventsFile(job.Id), $$"""
+            {"type":"thread.started","thread_id":"{{Id1}}"}
+            {"type":"turn.started","turn_id":"api1"}
+            {"type":"turn.completed"}
+
+            """);
         t.Host.Tail = Supervisor.Tail(RolloutVerdict.Completed, "api1", created.AddMinutes(1));
         await t.Sup.StartAsync(CancellationToken.None);
         Assert.Equal(ApiResumeState.Completed, t.Job().State);

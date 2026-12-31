@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Text;
-using Microsoft.UI.Dispatching;
+using WinStatusBar.Core.Clip;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -29,17 +29,17 @@ internal static class EmojiAtlas
     private static Index? _index;
     private static BitmapImage? _sheet;
     private static readonly Dictionary<string, ImageBrush> Brushes = new(StringComparer.Ordinal);
-    private static bool _building;
-    private static double _scale;
+    private static readonly EmojiAtlasRequests Requests = new();
+    private static readonly SemaphoreSlim RenderGate = new(1);
 
     /// <summary>A folha está pronta e carregada (antes disso a grade usa o texto, como antes).</summary>
-    public static bool Ready => _sheet is not null && _index is not null;
+    public static bool Ready => Requests.Ready && _sheet is not null && _index is not null;
     public static event Action? Changed;
 
     /// <summary>Recorte da folha para um emoji (pincel compartilhado entre os itens); null se ainda não houver folha.</summary>
     public static Brush? BrushFor(string glyph)
     {
-        if (_sheet is null || _index is null || !_index.Slots.TryGetValue(glyph, out int slot)) return null;
+        if (!Requests.Ready || _sheet is null || _index is null || !_index.Slots.TryGetValue(glyph, out int slot)) return null;
         if (Brushes.TryGetValue(glyph, out var cached)) return cached;
         int col = slot % _index.Columns, row = slot / _index.Columns;
         // A folha está em pixels físicos: escala 1/escala para ficar nítida (1 pixel da folha = 1 pixel da tela). A célula
@@ -58,37 +58,57 @@ internal static class EmojiAtlas
     /// Garante a folha para a escala da tela: carrega do cache ou desenha em segundo plano (uma vez). Chamar na thread
     /// da interface; o desenho roda fora dela e o carregamento final volta para ela.
     /// </summary>
-    public static void Ensure(IReadOnlyCollection<string> glyphs, double scale, DispatcherQueue ui)
+    public static void Ensure(IReadOnlyCollection<string> glyphs, double scale)
     {
+        if (glyphs.Count == 0) return;
         scale = Math.Round(Math.Clamp(scale, 1, 4), 2);
-        if (glyphs.Count == 0 || (_scale == scale && (_building || Ready))) return;
-        _scale = scale; _building = true;
         string key = Key(glyphs, scale);
+        bool previous = Ready;
+        long job = Requests.Request(key);
+        if (Ready != previous) Changed?.Invoke();
+        if (job != 0) _ = LoadAsync(job, key, glyphs.ToList(), scale);
+    }
+
+    private static async Task LoadAsync(long job, string key, List<string> glyphs, double scale)
+    {
         string png = Path.Combine(Folder, $"emoji-{key}.png"), json = Path.Combine(Folder, $"emoji-{key}.json");
-        _ = Task.Run(() =>
+        // Só uma folha por vez na GPU. Uma falha do cache permite uma tentativa com desenho novo.
+        await RenderGate.WaitAsync();
+        try
         {
-            try
+            for (int attempt = 0; attempt < 2 && Requests.IsCurrent(job); attempt++)
             {
-                if (!File.Exists(png) || !File.Exists(json)) Render(glyphs.ToList(), scale, png, json);
-                var index = JsonSerializer.Deserialize<Index>(File.ReadAllText(json))!;
-                ui.TryEnqueue(DispatcherQueuePriority.Low, async () =>
+                try
                 {
-                    if (_scale != scale) return; // a escala mudou enquanto desenhava
-                    try
+                    var index = await Task.Run(() =>
                     {
-                        var sheet = new BitmapImage();
-                        using (var stream = File.OpenRead(png)) await sheet.SetSourceAsync(stream.AsRandomAccessStream());
-                        _sheet = sheet; _index = index; Brushes.Clear();
-                        Log.Write($"Emojis: folha pronta ({index.Slots.Count} emojis, {index.Cell} px por emoji).");
-                        Changed?.Invoke();
-                    }
-                    catch (Exception ex) { Log.Write("Emojis: folha não abriu (segue com texto): " + ex.Message); }
-                });
-                Cleanup(key);
+                        if (attempt > 0 || !File.Exists(png) || !File.Exists(json)) Render(glyphs, scale, png, json);
+                        var cached = JsonSerializer.Deserialize<Index>(File.ReadAllText(json));
+                        if (cached == null || cached.Scale != scale || cached.Columns <= 0 ||
+                            cached.Cell != (int)Math.Ceiling(CellDip * scale) || cached.Slots?.Count != glyphs.Count)
+                            throw new InvalidDataException("Índice de emojis incompatível.");
+                        return cached;
+                    });
+                    if (!Requests.IsCurrent(job)) return;
+                    var sheet = new BitmapImage();
+                    using (var stream = File.OpenRead(png)) await sheet.SetSourceAsync(stream.AsRandomAccessStream());
+                    if (!Requests.Publish(job)) return;
+                    _sheet = sheet;
+                    _index = index;
+                    Brushes.Clear();
+                    Log.Write($"Emojis: folha pronta ({index.Slots.Count} emojis, {index.Cell} px por emoji).");
+                    Changed?.Invoke();
+                    _ = Task.Run(() => Cleanup(key));
+                    return;
+                }
+                catch (Exception ex) { Log.Write("Emojis: folha indisponível (segue com texto): " + ex.Message); }
             }
-            catch (Exception ex) { Log.Write("Emojis: folha não gerada (segue com texto): " + ex.Message); }
-            finally { _building = false; }
-        });
+        }
+        finally
+        {
+            Requests.Failed(job);
+            RenderGate.Release();
+        }
     }
 
     private static void Render(List<string> glyphs, double scale, string png, string json)

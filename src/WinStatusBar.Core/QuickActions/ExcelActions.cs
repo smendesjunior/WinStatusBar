@@ -131,16 +131,17 @@ public static partial class ExcelActions
         }
         if ((bool)s.Book.ReadOnly || (bool)s.Book.ProtectStructure || (bool)s.Sheet.ProtectContents)
             throw new InvalidOperationException("A planilha está protegida ou em modo somente leitura.");
-        if (id == "pivot") return Pivot(s);
+        if (id == "pivot") return Pivot(s, run.Token);
         if (id is "chart" or "duplicates" && s.Rows < 2)
             throw new InvalidOperationException("Selecione ao menos duas linhas de dados.");
         if (id == "split" && s.Columns != 1)
             throw new InvalidOperationException("Selecione somente uma coluna de texto.");
-        if (id == "split") return Split(s, run.Input);
+        if (id == "split") return Split(s, run.Input, run.Token);
         if (id == "fill" && (string.IsNullOrWhiteSpace(run.Input) || run.Input.Length > 32767))
             throw new InvalidOperationException("Informe o valor de preenchimento.");
-        if (id == "fill" && (int)s.Cells.Application.WorksheetFunction.CountBlank(s.Cells) == 0)
-            throw new InvalidOperationException("O intervalo não possui células vazias.");
+        if (id == "fill") CheckBlanks((object)s.Cells, s.Rows * s.Columns);
+        if (id == "formula" && (formulas is not { Count: > 0 } || formulas.Values.Any(f => !ValidFormula(f))))
+            throw new InvalidOperationException("As fórmulas não puderam ser validadas antes da cópia.");
         object? otherValues = null;
         if (id is "compare" or "join")
         {
@@ -149,15 +150,57 @@ public static partial class ExcelActions
             catch { throw new InvalidOperationException("Informe o nome exato de outra aba desta pasta."); }
             if ((int)other.Visible != -1 || (string)other.Name == (string)s.Sheet.Name)
                 throw new InvalidOperationException("Selecione outra aba visível.");
-            if (id == "join") return Join(s, other);
+            if (id == "join") return Join(s, (object)other, run.Token);
             otherValues = other.Range[s.Address].Value2;
         }
 
         // O Excel perde a pilha Desfazer ao receber automação. Alterações vão para uma aba duplicada.
         run.Token.ThrowIfCancellationRequested();
         int before = (int)s.Book.Sheets.Count;
-        s.Sheet.Copy(After: s.Sheet);
-        dynamic copy = s.Sheet.Next;
+        return WriteSheet(() =>
+        {
+            s.Sheet.Copy(After: s.Sheet);
+            return (object)s.Sheet.Next;
+        }, copy => PopulateCopy(s, (object)copy, before, run, id, formulas, otherValues), run.Token);
+    }
+
+    internal static void CheckBlanks(dynamic cells, int count)
+    {
+        // CountBlank inclui fórmulas que retornam "". SpecialCells as exclui.
+        if (count == 1)
+        {
+            if (cells.Value2 != null || cells.HasFormula is true)
+                throw new InvalidOperationException("A célula já contém uma fórmula ou valor.");
+            return;
+        }
+        try { _ = cells.SpecialCells(4); }
+        catch (COMException e) { throw new InvalidOperationException("Não foi possível identificar células vazias no intervalo.", e); }
+    }
+
+    internal static string WriteSheet(Func<object> create, Func<dynamic, string> populate, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        string? name = null;
+        try
+        {
+            dynamic output = create();
+            name = output.Name;
+            ct.ThrowIfCancellationRequested();
+            return populate(output);
+        }
+        catch (PartialActionException) { throw; }
+        catch (Exception ex)
+        {
+            string detail = name is null ? "Não foi possível confirmar a criação da nova aba."
+                : $"Resultado parcial na aba “{name}”. A aba original foi preservada.";
+            throw new PartialActionException($"{detail} Confira as abas antes de repetir a ação. " +
+                (ex is OperationCanceledException ? "Ação interrompida." : ex.Message), ex);
+        }
+    }
+
+    private static string PopulateCopy(Selection s, dynamic copy, int before, ActionRun run, string id,
+        IReadOnlyDictionary<string, string>? formulas, object? otherValues)
+    {
         if ((int)s.Book.Sheets.Count != before + 1 || (string)copy.Name != (string)s.Window.ActiveSheet.Name ||
             (string)copy.Name == (string)s.Sheet.Name || (string)copy.Parent.FullName != (string)s.Book.FullName)
             throw new InvalidOperationException("O Excel não confirmou a cópia da aba.");
@@ -167,13 +210,24 @@ public static partial class ExcelActions
         switch (id)
         {
             case "formula":
-                foreach (var (address, formula) in formulas!)
+                int completed = 0;
+                try
                 {
-                    run.Token.ThrowIfCancellationRequested();
-                    dynamic cell = copy.Range[address];
-                    cell.Formula = formula;
-                    if (cell.HasFormula is not true)
-                        throw new InvalidOperationException("O Excel não reconheceu a fórmula na cópia.");
+                    foreach (var (address, formula) in formulas!)
+                    {
+                        run.Token.ThrowIfCancellationRequested();
+                        dynamic cell = copy.Range[address];
+                        run.Token.ThrowIfCancellationRequested();
+                        cell.Formula = formula;
+                        if (cell.HasFormula is not true)
+                            throw new InvalidOperationException("O Excel não reconheceu a fórmula na cópia.");
+                        completed++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    throw new PartialActionException($"Edição parcial na aba “{copy.Name}”. {completed}/{formulas!.Count} fórmula(s) confirmada(s). " +
+                        "A aba original foi preservada. Confira a cópia antes de repetir a ação.", ex);
                 }
                 detail = $"{formulas.Count} fórmula(s) aplicada(s). ";
                 break;
@@ -200,9 +254,9 @@ public static partial class ExcelActions
                 cells.RemoveDuplicates(Enumerable.Range(1, s.Columns).Cast<object>().ToArray(), 2); // xlNo
                 break;
             case "fill":
+                if (s.Rows * s.Columns == 1) CheckBlanks((object)cells, 1);
                 dynamic blanks = s.Rows * s.Columns == 1 ? cells : cells.SpecialCells(4); // xlCellTypeBlanks
-                if (s.Rows * s.Columns == 1 && (cells.Value2 != null || cells.HasFormula is true))
-                    throw new InvalidOperationException("A célula já contém uma fórmula ou valor.");
+                run.Token.ThrowIfCancellationRequested();
                 if (double.TryParse(run.Input, out double number) && double.IsFinite(number))
                     blanks.Value2 = number;
                 else
@@ -245,18 +299,21 @@ public static partial class ExcelActions
     private static object? At(object? values, int row, int col) =>
         values is object[,] matrix ? matrix[row, col] : values;
 
-    private static string Join(Selection s, dynamic other)
+    private static string Join(Selection s, dynamic other, CancellationToken ct)
     {
         dynamic first = s.Sheet.UsedRange, second = other.UsedRange;
         if ((int)first.Rows.Count + (int)second.Rows.Count > 1048576)
             throw new InvalidOperationException("As duas abas juntas excedem o limite de linhas de uma planilha.");
-        dynamic output = s.Book.Worksheets.Add(After: s.Sheet);
-        first.Copy(Destination: output.Cells[1, 1]);
-        second.Copy(Destination: output.Cells[(int)first.Rows.Count + 1, 1]);
-        return $"Planilhas reunidas na aba “{output.Name}” do Excel. Os dados originais foram preservados.";
+        return WriteSheet(() => s.Book.Worksheets.Add(After: s.Sheet), output =>
+        {
+            first.Copy(Destination: output.Cells[1, 1]);
+            ct.ThrowIfCancellationRequested();
+            second.Copy(Destination: output.Cells[(int)first.Rows.Count + 1, 1]);
+            return $"Planilhas reunidas na aba “{output.Name}” do Excel. Os dados originais foram preservados.";
+        }, ct);
     }
 
-    private static string Split(Selection s, string input)
+    private static string Split(Selection s, string input, CancellationToken ct)
     {
         char delimiter = input.Trim().ToLowerInvariant() switch
         {
@@ -266,12 +323,15 @@ public static partial class ExcelActions
         };
         var data = SplitData((object?)s.Cells.Value2, s.Rows, delimiter);
         int width = data.GetLength(1);
-        dynamic output = s.Book.Worksheets.Add(After: s.Sheet);
-        dynamic range = output.Range[output.Cells[1, 1], output.Cells[s.Rows, width]];
-        range.NumberFormat = "@";
-        range.Value2 = data;
-        range.Columns.AutoFit();
-        return $"Texto separado em {width} colunas na nova aba “{output.Name}”.";
+        return WriteSheet(() => s.Book.Worksheets.Add(After: s.Sheet), output =>
+        {
+            dynamic range = output.Range[output.Cells[1, 1], output.Cells[s.Rows, width]];
+            range.NumberFormat = "@";
+            ct.ThrowIfCancellationRequested();
+            range.Value2 = data;
+            range.Columns.AutoFit();
+            return $"Texto separado em {width} colunas na nova aba “{output.Name}”.";
+        }, ct);
     }
 
     internal static object[,] SplitData(object? values, int rows, char delimiter)
@@ -298,17 +358,19 @@ public static partial class ExcelActions
         return data;
     }
 
-    private static string Pivot(Selection s)
+    private static string Pivot(Selection s, CancellationToken ct)
     {
         if (s.Rows < 2 || s.Columns < 2)
             throw new InvalidOperationException("Selecione duas ou mais colunas com cabeçalhos e dados.");
         string source = (string)s.Cells.Address[true, true, -4150, true]; // xlR1C1, nome da pasta e aba
         dynamic cache = s.Book.PivotCaches().Create(1, source); // xlDatabase
-        dynamic output = s.Book.Worksheets.Add(After: s.Sheet);
-        dynamic table = cache.CreatePivotTable(output.Cells[1, 1]);
-        table.PivotFields(1).Orientation = 1;
-        table.AddDataField(table.PivotFields(s.Columns));
-        return $"Tabela dinâmica na aba “{output.Name}”, agrupada pela primeira coluna com dados da última.";
+        return WriteSheet(() => s.Book.Worksheets.Add(After: s.Sheet), output =>
+        {
+            dynamic table = cache.CreatePivotTable(output.Cells[1, 1]);
+            table.PivotFields(1).Orientation = 1;
+            table.AddDataField(table.PivotFields(s.Columns));
+            return $"Tabela dinâmica na aba “{output.Name}”, agrupada pela primeira coluna com dados da última.";
+        }, ct);
     }
 
     private static string Export(Selection s)

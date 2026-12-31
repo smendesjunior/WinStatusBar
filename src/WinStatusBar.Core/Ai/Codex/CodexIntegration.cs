@@ -68,11 +68,27 @@ public static class CodexIntegration
     public sealed record Report(DateTime VerificadoEm, string Versao, List<ServiceReport> Servicos, CodexReport Codex);
 
     /// <summary>Resultado do último comando do componente (ligar, desligar, verificar), para a barra mostrar.</summary>
-    public sealed record CommandResult(string Comando, bool Ok, string Mensagem, DateTime Em);
+    public sealed record CommandResult(string Comando, bool Ok, string Mensagem, DateTime Em, Guid? Pedido = null);
 
     public static string CommandFile => Path.Combine(DataDir, "comando.json");
 
-    public static void SaveCommand(CommandResult result) => WriteAtomic(CommandFile, JsonSerializer.Serialize(result, Pretty));
+    private static string ResponsePath(Guid id, string? dir) => Path.Combine(dir ?? DataDir, $"comando-{id:N}.json");
+
+    public static void SaveCommand(CommandResult result, string? dir = null) =>
+        WriteAtomic(result.Pedido is { } id ? ResponsePath(id, dir) : CommandFile, JsonSerializer.Serialize(result, Pretty));
+
+    public static CommandResult? TakeCommand(Guid id, string operation, int exitCode, string? dir = null)
+    {
+        string file = ResponsePath(id, dir);
+        try
+        {
+            var result = JsonSerializer.Deserialize<CommandResult>(File.ReadAllText(file));
+            return result is not null && result.Pedido == id && result.Comando == operation && result.Ok == (exitCode == 0)
+                ? result : null;
+        }
+        catch { return null; }
+        finally { try { File.Delete(file); } catch { } }
+    }
 
     public static CommandResult? LoadCommand()
     {
@@ -155,8 +171,12 @@ public static class CodexIntegration
     public static void WriteAtomic(string path, string text)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, text, new System.Text.UTF8Encoding(false));
-        File.Move(temp, path, overwrite: true);
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, text, new System.Text.UTF8Encoding(false));
+            File.Move(temp, path, overwrite: true);
+        }
+        finally { try { File.Delete(temp); } catch { } }
     }
 }

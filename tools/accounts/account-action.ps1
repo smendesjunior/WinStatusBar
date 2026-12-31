@@ -1,45 +1,69 @@
 param(
   [ValidateSet('claude','codex','gemini')][string]$Provider,
-  [ValidateSet('login','logout','status','manage')][string]$Action
+  [ValidateSet('login','logout','status','manage')][string]$Action,
+  [string]$CliPath,
+  [string]$GeminiScript
 )
 $ErrorActionPreference = 'Stop'
 try {
-  $cli = $null
-  if ($Provider -eq 'claude') {
-    $cli = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Claude-Data') -Filter claude.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 -ExpandProperty FullName
-  } elseif ($Provider -eq 'codex') {
-    $cli = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'OpenAI/Codex/bin') -Filter codex.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 -ExpandProperty FullName
-  }
-  if (-not $cli) {
-    $candidateDirs = @((Join-Path $env:USERPROFILE '.local/bin'), (Join-Path $env:APPDATA 'npm'), (Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links'))
-    $candidateDirs += $env:PATH -split ';'
-    foreach ($dir in $candidateDirs) {
-      foreach ($ext in @('.exe','.cmd')) {
-        $candidate = Join-Path $dir ($Provider + $ext)
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $cli = $candidate; break }
+  Write-Host ('Auxiliar: ' + $PSCommandPath)
+  if ($CliPath) {
+    # Caminho exato passado pelo runtime da barra. Se tiver sumido, nao trocar de CLI ou conta.
+    $cli = (Get-Item -LiteralPath $CliPath -ErrorAction Stop).FullName
+    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) { throw 'CLI indisponivel.' }
+    if ($Provider -eq 'gemini') {
+      if ([IO.Path]::GetFileName($cli) -ne 'node.exe' -or -not $GeminiScript -or
+          -not (Test-Path -LiteralPath $GeminiScript -PathType Leaf)) { throw 'Gemini CLI indisponivel.' }
+    } elseif ([IO.Path]::GetFileName($cli) -notin @("$Provider.exe", "$Provider.cmd")) { throw 'CLI incorreto.' }
+  } else {
+    # Atalhos .cmd avulsos: mesma prioridade de pastas dos runtimes.
+    $cli = $null
+    $npm = Join-Path $env:APPDATA 'npm'
+    $localBin = Join-Path $env:USERPROFILE '.local/bin'
+    if ($Provider -eq 'claude') {
+      $cli = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Claude-Data') -Directory -ErrorAction SilentlyContinue |
+        ForEach-Object {
+          $dir = Join-Path $_.FullName 'claude-code'
+          if (Test-Path -LiteralPath $dir -PathType Container) {
+            Get-ChildItem -LiteralPath $dir -File -Filter claude.exe -Recurse -ErrorAction SilentlyContinue
+          }
+        } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 -ExpandProperty FullName
+      $candidateDirs = @($localBin, $npm)
+    } elseif ($Provider -eq 'codex') {
+      $cli = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'OpenAI/Codex/bin') -File -Filter codex.exe -Recurse -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 -ExpandProperty FullName
+      $candidateDirs = @((Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links'), $npm, (Join-Path $env:USERPROFILE 'scoop/shims'), $localBin)
+    } else {
+      $package = Join-Path $npm 'node_modules/@google/gemini-cli'
+      $bin = (Get-Content -LiteralPath (Join-Path $package 'package.json') -Raw | ConvertFrom-Json).bin
+      $relative = if ($bin -is [string]) { $bin } else { $bin.gemini }
+      $GeminiScript = (Get-Item -LiteralPath (Join-Path $package $relative) -ErrorAction Stop).FullName
+      $candidateDirs = @($npm, (Join-Path $env:ProgramFiles 'nodejs'))
+    }
+    if (-not $cli) {
+      foreach ($scope in @('Process','User','Machine')) {
+        $candidateDirs += [Environment]::GetEnvironmentVariable('PATH', $scope) -split ';'
       }
-      if ($cli) { break }
+      $names = if ($Provider -eq 'gemini') { 'node.exe' } else { "$Provider.exe", "$Provider.cmd" }
+      foreach ($dir in $candidateDirs) {
+        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+        $expanded = [Environment]::ExpandEnvironmentVariables($dir.Trim())
+        if (-not [IO.Path]::IsPathRooted($expanded)) { continue }
+        foreach ($name in $names) {
+          try {
+            $candidate = Join-Path $expanded $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $cli = $candidate; break }
+          } catch { continue }
+        }
+        if ($cli) { break }
+      }
     }
   }
-  if (-not $cli) {
-    # PATH do PowerShell (inclui o que o Explorer herdou) e, para o Codex, o executavel que vem dentro do app da Store.
-    foreach ($name in @($Provider + '.cmd', $Provider + '.exe', $Provider)) {
-      $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-      if ($found) { $cli = $found.Source; break }
-    }
-  }
-  if (-not $cli -and $Provider -eq 'codex') {
-    $cli = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.InstallLocation 'app\resources\codex.exe' } |
-      Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-  }
-  if (-not $cli) {
-    Write-Host ('Procurado em: ' + (($candidateDirs | Where-Object { $_ } | Select-Object -Unique) -join '; '))
-    throw 'CLI nao encontrado. Instale pelo site oficial e atualize o estado nas configuracoes.'
-  }
+  if (-not $cli) { throw 'CLI nao encontrado. Instale pelo site oficial e atualize o estado nas configuracoes.' }
   Write-Host ('CLI: ' + $cli)
   if ($Provider -eq 'gemini') {
     Write-Host 'No Gemini CLI, use /auth para gerenciar a autenticacao. A chave da barra e removida separadamente nas configuracoes.'
-    & $cli
+    & $cli $GeminiScript
   } elseif ($Provider -eq 'claude') {
     & $cli auth $Action
   } elseif ($Action -eq 'status') {

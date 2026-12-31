@@ -18,6 +18,7 @@ internal sealed class BatteryHistoryChart
     private WindowsBatteryReport? _report;
     private DateTime _attempt;
     private bool _loading;
+    private int _generation;
     private string _drawn = "";
 
     public BatteryHistoryChart()
@@ -43,6 +44,15 @@ internal sealed class BatteryHistoryChart
 
     public void Render()
     {
+        if (_generation != HardwareCache.Generation)
+        {
+            _generation = HardwareCache.Generation;
+            _report = null;
+            _attempt = default;
+            _bars.Children.Clear();
+            _ticks.Children.Clear();
+            _totals.Text = "";
+        }
         if (!_loading && DateTime.UtcNow - _attempt > TimeSpan.FromMinutes(2)) _ = RefreshAsync();
         if (_report is not { } report) return;
         string signature = report.Generated.ToString("O") + _period.SelectedIndex;
@@ -66,25 +76,31 @@ internal sealed class BatteryHistoryChart
             _bars.ColumnDefinitions.Add(new ColumnDefinition());
             var from = start + TimeSpan.FromTicks(span.Ticks * i / count);
             var to = start + TimeSpan.FromTicks(span.Ticks * (i + 1) / count);
-            var intervals = report.Spans.Where(s => s.Start < to && s.End > from).ToArray();
+            var interval = report.Summarize(from, to);
             var cell = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
             string tip = $"{from.ToLocalTime():dd/MM HH:mm}–{to.ToLocalTime():HH:mm}";
-            if (intervals.Length > 0)
+            if (interval.Percent is double level)
             {
-                double duration = 0, weighted = 0;
-                foreach (var s in intervals)
-                {
-                    var a = s.Start > from ? s.Start : from; var b = s.End < to ? s.End : to;
-                    double weight = (b - a).TotalSeconds;
-                    weighted += (s.LevelAt(a) + s.LevelAt(b)) / 2 * weight; duration += weight;
-                }
-                double level = weighted / Math.Max(1, duration);
-                bool charging = intervals.Any(s => s.Charging);
+                bool charging = interval.OnlyCharging;
                 if (charging) cell.Children.Add(new Border { Background = PanelKit.Res("AccentFillColorDefaultBrush"), Opacity = .12, IsHitTestVisible = false });
                 cell.Children.Add(new Border { Height = Math.Max(1, level / 100 * 90), CornerRadius = new CornerRadius(3), Margin = new Thickness(1, 0, 1, 0),
                     VerticalAlignment = VerticalAlignment.Bottom, Background = PanelKit.Res("AccentFillColorDefaultBrush"), Opacity = charging ? 0.55 : 1 });
-                tip += $"\n≈ {level:0}% · " + Localization.T(charging ? "Carregando" : intervals.Any(s => s.Plugged) ? "Conectada à tomada" : "Bateria");
+                tip += $"\n≈ {level:0}% · ";
+                if (interval.Mixed)
+                {
+                    var parts = new List<string>();
+                    void Part(string key, TimeSpan duration)
+                    {
+                        if (duration > TimeSpan.Zero) parts.Add($"{Localization.T(key)} {duration.TotalMinutes:0.#} min");
+                    }
+                    Part("Bateria", interval.Covered - interval.Plugged);
+                    Part("Conectada à tomada", interval.Plugged - interval.Charging);
+                    Part("Carregando", interval.Charging);
+                    tip += string.Join(" · ", parts);
+                }
+                else tip += Localization.T(charging ? "Carregando" : interval.Plugged > TimeSpan.Zero ? "Conectada à tomada" : "Bateria");
                 tip += "\n" + Localization.T("Média do intervalo · relatório do Windows");
+                if (interval.Covered < to - from) tip += $" · {interval.Covered.TotalMinutes:0.#}/{(to - from).TotalMinutes:0.#} min";
                 if (charging && !previousCharging) cell.Children.Add(new FontIcon { Glyph = "\uE945", FontSize = 10, Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush"), VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false });
                 previousCharging = charging;
             }
@@ -115,7 +131,12 @@ internal sealed class BatteryHistoryChart
     {
         _loading = true; _attempt = DateTime.UtcNow;
         if (_report is null) _status.Text = Localization.T("Consultando histórico do Windows…");
-        try { _report = await WindowsBatteryHistory.ReadAsync(); _drawn = ""; }
+        int generation = HardwareCache.Generation;
+        try
+        {
+            var report = await WindowsBatteryHistory.ReadAsync();
+            if (generation == HardwareCache.Generation) { _report = report; _drawn = ""; }
+        }
         catch (Exception ex) { _status.Text = Localization.T("Histórico do Windows indisponível."); App.Log("Histórico de bateria: " + ex.Message); }
         finally { _loading = false; }
         Render();

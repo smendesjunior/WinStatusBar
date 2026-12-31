@@ -113,13 +113,25 @@ public class BarHardeningTests
         // A chave dos monitores começava vazia: o primeiro aviso de tela, mesmo sem mudança, fechava e recriava as barras.
         string app = Src("App.xaml.cs");
         string launched = Body(app, "protected override void OnLaunched(");
-        int bars = At(launched, "RebuildBars();"), seed = At(launched, "_lastMonitorKey = MonitorKey(GetMonitors());");
-        Assert.True(bars >= 0 && bars < seed, "a chave é guardada logo depois de criar as barras");
-        // Uma mudança de verdade (dispositivo, principal, área ou escala) continua refazendo as barras.
+        Assert.Contains("RebuildBars();", launched);
+        // A criação e os avisos usam a mesma lista de monitores, registrada após exibir as barras.
+        Assert.Contains("public void RebuildBars() => RebuildBars(GetMonitors());", app);
+        string reconcile = Body(app, "private void RebuildBars(IReadOnlyList<MonitorInfo> monitors)");
+        int show = At(reconcile, "bar.ShowBar();");
+        Assert.True(show >= 0 && show < At(reconcile, "_lastMonitorKey = MonitorKey(monitors);"));
+        Assert.Contains("bool reposition = _lastMonitorKey != MonitorKey(monitors);", reconcile);
+        int keep = At(reconcile, "if (wanted.Contains(bar.MonitorDevice))");
+        int remove = At(reconcile, "_bars.Remove(bar);");
+        Assert.True(keep >= 0 && remove > keep);
+        string kept = reconcile[keep..remove];
+        Assert.Contains("if (reposition) bar.RefreshMonitor(", kept);
+        Assert.Contains("continue;", kept);
+        Assert.DoesNotContain("CloseBar(", kept);
+        Assert.Contains("bar.CloseBar();", reconcile);
+        Assert.Contains("wanted.Where(d => _bars.All(b => b.MonitorDevice != d))", reconcile);
         string changed = Body(app, "private void RebuildBarsIfMonitorsChanged()");
-        Assert.Contains("string key = MonitorKey(GetMonitors());", changed);
-        Assert.Contains("if (key == _lastMonitorKey) return;", changed);
-        Assert.Contains("b.CloseBar();", changed);
+        Assert.Contains("RebuildBars(monitors);", changed);
+        Assert.DoesNotContain("CloseBar(", changed);
         Assert.Contains("$\"{m.Device}:{m.IsPrimary}:{m.Bounds}:{m.Dpi}\"", app);
     }
 
@@ -128,8 +140,9 @@ public class BarHardeningTests
     {
         string adaptive = Src("Views", "BarWindow.Adaptive.cs");
         string onMonitor = Body(adaptive, "private bool OnThisMonitor(IntPtr hwnd)");
-        Assert.Contains("(_lastMonitor ?? CurrentMonitor()) is not { } m", onMonitor);
-        Assert.Contains("return true; // sem dados: confere", onMonitor);
+        Assert.DoesNotContain("CurrentMonitor()", onMonitor);
+        Assert.DoesNotContain("GetMonitors()", onMonitor);
+        Assert.Contains("_lastMonitor is not { } m || !GetWindowRect(hwnd, out var r)) return false;", onMonitor);
         Assert.Contains("_lastMonitor = CurrentMonitor();", Body(adaptive, "private void AdaptiveTick()"));
     }
 
@@ -222,7 +235,7 @@ public class BarHardeningTests
     [Fact]
     public void StartupTaskIsCheckedOffTheInterfaceThreadAndOnlyWhenTheOptionChanges()
     {
-        // A conferência abre o schtasks.exe e espera: rodava na thread da interface ao abrir e a cada ajuste aplicado.
+        // A consulta ao Agendador e a aplicação da preferência ficam fora da interface.
         string app = Src("App.xaml.cs");
         string launched = Body(app, "protected override void OnLaunched(");
         Assert.Contains("QueueStartupSync();", launched);
@@ -231,13 +244,15 @@ public class BarHardeningTests
         Assert.Contains("QueueStartupSync();", apply);
         Assert.DoesNotContain("SyncStartup();", apply);
         string queue = Body(app, "private void QueueStartupSync()");
-        Assert.Contains("if (_startupSynced == wanted) return;", queue);
-        Assert.Contains("Task.Run(SyncStartup)", queue);
-        // A conferência em si não mudou: instalada, e o estado difere da opção → ajusta. Uma por vez.
-        string sync = Body(app, "private void SyncStartup()");
-        Assert.Contains("lock (StartupGate)", sync);
-        Assert.Contains("StartupService.IsEnabled() != Settings.Current.StartWithWindows", sync);
-        Assert.Contains("StartupService.Set(Settings.Current.StartWithWindows, ExePath);", sync);
+        Assert.Contains("if (_startupRequested == wanted) return;", queue);
+        string request = Body(app, "internal async void RequestStartupSync(");
+        Assert.Contains("await Task.Run<bool?>(", request);
+        Assert.Contains("lock (StartupGate)", request);
+        Assert.Contains("StartupService.Synchronize(wanted, ExePath, explicitChange)", request);
+        Assert.Contains("if (revision != _startupRevision) return;", request);
+        Assert.Contains("StartupPending = true;", request);
+        Assert.Contains("StartupActual = actual;", request);
+        Assert.DoesNotContain("StartupService.IsEnabled()", Src("Views", "SettingsWindow.xaml.cs"));
     }
 
     // ---------------------------------------------------------------- Qira
@@ -261,8 +276,10 @@ public class BarHardeningTests
     public void LogLinesAreMaskedOnceAndOrdinaryLinesStayAsTheyAre()
     {
         string log = Body(Src("App.xaml.cs"), "public static void Log(string message)");
-        Assert.Equal(1, Count(log, "SecretMask.Mask("));
-        Assert.Contains("global::WinStatusBar.Core.Clip.SecretMask.Mask(message)", log);
+        Assert.Equal(1, Count(log, "SecretMask.ForLog("));
+        Assert.Contains("global::WinStatusBar.Core.Clip.SecretMask.ForLog(message)", log);
+        Assert.Contains("Debug.WriteLine(line)", log);
+        Assert.DoesNotContain("Debug.WriteLine(message)", log);
 
         // Linhas comuns do registro (identificadores, hashes, caminhos, números) passam sem alteração.
         foreach (string line in new[]

@@ -4,22 +4,27 @@ using Xunit;
 
 namespace WinStatusBar.Tests;
 
+[Collection("ChatMedia")]
 public class GeneratedImageTests
 {
     [Fact]
     public void CodexSavedImageBecomesInlineMarkdown()
     {
         string file = Path.Combine(Path.GetTempPath(), "wsb test " + Guid.NewGuid().ToString("N")[..6] + ".png");
-        File.WriteAllBytes(file, [1, 2, 3]);
+        string previous = GeneratedImage.MediaFolder;
+        var folder = Directory.CreateTempSubdirectory("wsb-saved-");
+        GeneratedImage.MediaFolder = folder.FullName;
+        File.WriteAllBytes(file, ChatMediaTests.Sample());
         try
         {
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new { type = "imageGeneration", id = "1", status = "completed", savedPath = file }));
             string md = GeneratedImage.FromCodexItem(doc.RootElement)!;
             Assert.StartsWith("![", md);
-            Assert.Contains(new Uri(file).AbsoluteUri, md);
+            Assert.Contains("wsb-media:codex-", md);
+            Assert.DoesNotContain(new Uri(file).AbsoluteUri, md);
             Assert.DoesNotContain(" ", md.Split('(')[1].Split(')')[0]); // espaços codificados para o markdown
         }
-        finally { File.Delete(file); }
+        finally { GeneratedImage.MediaFolder = previous; folder.Delete(true); File.Delete(file); }
     }
 
     [Fact]
@@ -30,7 +35,7 @@ public class GeneratedImageTests
         GeneratedImage.MediaFolder = folder;
         try
         {
-            string b64 = Convert.ToBase64String(new byte[200]);
+            string b64 = Convert.ToBase64String(ChatMediaTests.Sample());
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(new { type = "imageGeneration", id = "2", status = "completed", result = b64 }));
             string md = GeneratedImage.FromCodexItem(doc.RootElement)!;
             Assert.Contains("codex-", md);
@@ -56,6 +61,6 @@ public class GeneratedImageTests
         => Assert.Equal(model, ApiImageGeneration.ImageModel(baseUrl));
 
     [Fact]
-    public void VideosBecomeLinks()
-        => Assert.StartsWith("Vídeo gerado: [v.mp4](file:///", GeneratedImage.Markdown(@"C:\x\v.mp4"));
+    public void ArbitraryVideoLinksStayInert()
+        => Assert.False(ChatMedia.IsReference("file:///C:/x/v.mp4", video: true));
 }

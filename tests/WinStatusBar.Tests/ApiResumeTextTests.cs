@@ -59,8 +59,8 @@ public class ApiResumeTextTests
         Assert.Equal("Gasto: US$ 0,21 desde 10:31 (painel da OpenAI às 10:42; atrasa alguns minutos e inclui outro uso da mesma organização)",
             ApiResumeText.Spend(0.21m, T1031, T1031.AddMinutes(11)));
         Assert.Equal("Gasto: aguardando o painel da OpenAI (desde 10:31)", ApiResumeText.Spend(null, T1031, null));
-        Assert.Equal("US$ 0,62 (pode mudar alguns centavos nos próximos minutos)", ApiResumeText.FinalSpend(0.62m));
-        Assert.Equal("US$: o painel da OpenAI ainda não informou o custo (a barra confere de novo até 3 h depois do fim)", ApiResumeText.FinalSpend(null));
+        Assert.Equal("Total da organização no período, incluindo outros usos e ajustes em até 3 h após o fim · US$ 0,62", ApiResumeText.FinalSpend(0.62m));
+        Assert.Equal("Custo indisponível. O painel precisa confirmar a organização e os valores em até 3 h após o fim.", ApiResumeText.FinalSpend(null));
         Assert.Equal("Fila: 1 de 2", ApiResumeText.Queue(1, 2));
         Assert.Equal("gpt-5.6-sol · baixo (o mesmo do turno que parou)", ApiResumeText.ConfirmModel("gpt-5.6-sol", "low"));
         Assert.Equal("Chave: arquivo protegido do Windows (openai-key.dpapi)", ApiResumeText.KeySource(OpenAiApiKey.FileSourceName));

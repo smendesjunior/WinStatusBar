@@ -19,14 +19,14 @@ namespace CodexIAs;
 internal sealed class Gateway : IDisposable
 {
     /// <summary>Até aqui o pedido fica na memória e pode ser lido e regravado.</summary>
-    private const int MaxBody = 64 * 1024 * 1024;
+    internal const int MaxBody = 64 * 1024 * 1024;
     /// <summary>Pedidos maiores (conversas longas, cheias de imagens) vão para um arquivo temporário e seguem em fluxo, sem
     /// regravar, para o destino dos modelos da conta. Acima disso, recusa.</summary>
     private const long HugeBody = 2L * 1024 * 1024 * 1024;
     /// <summary>Quanto do começo do pedido é lido para achar o modelo (o Codex manda "model" primeiro).</summary>
     private const int SniffBytes = 1024 * 1024;
     private static readonly HashSet<string> Hop = new(StringComparer.OrdinalIgnoreCase)
-        { "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "host", "content-length" };
+        { "connection", "proxy-connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "host", "content-length", CodexIntegration.CommandHeader };
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
         AutomaticDecompression = DecompressionMethods.None, UseCookies = false, AllowAutoRedirect = false,
@@ -40,6 +40,8 @@ internal sealed class Gateway : IDisposable
     private readonly ModelRegistry _registry;
     private readonly Command _command;
     private readonly CancellationTokenSource _stop = new();
+    private readonly SemaphoreSlim _connections = new(12, 12);
+    private readonly GatewayBudget _budget = new();
 
     private Gateway(TcpListener listener, ModelRegistry registry, Command command) { _listener = listener; _registry = registry; _command = command; }
 
@@ -60,18 +62,29 @@ internal sealed class Gateway : IDisposable
         while (!_stop.IsCancellationRequested)
         {
             TcpClient client;
-            try { client = await _listener.AcceptTcpClientAsync(_stop.Token); }
+            try
+            {
+                // O backlog do listener absorve o pico sem criar uma tarefa para cada conexão.
+                await _connections.WaitAsync(_stop.Token);
+                try { client = await _listener.AcceptTcpClientAsync(_stop.Token); }
+                catch { _connections.Release(); throw; }
+            }
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
             catch (SocketException) { continue; }
-            _ = Task.Run(() => HandleAsync(client));
+            _ = Task.Run(async () =>
+            {
+                try { await HandleAsync(client); }
+                finally { _connections.Release(); }
+            });
         }
     }
 
-    private sealed record Request(string Method, string Target, List<KeyValuePair<string, string>> Headers, byte[] Body)
+    internal sealed record Request(string Method, string Target, List<KeyValuePair<string, string>> Headers, byte[] Body)
     {
         /// <summary>Corpo maior que <see cref="MaxBody"/>, num arquivo temporário apagado ao fechar (Body fica vazio).</summary>
         public FileStream? Spool { get; init; }
+        public IDisposable? Reservation { get; init; }
         public string? Header(string name) => Headers.FirstOrDefault(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
         public string Path => Target.Split('?', 2)[0];
         public string Query => Target.IndexOf('?') is int q and >= 0 ? Target[q..] : "";
@@ -85,33 +98,86 @@ internal sealed class Gateway : IDisposable
         Request? request = null;
         try
         {
+            using var activity = WinStatusBar.Core.Integration.InstallationActivity.EnterRequest();
             using (var reading = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token))
             {
-                reading.CancelAfter(TimeSpan.FromSeconds(120));
-                request = await ReadAsync(stream, reading.Token);
+                reading.CancelAfter(TimeSpan.FromSeconds(15));
+                (request, int code) = await ReadAsync(stream, () => GatewayPeer.Resolve(client.Client), _budget, reading);
+                if (request is null)
+                {
+                    await BridgeServer.PlainAsync(stream, code, code switch
+                    {
+                        403 => "Acesso local não autorizado", 413 => TooBigMessage, 415 => "Unsupported Content-Encoding",
+                        426 => "Use HTTP Responses streaming", 429 => "Encaminhador ocupado. Tente novamente.",
+                        _ => "Pedido inválido",
+                    });
+                    return;
+                }
             }
-            if (request is null) { await BridgeServer.PlainAsync(stream, 400, "Pedido inválido"); return; }
             await RouteAsync(request, stream, client.Client);
+        }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020) && request is null)
+        {
+            try { await BridgeServer.PlainAsync(stream, 503, "Atualização em andamento. Tente novamente em instantes."); }
+            catch (Exception error) when (error is IOException or SocketException or ObjectDisposedException) { }
         }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException) { }
         catch (Exception ex) { Log.Write("Encaminhador: " + ex.GetType().Name + ": " + ex.Message); }
-        finally { request?.Spool?.Dispose(); }
+        finally
+        {
+            try { request?.Spool?.Dispose(); }
+            finally { request?.Reservation?.Dispose(); }
+        }
     }
 
-    /// <summary>Lê um pedido HTTP/1.1 (cabeçalhos até 64 KB, corpo pelo Content-Length até 64 MB).</summary>
-    private static async Task<Request?> ReadAsync(NetworkStream stream, CancellationToken ct)
+    /// <summary>Valida os metadados e a origem antes de reservar memória ou abrir arquivo temporário.</summary>
+    internal static int Validate(Request request, GatewayPeer? peer, out long size)
     {
+        size = 0;
+        if (!request.Target.StartsWith('/') || request.Target.Any(char.IsControl) ||
+            request.Header("Transfer-Encoding") is not null) return 400;
+        foreach (var name in new[] { "Host", "Origin", "Content-Length", "Content-Encoding", CodexIntegration.CommandHeader })
+            if (request.Headers.Count(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase)) > 1) return 400;
+        if (request.Header("Content-Length") is { } length &&
+            !long.TryParse(length, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out size)) return 400;
+        if (size > HugeBody) return 413;
+        string? origin = request.Header("Origin");
+        if (!OriginAllowed(origin, request.Method, request.Path) || !LocalHost(request.Header("Host"))) return 403;
+        if (request.Method == "GET" && request.Path is "/health" or "/codexias/saude") return size == 0 ? 0 : 400;
+        if (peer is null) return 403;
+        if (string.Equals(request.Header("Upgrade"), "websocket", StringComparison.OrdinalIgnoreCase)) return 426;
+        string encoding = (request.Header("Content-Encoding") ?? "").ToLowerInvariant();
+        if (encoding is not ("zstd" or "identity" or "")) return 415;
+        if (request.Path.StartsWith("/codexias/", StringComparison.Ordinal))
+        {
+            if (request.Header(CodexIntegration.CommandHeader) != CodexIntegration.CommandValue) return 403;
+            if (request.Path == "/codexias/modelos" && request.Method == "GET") return size == 0 ? 0 : 400;
+            if (request.Path is not ("/codexias/verificar" or "/codexias/sair") || request.Method != "POST") return 404;
+            if (!peer.IsComponent) return 403;
+            if (encoding == "zstd") return 415;
+            return size > 64 * 1024 ? 413 : 0;
+        }
+        if (origin is not null && (size > MaxBody || encoding == "zstd" ||
+            !(request.Path.EndsWith("/responses", StringComparison.Ordinal) ||
+              request.Path.EndsWith("/responses/compact", StringComparison.Ordinal)))) return 403;
+        return 0;
+    }
+
+    internal static async Task<(Request? Request, int Code)> ReadAsync(Stream stream, Func<GatewayPeer?> identify,
+        GatewayBudget budget, CancellationTokenSource timeout)
+    {
+        var ct = timeout.Token;
         var buffer = new byte[16 * 1024];
         int length = 0, headerEnd = -1;
         while (headerEnd < 0)
         {
             if (length == buffer.Length)
             {
-                if (buffer.Length >= 64 * 1024) return null;
+                if (buffer.Length >= 64 * 1024) return (null, 400);
                 Array.Resize(ref buffer, buffer.Length * 2);
             }
             int n = await stream.ReadAsync(buffer.AsMemory(length), ct);
-            if (n == 0) return null;
+            if (n == 0) return (null, 400);
             int from = Math.Max(0, length - 3);
             length += n;
             for (int i = from; i + 3 < length; i++)
@@ -119,18 +185,37 @@ internal sealed class Gateway : IDisposable
         }
         var lines = Encoding.Latin1.GetString(buffer, 0, headerEnd).Split("\r\n");
         var first = lines[0].Split(' ');
-        if (first.Length < 3 || !first[2].StartsWith("HTTP/1.", StringComparison.Ordinal)) return null;
+        if (first.Length != 3 || first[2] is not ("HTTP/1.0" or "HTTP/1.1")) return (null, 400);
         var headers = new List<KeyValuePair<string, string>>();
         foreach (var line in lines.Skip(1))
         {
             int colon = line.IndexOf(':');
-            if (colon <= 0) return null;
+            if (colon <= 0 || line.Contains('\r') || line.Contains('\n')) return (null, 400);
             headers.Add(new(line[..colon].Trim(), line[(colon + 1)..].Trim()));
         }
         var request = new Request(first[0].ToUpperInvariant(), first[1], headers, []);
-        if (request.Header("Transfer-Encoding") is not null) return request with { Method = "CHUNKED" };
-        long size = long.TryParse(request.Header("Content-Length"), out long cl) ? cl : 0;
-        if (size < 0 || size > HugeBody) return request with { Method = "TOOBIG" };
+        var peer = request.Method == "GET" && request.Path is "/health" or "/codexias/saude" ? null : identify();
+        int code = Validate(request, peer, out long size);
+        if (code != 0) return (null, code);
+        if (peer is null) return (request, 0);
+        bool compressed = string.Equals(request.Header("Content-Encoding"), "zstd", StringComparison.OrdinalIgnoreCase);
+        var reservation = budget.TryReserve(peer.Pid, size, compressed);
+        if (reservation is null) return (null, 429);
+        try
+        {
+            timeout.CancelAfter(TimeSpan.FromSeconds(120));
+            var result = await ReadBodyAsync(stream, request, size, buffer, headerEnd, length, ct);
+            if (result is null) return (null, 400);
+            result = result with { Reservation = reservation };
+            reservation = null;
+            return (result, 0);
+        }
+        finally { reservation?.Dispose(); }
+    }
+
+    private static async Task<Request?> ReadBodyAsync(Stream stream, Request request, long size, byte[] buffer,
+        int headerEnd, int length, CancellationToken ct)
+    {
         int buffered = length - headerEnd - 4;
         if (size > MaxBody)
         {
@@ -167,7 +252,7 @@ internal sealed class Gateway : IDisposable
     internal const string ThreadsmithOrigin = "chrome-extension://gihoepdegmhnmkahjndjjkfafncbdohb";
 
     /// <summary>
-    /// Origem aceita: programas do PC (sem Origin) em tudo; a extensão Threadsmith só em POST de respostas
+    /// O cliente local passa também pela identificação do processo. Threadsmith só recebe POST de respostas
     /// para as IAs da barra (modelos "codexias-"), nunca comandos internos nem a conta do Codex.
     /// </summary>
     internal static bool OriginAllowed(string? origin, string method, string path)
@@ -180,8 +265,8 @@ internal sealed class Gateway : IDisposable
     private static bool LocalHost(string? host)
     {
         if (string.IsNullOrEmpty(host)) return false;
-        string name = host.StartsWith('[') ? host[..(host.IndexOf(']') + 1)] : host.Split(':')[0];
-        return name is "127.0.0.1" or "localhost" or "[::1]";
+        if (host.EndsWith(":" + Paths.GatewayPort, StringComparison.Ordinal)) host = host[..host.LastIndexOf(':')];
+        return host is "127.0.0.1" or "[::1]" || host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Parte do caminho depois do endereço base do Codex ("/v1/responses" → "/responses"); null se não é dele.</summary>
@@ -284,32 +369,23 @@ internal sealed class Gateway : IDisposable
     {
         if (request.Method == "GET" && request.Path is "/health" or "/codexias/saude")
         {
-            await BridgeServer.JsonAsync(stream, new JsonObject { ["status"] = "ok", ["app"] = "WinStatusBar.CodexIAs", ["versao"] = Program.Version, ["pid"] = Environment.ProcessId });
+            await BridgeServer.JsonAsync(stream, new JsonObject { ["status"] = "ok", ["app"] = "WinStatusBar.CodexIAs", ["versao"] = Program.Version, ["pid"] = Environment.ProcessId, ["ativos"] = _budget.Active });
             return;
         }
-        if (string.Equals(request.Header("Upgrade"), "websocket", StringComparison.OrdinalIgnoreCase))
-        { await BridgeServer.PlainAsync(stream, 426, "Use HTTP Responses streaming"); return; }
-        // Só programas deste PC: páginas da internet (Origin) e nomes de outro computador (DNS rebinding) ficam de fora.
         string? origin = request.Header("Origin");
-        if (!OriginAllowed(origin, request.Method, request.Path) || !LocalHost(request.Header("Host")))
-        { await BridgeServer.PlainAsync(stream, 403, "Local application access only"); return; }
-        if (request.Method == "CHUNKED") { await BridgeServer.PlainAsync(stream, 400, "Content-Length required"); return; }
-        if (request.Method == "TOOBIG") { await BridgeServer.PlainAsync(stream, 413, TooBigMessage); return; }
-
         if (request.Path.StartsWith("/codexias/", StringComparison.Ordinal))
         {
-            if (request.Header(CodexIntegration.CommandHeader) != CodexIntegration.CommandValue) { await BridgeServer.PlainAsync(stream, 403, "Comando interno"); return; }
             JsonNode? body = null;
-            try { if (request.Body.Length > 0) body = JsonNode.Parse(request.Body); } catch { }
-            var (code, answer) = await _command(request.Path["/codexias/".Length..], body, _stop.Token);
+            try { if (request.Body.Length > 0) body = JsonNode.Parse(request.Body) as JsonObject ?? throw new System.Text.Json.JsonException(); }
+            catch (System.Text.Json.JsonException) { await BridgeServer.PlainAsync(stream, 400, "Pedido inválido"); return; }
+            var (code, answer) = await LocalRequest.RunAsync(socket, _stop.Token,
+                ct => _command(request.Path["/codexias/".Length..], body, ct));
             await BridgeServer.JsonAsync(stream, answer, code);
             return;
         }
 
         byte[] decoded = request.Body;
         string encoding = (request.Header("Content-Encoding") ?? "identity").Trim().ToLowerInvariant();
-        if (encoding is not ("zstd" or "identity" or "")) { await BridgeServer.PlainAsync(stream, 415, "Unsupported Content-Encoding"); return; }
-        if (origin is not null && (request.Spool is not null || encoding != "identity" && encoding != "")) { await BridgeServer.PlainAsync(stream, 403, "Local application access only"); return; }
         if (request.Spool is { } spool) { await RouteHugeAsync(request, spool, encoding == "zstd", stream, socket); return; }
         if (encoding == "zstd")
         {
@@ -357,9 +433,11 @@ internal sealed class Gateway : IDisposable
         if (model.StartsWith("winstatusbar-", StringComparison.Ordinal))
         {
             if (rest is not ("/responses" or "/responses/compact") || payload is null) { await BridgeServer.PlainAsync(stream, 400, "Endpoint unavailable for these models"); return; }
-            if (BarBridge() is not { } bar) { await BridgeServer.PlainAsync(stream, 503, "A barra WinStatusBar não está aberta. Abra a barra e tente de novo."); return; }
+            if (BridgeEndpoint.Load(Path.Combine(Paths.LocalAppData, "WinStatusBar", "codex-bridge.json")) is not { } bar) { await BridgeServer.PlainAsync(stream, 503, "A barra WinStatusBar não está aberta. Abra a barra e tente de novo."); return; }
             // Só o pedido decodificado: a autorização da conta do ChatGPT nunca vai para a barra.
-            await ForwardAsync("POST", $"http://127.0.0.1:{bar.Port}/v1{rest}", Json(payload, bar.Token), Encoding.UTF8.GetBytes(payload.ToJsonString()), stream, socket, "a barra");
+            using var bridge = bar.CreateClient();
+            await ForwardAsync("POST", $"http://127.0.0.1:{bar.Port}/v1{rest}", Json(payload, bar.Token),
+                new ByteArrayContent(Encoding.UTF8.GetBytes(payload.ToJsonString())), stream, socket, "a barra", bridge);
             return;
         }
         if (OpenAiKey.IsAlias(model) && payload is not null)
@@ -395,24 +473,13 @@ internal sealed class Gateway : IDisposable
         new("Accept", payload["stream"] is JsonValue stream && stream.TryGetValue<bool>(out bool on) && on ? "text/event-stream" : "application/json"),
     ];
 
-    private static (int Port, string Token)? BarBridge()
-    {
-        try
-        {
-            string file = Path.Combine(Paths.LocalAppData, "WinStatusBar", "codex-bridge.json");
-            if (!File.Exists(file) || JsonNode.Parse(File.ReadAllText(file)) is not JsonObject info) return null;
-            return (info["port"]!.GetValue<int>(), info["token"]!.GetValue<string>());
-        }
-        catch { return null; }
-    }
-
     /// <summary>Repassa o pedido e devolve a resposta em fluxo (eventos do streaming chegam ao Codex na hora).</summary>
     private Task ForwardAsync(string method, string url, IEnumerable<KeyValuePair<string, string>> headers, byte[] body,
         NetworkStream stream, Socket socket, string where)
         => ForwardAsync(method, url, headers, body.Length > 0 || method is "POST" or "PUT" or "PATCH" ? new ByteArrayContent(body) : null, stream, socket, where);
 
     private async Task ForwardAsync(string method, string url, IEnumerable<KeyValuePair<string, string>> headers, HttpContent? content,
-        NetworkStream stream, Socket socket, string where)
+        NetworkStream stream, Socket socket, string where, HttpClient? client = null)
     {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         using var finished = new CancellationTokenSource();
@@ -439,7 +506,7 @@ internal sealed class Gateway : IDisposable
                 if (Hop.Contains(name)) continue;
                 if (!message.Headers.TryAddWithoutValidation(name, value)) message.Content?.Headers.TryAddWithoutValidation(name, value);
             }
-            using var response = await Http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancel.Token);
+            using var response = await (client ?? Http).SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancel.Token);
             var head = new StringBuilder($"HTTP/1.1 {(int)response.StatusCode} {(string.IsNullOrEmpty(response.ReasonPhrase) ? "OK" : response.ReasonPhrase)}\r\n");
             foreach (var h in response.Headers.Concat(response.Content.Headers))
                 if (!Hop.Contains(h.Key))

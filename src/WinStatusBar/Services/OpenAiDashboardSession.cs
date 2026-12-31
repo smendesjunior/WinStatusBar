@@ -42,15 +42,18 @@ internal sealed class DashboardReading
 {
     private IReadOnlyList<ApiUsageDay>? _usage, _costs;
     private string? _account;
+    private readonly Guid _readingId = Guid.NewGuid();
+    private readonly Dictionary<string, (string? Organization, string? Project)> _identity = [];
     private DashboardSnapshot? _credit;
     public bool HasCredit => _credit is not null;
     public bool Complete => HasCredit && _usage is not null && _costs is not null;
 
     public static bool Accepts(Uri uri) => uri.Scheme == "https" && (uri.Host is "api.openai.com" or "platform.openai.com")
         && (uri.AbsolutePath == "/v1/dashboard/organization/usage/completions" || uri.AbsolutePath == "/v1/dashboard/organization/costs" || uri.AbsolutePath == "/v1/dashboard/billing/credit_grants");
-    public DashboardSnapshot? Observe(Uri uri, string json)
+    public DashboardSnapshot? Observe(Uri uri, string json, string? organization = null, string? project = null)
     {
         if (!Accepts(uri)) return null;
+        var identity = Identity(json, organization, project);
         bool billing = uri.AbsolutePath.EndsWith("credit_grants");
         if (billing)
         {
@@ -64,6 +67,7 @@ internal sealed class DashboardReading
             _account = (root?["data"] as System.Text.Json.Nodes.JsonArray)?.SelectMany(b => b?["results"] as System.Text.Json.Nodes.JsonArray ?? []).Select(r => r?["organization_name"]?.GetValue<string>()).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
         }
         else _usage = DashboardMetrics.Days(json);
+        _identity[uri.AbsolutePath] = identity;
         if (_credit is null || _usage is null || _costs is null) return billing ? _credit : null;
         var dates = _usage.Select(d => d.Date).Union(_costs.Select(d => d.Date)).Order().ToList();
         var days = dates.Select(date =>
@@ -72,6 +76,37 @@ internal sealed class DashboardReading
             var cost = _costs.FirstOrDefault(d => d.Date == date);
             return new ApiUsageDay(date, usage?.Input ?? 0, usage?.Output ?? 0, cost?.Cost ?? 0, usage?.Requests ?? 0);
         }).ToList();
-        return _credit with { Days = days, Account = _account };
+        bool verified = _identity.Count == 3 && identity.Organization is not null && _identity.Values.All(x => x == identity);
+        return _credit with
+        {
+            Days = days, Account = _account, Updated = DateTimeOffset.Now, ReadingId = _readingId,
+            OrganizationId = verified ? identity.Organization : null, ProjectId = verified ? identity.Project : null,
+        };
+    }
+
+    private static (string? Organization, string? Project) Identity(string json, string? organization, string? project)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var organizations = new HashSet<string>(StringComparer.Ordinal);
+        var projects = new HashSet<string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(organization)) organizations.Add(organization);
+        if (!string.IsNullOrWhiteSpace(project)) projects.Add(project);
+        void Add(JsonElement element)
+        {
+            if (element.ValueKind != JsonValueKind.Object) return;
+            if (element.TryGetProperty("organization_id", out var org) && org.ValueKind == JsonValueKind.String &&
+                org.GetString() is { Length: > 0 } o) organizations.Add(o);
+            if (element.TryGetProperty("project_id", out var proj) && proj.ValueKind == JsonValueKind.String &&
+                proj.GetString() is { Length: > 0 } p) projects.Add(p);
+        }
+        Add(doc.RootElement);
+        if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+            foreach (var bucket in data.EnumerateArray())
+            {
+                Add(bucket);
+                if (bucket.TryGetProperty("results", out var rows) && rows.ValueKind == JsonValueKind.Array)
+                    foreach (var row in rows.EnumerateArray()) Add(row);
+            }
+        return organizations.Count == 1 && projects.Count <= 1 ? (organizations.Single(), projects.SingleOrDefault()) : default;
     }
 }

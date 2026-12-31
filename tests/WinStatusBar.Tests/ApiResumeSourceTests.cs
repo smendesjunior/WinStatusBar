@@ -203,9 +203,9 @@ public class ApiResumeSourceTests
     public void SectionOnlyWithBlockOrJobs()
     {
         string view = Src("Views", "CodexApiResumeView.cs");
-        Assert.Contains("ApiResumeText.ShowSection(svc.CodexBlocked, svc.Supervisor.HasUnfinished)", view);
-        // Opção desligada (Configurações › Codex e modelos): some, menos com continuações em andamento.
-        Assert.Contains("if (!svc.Enabled && !svc.Supervisor.HasUnfinished) return null;", view);
+        Assert.Contains("ApiResumeText.ShowSection(svc.Enabled && svc.CodexBlocked, svc.Supervisor.HasUnfinished, visible.Count > 0)", view);
+        Assert.Contains("if (svc.Enabled && svc.CodexBlocked && stops", view);
+        Assert.Contains("!svc.Enabled || svc.IsStoreBuild", view);
         // Rodapé do menu da cota, na largura das duas colunas (e não mais no meio da coluna do Codex).
         Assert.DoesNotContain("CodexApiResumeView.Section(", Src("Views", "QuotaDetailsView.cs"));
         string bar = Src("Views", "BarWindow.xaml.cs");
@@ -222,7 +222,7 @@ public class ApiResumeSourceTests
         // A barra e os menus dela ficam numa janela da altura da faixa: um ContentDialog dela fica invisível e trava os cliques.
         foreach (var file in new[] { "QuotaDetailsView.cs", "OpenAiDashboardView.cs", "ApiUsageView.cs", Path.Combine("Panels", "RecentFolderFlyout.cs"), "CodexApiResumeView.cs", "ContinueViaApiPanel.cs" })
             Assert.DoesNotContain("ContentDialog", Src("Views", file));
-        Assert.Contains("InlinePrompt.AskAsync(reset, \"Usar este reset do Codex?\"", Src("Views", "QuotaDetailsView.cs"));
+        Assert.Contains("InlinePrompt.AskAsync(reset, global::WinStatusBar.Services.Localization.T(\"Usar este reset do Codex?\"", Src("Views", "QuotaDetailsView.cs"));
         Assert.Contains("InlinePrompt.AskAsync(row, \"Sair da conta de faturamento?\"", Src("Views", "OpenAiDashboardView.cs"));
         Assert.Contains("InlinePrompt.AskAsync(search, \"Renomear\"", Src("Views", Path.Combine("Panels", "RecentFolderFlyout.cs")));
     }

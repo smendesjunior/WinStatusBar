@@ -339,7 +339,7 @@ public class ClaudeSettingsMergerTests
         Assert.False(ClaudeSettingsMerger.CommandTargetMissing("node statusline.js"));            // sem caminho absoluto
         Assert.False(ClaudeSettingsMerger.CommandTargetMissing($"\"{Environment.ProcessPath}\" x")); // existe
 
-        // Instalação sobre statusLine quebrada: não a encadeia (nem a restauraria depois)
+        // Instalação sobre statusLine quebrada: não a executa, mas preserva a configuração para remoção.
         var o = new JsonObject { ["statusLine"] = new JsonObject { ["type"] = "command", ["command"] = $"\"{missing}\" --statusline" } };
         ClaudeSettingsMerger.Install(o, Collector);
         Assert.DoesNotContain("--orig", o["statusLine"]!["command"]!.GetValue<string>());
@@ -466,7 +466,7 @@ public class ClaudeSettingsMergerTests
             // Como as versões antigas gravavam: o caminho inteiro em 8.3 (…/WINSTA~1.EXE), sem o marcador.
             var o = Damaged(legacy, cycles: 3);
             Assert.DoesNotContain(ClaudeSettingsMerger.Marker, o.ToJsonString(), StringComparison.OrdinalIgnoreCase);
-            Assert.True(ClaudeSettingsMerger.IsInstalled(o));
+            Assert.False(ClaudeSettingsMerger.IsInstalled(o)); // os hooks em triplicata precisam de reparo
             Assert.True(ClaudeSettingsMerger.HasBrokenOriginal(o));
             ClaudeSettingsMerger.Uninstall(o);
             Assert.True(JsonNode.DeepEquals(JsonNode.Parse(Existing), o)); // a statusLine verdadeira e só o hook do usuário

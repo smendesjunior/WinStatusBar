@@ -23,23 +23,23 @@ public static class PlanTracker
                 string? status = item.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
                 sb.Append(status switch { "completed" => 'c', "in_progress" => 'i', _ => 'p' });
             }
-            return sb.Length > 4 ? sb.ToString() : null;
+            return sb.Length > 4 || arr.GetArrayLength() == 0 ? sb.ToString() : null;
         }
         var parts = new List<string>();
         if (input.TryGetProperty("advance", out var adv) && adv.ValueKind == JsonValueKind.True) parts.Add("advance");
         if (input.TryGetProperty("done", out var done) && done.ValueKind == JsonValueKind.Array)
         {
-            var steps = done.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Number).Select(e => e.GetInt32().ToString()).ToList();
+            var steps = done.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out _)).Select(e => e.GetInt32().ToString()).ToList();
             if (steps.Count > 0) parts.Add("done:" + string.Join(',', steps));
         }
-        if (input.TryGetProperty("start", out var start) && start.ValueKind == JsonValueKind.Number) parts.Add("start:" + start.GetInt32());
+        if (input.TryGetProperty("start", out var start) && start.ValueKind == JsonValueKind.Number && start.TryGetInt32(out int index)) parts.Add("start:" + index);
         return parts.Count > 0 ? string.Join(';', parts) : null;
     }
 
     /// <summary>Aplica a operação ao estado atual (null quando ainda não há plano conhecido).</summary>
     public static string? Apply(string? steps, string operation)
     {
-        if (operation.StartsWith("set:", StringComparison.Ordinal)) return operation[4..];
+        if (operation.StartsWith("set:", StringComparison.Ordinal)) return operation.Length == 4 ? null : operation[4..];
         if (string.IsNullOrEmpty(steps)) return steps; // atualização parcial sem lista conhecida: nada a fazer
         var s = steps.ToCharArray();
         foreach (var part in operation.Split(';', StringSplitOptions.RemoveEmptyEntries))

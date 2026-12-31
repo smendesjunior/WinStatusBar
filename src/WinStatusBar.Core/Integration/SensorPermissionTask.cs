@@ -1,6 +1,5 @@
 ﻿using System.Runtime.InteropServices;
 using System.Security.AccessControl;
-using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Xml.Linq;
 
@@ -12,7 +11,19 @@ public static class SensorPermissionTask
     private const string TaskPrefix = "WinStatusBar CPU Sensor - ";
     public const string ExecutableName = "WinStatusBar.Sensors.exe";
     public static string ProtectedRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WinStatusBar", "Sensors");
-    public static string CurrentSid => WindowsIdentity.GetCurrent().User!.Value;
+    public static string CurrentSid { get { using var identity = WindowsIdentity.GetCurrent(); return identity.User!.Value; } }
+    public const int DifferentAccount = 7;
+    public const string AccountMessage = "Autorize com a mesma conta de administrador que abriu a barra. A tarefa usa a sessão interativa e o maior privilégio disponível dessa conta. Nenhuma tarefa foi alterada.";
+
+    public static int ChangePermission(bool enable, string originSid) =>
+        ForSameAccount(originSid, CurrentSid, enable ? EnableFromCurrentExecutable : Disable);
+
+    internal static int ForSameAccount(string originSid, string currentSid, Action apply)
+    {
+        if (string.IsNullOrEmpty(originSid) || !StringComparer.Ordinal.Equals(originSid, currentSid)) return DifferentAccount;
+        apply();
+        return 0;
+    }
     public static string TaskName => TaskPrefix + CurrentSid;
     public static bool IsAdministrator()
     {
@@ -96,7 +107,7 @@ public static class SensorPermissionTask
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         directory.SetAccessControl(acl);
     }
-    public static void EnableFromCurrentExecutable()
+    private static void EnableFromCurrentExecutable()
     {
         if (!IsAdministrator()) throw new UnauthorizedAccessException(global::WinStatusBar.Core.LocalizedText.T("É necessária autorização de administrador."));
         string source = Environment.ProcessPath!;
@@ -105,38 +116,117 @@ public static class SensorPermissionTask
         SecureDirectory(parent);
         SecureDirectory(ProtectedRoot);
         string sourceDirectory = Path.GetDirectoryName(source)!;
-        var files = Directory.GetFiles(sourceDirectory, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
-            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToArray();
-        using var manifest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (string file in files)
-        {
-            manifest.AppendData(System.Text.Encoding.UTF8.GetBytes(Path.GetRelativePath(sourceDirectory, file).ToLowerInvariant()));
-            using var stream = File.OpenRead(file); manifest.AppendData(SHA256.HashData(stream));
-        }
-        string version = Path.Combine(ProtectedRoot, Convert.ToHexString(manifest.GetHashAndReset())[..16]);
-        SecureDirectory(version);
-        foreach (string file in files)
-        {
-            string destination = Path.Combine(version, Path.GetRelativePath(sourceDirectory, file));
-            SecureDirectory(Path.GetDirectoryName(destination)!);
-            if (!File.Exists(destination)) File.Copy(file, destination);
-            using var original = File.OpenRead(file); using var copy = File.OpenRead(destination);
-            if (!SHA256.HashData(original).SequenceEqual(SHA256.HashData(copy))) throw new IOException(global::WinStatusBar.Core.LocalizedText.T("Falha na verificação do leitor."));
-        }
-        string target = Path.Combine(version, ExecutableName);
+        string target = SensorPackage.Capture(sourceDirectory).Stage(ProtectedRoot, SecureDirectory);
+        string sid = CurrentSid;
+        string descriptor = $"O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;{sid})";
+        string xml = BuildTaskXml(target, sid);
         object? service = null, folder = null, old = null, registered = null;
         try
         {
             service = Connect(); folder = ((dynamic)service).GetFolder("\\");
-            try { old = ((dynamic)folder).GetTask(TaskName); ((dynamic)old).Stop(0); } catch (Exception ex) when (ex is FileNotFoundException || (ex is COMException && (uint)ex.HResult == 0x80070002)) { }
-            string descriptor = $"O:BAG:BAD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;{CurrentSid})";
-            // Create/update + DONT_ADD_PRINCIPAL_ACE: o usuário pode ler/iniciar, mas não editar a tarefa elevada.
-            registered = ((dynamic)folder).RegisterTask(TaskName, BuildTaskXml(target, CurrentSid), 22, CurrentSid, null, 3, descriptor);
-            ((dynamic)registered).Run(null);
+            try { old = ((dynamic)folder).GetTask(TaskName); }
+            catch (Exception ex) when (ex is FileNotFoundException || (ex is COMException && (uint)ex.HResult == 0x80070002)) { }
+            bool running = old is not null && (int)((dynamic)old).State == 4;
+            bool enabled = old is not null && (bool)((dynamic)old).Enabled;
+            // Only recreate our known action on recovery, never re-register arbitrary elevated XML.
+            string? previous = old is null ? null : BuildTaskXml((string)((dynamic)old).Definition.Actions[1].Path, sid);
+            object Register(string content) => ((dynamic)folder).RegisterTask(TaskName, content, 22, sid, null, 3, descriptor);
+            ReplaceTask(
+                () => registered = Register(xml),
+                () =>
+                {
+                    // Updating a definition does not end an existing worker. Stop only after successful registration.
+                    if (running)
+                    {
+                        ((dynamic)registered!).Stop(0);
+                        if (!SpinWait.SpinUntil(() => (int)((dynamic)registered).State != 4, 5000))
+                            throw new TimeoutException("O leitor anterior ainda está ativo.");
+                    }
+                    Release(((dynamic)registered!).Run(null));
+                },
+                () =>
+                {
+                    if (previous is null) { ((dynamic)folder).DeleteTask(TaskName, 0); return; }
+                    var restored = Register(previous);
+                    try
+                    {
+                        if (!enabled) ((dynamic)restored).Enabled = false;
+                        if (running && (int)((dynamic)restored).State != 4) Release(((dynamic)restored).Run(null));
+                    }
+                    finally { Release(restored); }
+                });
+            try { PruneVersions(folder, Path.GetDirectoryName(target)!); } catch { } // A limpeza não invalida a autorização.
         }
         finally { Release(registered); Release(old); Release(folder); Release(service); }
     }
-    public static void Disable()
+    internal static string[] ObsoleteVersions(IEnumerable<(string Name, DateTimeOffset Created)> versions,
+        IEnumerable<string> active, DateTimeOffset now)
+    {
+        var keep = active.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return versions.Where(v => v.Name.Length == 16 && v.Name.All(Uri.IsHexDigit) && !keep.Contains(v.Name))
+            .OrderByDescending(v => v.Created)
+            .Where((v, i) => now - v.Created >= TimeSpan.FromDays(30) || (i >= 2 && now - v.Created >= TimeSpan.FromDays(1)))
+            .Select(v => v.Name).ToArray();
+    }
+
+    private static void PruneVersions(object folder, string currentVersion)
+    {
+        // A pasta é compartilhada por contas. Sem enumerar todas as referências, não removemos nenhuma versão.
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.GetFileName(currentVersion) };
+        void Preserve(string? path)
+        {
+            if (!IsProtectedExecutable(path)) return;
+            var relative = Path.GetRelativePath(ProtectedRoot, path!);
+            active.Add(relative.Split(Path.DirectorySeparatorChar)[0]);
+        }
+        foreach (dynamic task in ((dynamic)folder).GetTasks(1))
+        {
+            if (!((string)task.Name).StartsWith(TaskPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            dynamic actions = task.Definition.Actions;
+            if (actions.Count != 1 || !IsProtectedExecutable((string)actions[1].Path)) return;
+            Preserve((string)actions[1].Path);
+        }
+        foreach (var reader in System.Diagnostics.Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ExecutableName)))
+            using (reader)
+            {
+                if (reader.MainModule?.FileName is not string path) return;
+                Preserve(path);
+            }
+
+        var root = new DirectoryInfo(ProtectedRoot);
+        if ((root.Attributes & FileAttributes.ReparsePoint) != 0) return;
+        var versions = root.EnumerateDirectories().Where(dir => (dir.Attributes & FileAttributes.ReparsePoint) == 0)
+            .Select(dir => (dir.Name, new DateTimeOffset(dir.CreationTimeUtc)));
+        foreach (string name in ObsoleteVersions(versions, active, DateTimeOffset.UtcNow))
+        {
+            string path = Path.GetFullPath(Path.Combine(root.FullName, name));
+            if (!root.FullName.Equals(Path.GetDirectoryName(path), StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(Path.Combine(path, ExecutableName)) || !PlainTree(new DirectoryInfo(path))) continue;
+            Directory.Delete(path, recursive: true);
+        }
+
+        static bool PlainTree(DirectoryInfo dir)
+        {
+            if ((dir.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            foreach (var item in dir.EnumerateFileSystemInfos())
+                if ((item.Attributes & FileAttributes.ReparsePoint) != 0 || item is DirectoryInfo child && !PlainTree(child)) return false;
+            return true;
+        }
+    }
+
+
+    internal static void ReplaceTask(Action register, Action start, Action restore)
+    {
+        register();
+        try { start(); }
+        catch (Exception failure)
+        {
+            try { restore(); }
+            catch (Exception recovery) { throw new AggregateException("Não foi possível restaurar a tarefa anterior.", failure, recovery); }
+            throw;
+        }
+    }
+    private static void Disable()
     {
         if (!IsAdministrator()) throw new UnauthorizedAccessException();
         object? service = null, folder = null, task = null;

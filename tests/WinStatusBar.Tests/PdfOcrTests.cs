@@ -45,6 +45,13 @@ public class PdfOcrTests
                     graphics.DrawImage(scan, 0, 0, 600, 150);
                 }
                 page.Rotate = angle;
+                if (angle == 0)
+                {
+                    var native = doc.AddPage();
+                    PdfSharp.Fonts.GlobalFontSettings.UseWindowsFontsUnderWindows = true;
+                    using var g = XGraphics.FromPdfPage(native);
+                    g.DrawString("Texto original", new XFont("Arial", 24), XBrushes.Black, 25, 50);
+                }
                 doc.Save(path);
             }
             var original = File.ReadAllBytes(path);
@@ -58,8 +65,19 @@ public class PdfOcrTests
             Assert.Contains("3 Tr", operators);
             Assert.Contains("Tj", operators);
             Assert.Contains("/ToUnicode", Encoding.ASCII.GetString(output.ToArray()));
+            if (angle == 0)
+            {
+                Assert.Equal(2, result.PageCount);
+                var native = result.Pages[1].Contents.CreateSingleContent().Stream.UnfilteredValue;
+                Assert.DoesNotContain("3 Tr", Encoding.ASCII.GetString(native));
+            }
             byte[] before = await Render(original), after = await Render(output.ToArray());
             Assert.True(before.SequenceEqual(after));
+            File.WriteAllBytes(path, output.ToArray());
+            using var again = new MemoryStream();
+            var message = await Assert.ThrowsAsync<InvalidOperationException>(() => PdfOcr.CreateAsync(path, again, default));
+            Assert.Contains("texto existente", message.Message);
+            Assert.Equal(0, again.Length);
         }
         finally { File.Delete(path); }
     }

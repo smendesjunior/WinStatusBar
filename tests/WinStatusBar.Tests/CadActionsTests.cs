@@ -186,6 +186,7 @@ public class CadActionsTests
         public Layout ActiveLayout => Layouts[1];
         public short Background { get; private set; } = 3;
         public bool Fail { get; set; }
+        public Action<string, int>? AfterPlot { get; set; }
         public List<string> Printed { get; } = [];
         public void SetLayoutsToPlot(string[] names) => Printed.Add(Assert.Single(names));
         public object GetVariable(string name) => Background;
@@ -196,7 +197,14 @@ public class CadActionsTests
             Assert.Equal(0, Background);
             Assert.True(File.Exists(config));
             Assert.False(File.Exists(output));
-            File.WriteAllText(output, Fail ? "falha" : "%PDF-1.4");
+            if (Fail) File.WriteAllText(output, "falha");
+            else
+            {
+                using var pdf = new PdfSharp.Pdf.PdfDocument();
+                pdf.AddPage();
+                pdf.Save(output);
+            }
+            AfterPlot?.Invoke(output, Printed.Count);
             return true;
         }
         public void Dispose() => Directory.Delete(Path, true);
@@ -223,5 +231,41 @@ public class CadActionsTests
         using var doc = new PlotFixture { Fail = true };
         Assert.Throws<InvalidOperationException>(() => CadActions.Plot(doc, false, CancellationToken.None));
         Assert.Equal(3, doc.Background);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PlotPublishesNothingOnTruncatedSecondLayoutOrCancellation(bool cancel)
+    {
+        using var stop = new CancellationTokenSource();
+        using var doc = new PlotFixture
+        {
+            AfterPlot = (path, count) =>
+            {
+                if (count != 2) return;
+                if (cancel) stop.Cancel();
+                else File.WriteAllText(path, "%PDF-1.7\n");
+            }
+        };
+        if (cancel) Assert.ThrowsAny<OperationCanceledException>(() => CadActions.Plot(doc, true, stop.Token));
+        else Assert.Contains("B", Assert.Throws<InvalidOperationException>(() => CadActions.Plot(doc, true, stop.Token)).Message);
+        Assert.Equal(3, doc.Background);
+        Assert.Empty(Directory.GetDirectories(doc.Path));
+        Assert.Single(Directory.GetFiles(doc.Path));
+    }
+
+    [Theory]
+    [InlineData("Portaa 2,20 m", "Porta 2,20 cm")]
+    [InlineData("Área 20 m²", "Área 20 m")]
+    [InlineData("P1 - Porta", "Q1 - Porta")]
+    [InlineData("Cota −2 m", "Cota 2 m")]
+    [InlineData("Portaa de João", "Porta de José")]
+    [InlineData("ABNT ref.", "ABNT rev.")]
+    [InlineData("Portaa", "Janela")]
+    public void RejectsChangesBeyondSpelling(string old, string next)
+    {
+        var answer = System.Text.Json.JsonSerializer.Serialize(new { A = next });
+        Assert.Throws<InvalidOperationException>(() => CadActions.ParseCorrection(new() { ["A"] = old }, answer));
     }
 }

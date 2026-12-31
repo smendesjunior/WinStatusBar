@@ -26,17 +26,37 @@ public sealed partial class BarWindow
     /// </summary>
     private async Task<AgentPrompt.Catalog?> RouteCatalogAsync(T t, CancellationToken ct)
     {
+        CheckCatalogProfile();
         bool fresh = t is not (T.Local or T.Qira or T.Copilot or T.DeepSeekChat)
                      && _routeCatalogAt.TryGetValue(t, out var at) && DateTime.UtcNow - at < RouteCatalogTtl
                      && _catalogs.TryGetValue(t, out var cached) && cached.Error is null;
         try
         {
-            var catalog = await CatalogFor(t, reload: !fresh).WaitAsync(RouteCatalogWait, ct);
-            if (!fresh) _routeCatalogAt[t] = DateTime.UtcNow;
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(RouteCatalogWait);
+            var catalog = await CatalogFor(t, reload: !fresh, ct: wait.Token);
+            wait.Token.ThrowIfCancellationRequested();
+            if (!fresh && catalog.Error is null) _routeCatalogAt[t] = DateTime.UtcNow;
             return catalog;
         }
-        catch (TimeoutException) { return null; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
     }
+
+    private bool RouteBlocked(T target)
+    {
+        var now = DateTimeOffset.Now;
+        return target switch
+        {
+            T.Codex => _hub.Codex.Quota?.IsBlocked(now) == true,
+            T.Claude => _hub.Claude.Quota?.IsBlocked(now) == true,
+            T.Qira => QiraBridge.CurrentQuota is { Unlimited: false, Limit: > 0 } q && q.Used >= q.Limit
+                && (q.Renews is null || q.Renews > now),
+            _ => false,
+        };
+    }
+
+    private string RouteBlockedNote(T target) => Localization.F("{0} está com a cota esgotada. Escolha outro destino ou inicie uma nova conversa.",
+        new object?[] { DestinationName(AgentPrompt.Key(target)) });
 
     /// <summary>Situação de cada destino agora (cota usada, tipo de conta), para o auxiliar pesar custo e disponibilidade.</summary>
     private Dictionary<T, string> RouteNotes()
@@ -59,26 +79,39 @@ public sealed partial class BarWindow
         return notes;
     }
 
-    private async Task<AutoDestinationRouter.Choice> ChooseDestinationAsync(string prompt, CancellationToken ct, AutoDestinationRouter.RequestInfo? info = null)
+    private async Task<AutoDestinationRouter.Choice> ChooseDestinationAsync(string prompt, CancellationToken ct, AutoDestinationRouter.RequestInfo info)
     {
         var clock = Stopwatch.StartNew();
+        var profile = CurrentProfile();
+        bool consult = _settings.Current.CommandAutoAssistants;
+        var assistants = new List<string>();
+        void Validate()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_closing || DestinationKey() != "auto" || profile != CurrentProfile()) throw new OperationCanceledException(ct);
+        }
+        AutoDestinationRouter.Choice Describe(AutoDestinationRouter.Choice choice) => assistants.Count == 0 ? choice
+            : choice with { Reason = choice.Reason + " · Auxiliares consultados: " + string.Join(", ", assistants) };
         T defaultTarget = DefaultTarget();
-        var (defaultModel, defaultEffort) = Effective(defaultTarget, _catalogs.GetValueOrDefault(defaultTarget));
-        var fallback = new AutoDestinationRouter.Choice(defaultTarget, defaultModel, defaultEffort, "destino padrão; seleção automática indisponível",
-            _catalogs.TryGetValue(defaultTarget, out var cached) && AutoDestinationRouter.Eligible(defaultTarget, cached));
+        var preferred = Enum.GetValues<T>().ToDictionary(t => t, Preferred);
+        var fallback = new AutoDestinationRouter.Choice(defaultTarget, null, null, consult
+            ? "destino padrão; seleção automática indisponível" : "escolha por disponibilidade, sem auxiliares", CanRun: false);
         var catalogs = new Dictionary<T, AgentPrompt.Catalog>();
         string how = "destino padrão";
         try
         {
-            var api = ApiConfig();
+            Validate();
             // Contas, APIs e o Qira (se instalado e ligado) são lidos juntos; uma lista lenta não derruba as outras.
             bool qira = QiraAppBridge.IsInstalled && _settings.Current.QiraEnabled;
-            var results = await Task.WhenAll(Enum.GetValues<T>().Where(t => t != T.Local && (t != T.Qira || qira))
+            var results = await Task.WhenAll(Enum.GetValues<T>().Where(t => t != T.Local && (t != T.Qira || qira) && !RouteBlocked(t))
                 .Select(async t => (Target: t, Catalog: await RouteCatalogAsync(t, ct))));
+            Validate();
             foreach (var item in results) if (item.Catalog is not null) catalogs[item.Target] = item.Catalog;
+            catalogs = AutoDestinationRouter.Executable(catalogs, RouteBlocked);
             // IA local: só é consultada quando não há conta nem API (último recurso), para não atrasar o caso comum.
             if (_settings.Current.LocalEnabled && !catalogs.Any(x => AutoDestinationRouter.Eligible(x.Key, x.Value))
                 && await RouteCatalogAsync(T.Local, ct) is { } local) catalogs[T.Local] = local;
+            Validate();
 
             // Keep DefaultTarget+Effective as the normal fallback. If that destination does not exist
             // on this PC, use a concrete available one instead of sending to an absent CLI.
@@ -89,40 +122,52 @@ public sealed partial class BarWindow
                 else if (catalogs.FirstOrDefault(x => AutoDestinationRouter.Eligible(x.Key, x.Value)) is { Value: not null } other) defaultTarget = other.Key;
                 else if (AutoDestinationRouter.LastResort(catalogs) is { } last) { defaultTarget = last; reason = AutoDestinationRouter.LastResortReason(last); how = "último recurso"; }
             }
-            var effective = Effective(defaultTarget, catalogs.GetValueOrDefault(defaultTarget));
+            var effective = Effective(defaultTarget, catalogs.GetValueOrDefault(defaultTarget), preferred[defaultTarget]);
             fallback = fallback with { Target = defaultTarget, Model = effective.Model, Effort = effective.Effort, Reason = reason ?? fallback.Reason,
                 CanRun = catalogs.TryGetValue(defaultTarget, out var concrete) && AutoDestinationRouter.Available(concrete) };
 
+            if (!consult || !_settings.Current.CommandAutoAssistants || !fallback.CanRun) return fallback;
             using var attempts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             attempts.CancelAfter(RouteAttemptsWait);
-            string request = AutoDestinationRouter.Prompt(prompt, catalogs, RouteNotes(), info ?? new(_attachments.Count, _allowEdits, _web));
+            string request = AutoDestinationRouter.Prompt(prompt, catalogs, RouteNotes(), info);
             foreach (var auxiliary in AutoDestinationRouter.Routers(catalogs))
             {
-                ct.ThrowIfCancellationRequested();
-                if (attempts.IsCancellationRequested) break;
+                Validate();
+                if (attempts.IsCancellationRequested || !_settings.Current.CommandAutoAssistants) break;
                 T router = auxiliary.Target;
+                if (RouteBlocked(router)) continue;
+                var api = router == T.Api ? ApiConfig() : null;
+                string name = DestinationName(AgentPrompt.Key(router));
+                assistants.Add(name);
+                SetNote("Escolha por mim · consultando " + name + " sobre a pergunta, sem contexto da janela nem arquivos.");
                 using var attempt = CancellationTokenSource.CreateLinkedTokenSource(attempts.Token);
                 attempt.CancelAfter(RouteAttemptWait);
                 AgentPrompt.Result result;
                 try
                 {
-                    result = await Task.Run(() => AgentPrompt.RunAsync(router, request,
-                        auxiliary.Model, auxiliary.Effort, router == T.Api ? api : null,
-                        AgentPrompt.Options.None with { Ephemeral = true }, _ => { }, attempt.Token), attempt.Token).WaitAsync(attempt.Token);
+                    var token = attempt.Token;
+                    result = await Task.Run(() =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (profile != CurrentProfile() || RouteBlocked(router) || !_settings.Current.CommandAutoAssistants)
+                            throw new OperationCanceledException(token);
+                        return AgentPrompt.RunAsync(router, request, auxiliary.Model, auxiliary.Effort, api,
+                            AgentPrompt.Options.None with { Ephemeral = true }, _ => { }, token);
+                    }, token).WaitAsync(token);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested) { continue; }
-                ct.ThrowIfCancellationRequested();
+                Validate();
                 if (result.Error is not null) continue;
                 // Resposta que não serve (destino inventado, JSON quebrado): tenta o próximo auxiliar antes do destino padrão.
-                if (AutoDestinationRouter.Parse(result.Text, catalogs) is not { } choice) continue;
+                if (AutoDestinationRouter.Parse(result.Text, catalogs) is not { } choice || RouteBlocked(choice.Target)) continue;
                 App.Log($"Escolha por mim: {AgentPrompt.Key(choice.Target)} · auxiliar {AgentPrompt.Key(router)} · {clock.ElapsedMilliseconds} ms");
-                return choice;
+                return Describe(choice);
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
         catch (Exception ex) when (!ct.IsCancellationRequested) { App.Log("Roteador automático: " + ex.Message); }
-        ct.ThrowIfCancellationRequested();
+        Validate();
         App.Log($"Escolha por mim: {AgentPrompt.Key(fallback.Target)} · {how} · {clock.ElapsedMilliseconds} ms");
-        return fallback;
+        return Describe(fallback with { CanRun = fallback.CanRun && !RouteBlocked(fallback.Target) });
     }
 }

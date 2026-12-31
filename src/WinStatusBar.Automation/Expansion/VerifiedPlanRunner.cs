@@ -94,7 +94,8 @@ public sealed class VerifiedPlanRunner
                         unfinished = null;
                         state = result.Success && result.Outcome() == DesktopStatus.Done
                             ? ReceiptState.Done : result.Outcome() == DesktopStatus.Blocked
-                                ? ReceiptState.Blocked : ReceiptState.Failed;
+                                ? ReceiptState.Blocked : result.Outcome() == DesktopStatus.Partial
+                                    ? ReceiptState.Uncertain : ReceiptState.Failed;
                         break;
                     }
                     catch (TransientReadException) when (step.Effect == Effect.Read &&
@@ -158,17 +159,5 @@ public sealed class VerifiedPlanRunner
 
 public static class RequestSafety
 {
-    public static bool IsRead(DesktopActionRequest r) => r.Action switch
-    {
-        "list_windows" or "observe" or "observe_foreground" or "find" or "clipboard_get" => true,
-        "file" => r.Op is "list" or "read" or "exists" or "info" or "search",
-        "office" => r.Op is "state" or "read",
-        "registry" => r.Op == "read",
-        "service" => r.Op == "status",
-        "process" => r.Op == "list",
-        "system" => r.Op is "apps_discover" or "network_list" or "network_diagnose" or "network_access" or
-            "windows_query" or "windows_query_catalog" or "revit_discover" or "dynamo_inspect" or
-            "setting_read" or "settings_catalog" or "capabilities" or "info" or "battery" or "ip",
-        _ => false
-    };
+    public static bool IsRead(DesktopActionRequest r) => DesktopActionCatalog.IsRead(r);
 }

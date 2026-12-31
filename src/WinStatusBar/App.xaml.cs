@@ -7,6 +7,7 @@ using WinStatusBar.Core.Integration;
 using WinStatusBar.Core.Settings;
 using WinStatusBar.Services;
 using WinStatusBar.Views;
+using WinStatusBar.Interop;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar;
@@ -74,7 +75,11 @@ public partial class App : Application
             Exit();
             return;
         }
-        if (!created && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WINSTATUSBAR_VERIFY_PANEL"))) // a conferência do painel roda ao lado da barra
+#if DEBUG
+        // Só a prévia isolada pode rodar ao lado da barra.
+        if (Environment.GetEnvironmentVariable("WINSTATUSBAR_VERIFY_PANEL") is { Length: > 0 } verifyPanel) { VerifyPanel(verifyPanel); return; }
+#endif
+        if (!created)
         {
             if (EventWaitHandle.TryOpenExisting("WinStatusBar.Show." + suffix, out var ev)) { ev.Set(); ev.Dispose(); }
             Exit();
@@ -82,7 +87,6 @@ public partial class App : Application
         }
 
 #if DEBUG
-        if (Environment.GetEnvironmentVariable("WINSTATUSBAR_VERIFY_PANEL") is { Length: > 0 } verifyPanel) { VerifyPanel(verifyPanel); return; }
         if (Environment.GetEnvironmentVariable("WINSTATUSBAR_VERIFY_SYSTEM_PANEL") == "1")
         {
             _dispatcher = DispatcherQueue.GetForCurrentThread();
@@ -111,8 +115,17 @@ public partial class App : Application
         StartupTimeline.Mark("preferências");
         if (SettingsService.LoadNote is { } loadNote) Log("Preferências: " + loadNote);
         // A atualização automática espera uma resposta de IA em andamento (o botão de Configurações não espera).
-        // Chamado fora da thread da interface: uma leitura que falhe conta como "não ocupada" (AppUpdater.Busy).
-        AppUpdater.IsBusy = () => _bars.ToList().Any(b => b.CommandRunning) || AiRepair.Busy || Views.ApiResumeInline.Busy;
+        // Consulte a coleção na própria thread da interface. Dispatcher indisponível adia a instalação.
+        AppUpdater.IsBusy = () =>
+        {
+            var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_dispatcher.TryEnqueue(() =>
+            {
+                try { answer.TrySetResult(_bars.Any(b => b.CommandRunning) || AiRepair.Busy || Views.ApiResumeInline.Busy); }
+                catch (Exception ex) { answer.TrySetException(ex); }
+            })) return Task.FromResult(true);
+            return answer.Task;
+        };
         AppUpdater.Start();
         if (Settings.RestoredFromCloud) Log("Preferências restauradas do OneDrive (instalação limpa).");
         else if (Settings.PendingRestore) StartLateRestoreWatch();
@@ -142,6 +155,11 @@ public partial class App : Application
         // histórico, os emojis, a janela e o gancho de teclado carregam depois da primeira pintura.
         Clip.ClipHost.ApplySettings(Settings.Current, start: false);
 
+        _displayDebounce = _dispatcher.CreateTimer();
+        _displayDebounce.Interval = TimeSpan.FromSeconds(1);
+        _displayDebounce.IsRepeating = false;
+        _displayDebounce.Tick += (_, _) => RebuildBarsIfMonitorsChanged();
+
         RebuildBars();
         StartupTimeline.Mark("barra: registro na área de trabalho");
         // Prioridade baixa: roda depois do layout e da primeira pintura das barras. Só então liga os serviços que a
@@ -151,9 +169,6 @@ public partial class App : Application
             StartupTimeline.Finish("barra na tela");
             StartDeferredServices();
         });
-        // Ponto de partida da comparação: sem ele, o primeiro aviso de tela depois de abrir (mesmo sem mudança nenhuma)
-        // fechava e recriava todas as barras, cancelando a resposta de IA em andamento.
-        _lastMonitorKey = MonitorKey(GetMonitors());
         if (Environment.GetEnvironmentVariable("WINSTATUSBAR_VERIFY_FOLDER") is string verifyFolder && Directory.Exists(verifyFolder))
         {
             var folderPreview = Views.Panels.RecentFolderFlyout.Create("Arquivos", () => verifyFolder);
@@ -166,6 +181,7 @@ public partial class App : Application
         _tray = new TrayIconService(IconPath);
         MemoryTrim.Start(_dispatcher);
         _tray.HardwareChanged += Hub.HardwareChanged;
+        _tray.DisplayChanged += ScheduleDisplayCheck;
         _tray.CommandInvoked += OnTrayCommand;
         _tray.BalloonClicked += () => _dispatcher.TryEnqueue(() => { var click = _balloonClick; _balloonClick = null; click?.Invoke(); });
         _tray.MenuRequested += (x, y) => _dispatcher.TryEnqueue(() =>
@@ -175,12 +191,9 @@ public partial class App : Application
         _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "WinStatusBar.Show." + suffix);
         // A vigia da saída começa já na thread do sinal: vale mesmo se a thread da interface não responder.
         StartSignalWatcher(_exitSignal, () => ExitApp(), onSignal: _exitWatchdog.Start);
+        var setupExit = new EventWaitHandle(false, EventResetMode.AutoReset, InstalledProcesses.ExitEvent("WinStatusBar.Exit." + suffix, ExePath));
+        StartSignalWatcher(setupExit, () => ExitApp(), onSignal: _exitWatchdog.Start);
         StartSignalWatcher(_showSignal, () => ShowSettings());
-
-        _displayDebounce = _dispatcher.CreateTimer();
-        _displayDebounce.Interval = TimeSpan.FromSeconds(1);
-        _displayDebounce.IsRepeating = false;
-        _displayDebounce.Tick += (_, _) => RebuildBarsIfMonitorsChanged();
 
 #if DEBUG
         if (Environment.GetEnvironmentVariable("WINSTATUSBAR_VERIFY_SETTINGS") == "1") _dispatcher.TryEnqueue(() => ShowSettings());
@@ -398,12 +411,14 @@ public partial class App : Application
                 {
                     var s = Settings.Current;
                     // Na versão da Store a integração é ativada pelo usuário nas configurações (opt-in).
-                    if (!packaged && s.ClaudeEnabled && !s.ClaudeIntegrationDeclined
-                        && Directory.Exists(ClaudeIntegrationInstaller.ClaudeConfigDir()) && !ClaudeIntegrationInstaller.IsInstalled())
-                        Log(global::WinStatusBar.Services.Localization.T("Claude Code detectado: ") + ClaudeIntegrationInstaller.Install(collector));
-                    // A statusLine anterior encadeada foi desinstalada (ex.: TrafficMonitor): deixa de referenciá-la.
-                    else if (ClaudeIntegrationInstaller.IsInstalled() && ClaudeIntegrationInstaller.HasBrokenOriginal())
-                        Log("statusLine anterior removida do encadeamento: " + ClaudeIntegrationInstaller.Install(collector));
+                    bool Enabled() => s.ClaudeEnabled && !s.ClaudeIntegrationDeclined;
+                    if (Enabled() && Directory.Exists(ClaudeIntegrationInstaller.ClaudeConfigDir()))
+                    {
+                        var status = ClaudeIntegrationInstaller.Status();
+                        if ((!packaged || status != ClaudeIntegrationInstaller.IntegrationStatus.Missing)
+                            && (status != ClaudeIntegrationInstaller.IntegrationStatus.Installed || ClaudeIntegrationInstaller.HasBrokenOriginal()))
+                            Log(global::WinStatusBar.Services.Localization.T("Claude Code detectado: ") + ClaudeIntegrationInstaller.Install(collector, Enabled));
+                    }
                 }
                 catch (Exception ex) { Log(global::WinStatusBar.Services.Localization.T("Integração automática do Claude: ") + ex.Message); }
                 await Task.Delay(TimeSpan.FromMinutes(10));
@@ -435,35 +450,48 @@ public partial class App : Application
     }
 
     private static readonly Lock StartupGate = new();
-    /// <summary>Último valor de "Iniciar com o Windows" já mandado conferir (null: ainda nenhum).</summary>
-    private bool? _startupSynced;
+    private bool? _startupRequested;
+    private int _startupRevision;
+    internal bool StartupPending { get; private set; }
+    internal bool? StartupActual { get; private set; }
 
-    /// <summary>
-    /// Confere a inicialização automática fora da thread da interface (a consulta abre o schtasks.exe e espera por ele):
-    /// uma vez ao abrir e, depois, só quando a opção muda. Antes rodava na thread da interface a cada ajuste aplicado.
-    /// </summary>
+    // Distingue a preferência já enviada do estado efetivamente confirmado pelo Windows.
+    // Uma alteração de tema não repete consultas. O botão de nova tentativa ignora a deduplicação.
     private void QueueStartupSync()
     {
         bool wanted = Settings.Current.StartWithWindows;
-        if (_startupSynced == wanted) return;
-        _startupSynced = wanted;
-        _ = Task.Run(SyncStartup);
+        if (_startupRequested == wanted) return;
+        RequestStartupSync(explicitChange: false);
     }
 
-    private void SyncStartup()
+    internal async void RequestStartupSync(bool explicitChange = true)
     {
-        // Apenas na instalação (fora de ambientes virtualizados) e quando o usuário altera a opção.
-        // Uma conferência por vez; cada uma lê a opção na hora, então a última a rodar deixa o estado final certo.
-        lock (StartupGate)
+        bool wanted = Settings.Current.StartWithWindows;
+        _startupRequested = wanted;
+        int revision = Interlocked.Increment(ref _startupRevision);
+        StartupPending = true;
+        StartupActual = null;
+        _settingsWindow?.RefreshStartupStatus();
+        bool? actual = null;
+        try
         {
-            try
+            actual = await Task.Run<bool?>(() =>
             {
-                bool installed = PackageContext.IsPackaged || AppContext.BaseDirectory.StartsWith(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs"), StringComparison.OrdinalIgnoreCase);
-                if (installed && StartupService.IsEnabled() != Settings.Current.StartWithWindows)
-                    StartupService.Set(Settings.Current.StartWithWindows, ExePath);
-            }
-            catch (Exception ex) { Log(global::WinStatusBar.Services.Localization.T("Inicialização automática: ") + ex.Message); }
+                lock (StartupGate)
+                {
+                    if (revision != Volatile.Read(ref _startupRevision)) return null;
+                    bool installed = PackageContext.IsPackaged || AppContext.BaseDirectory.StartsWith(
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs") + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase);
+                    return installed ? StartupService.Synchronize(wanted, ExePath, explicitChange) : null;
+                }
+            });
         }
+        catch (Exception ex) { Log(global::WinStatusBar.Services.Localization.T("Inicialização automática: ") + ex.Message); }
+        if (revision != _startupRevision) return;
+        StartupActual = actual;
+        StartupPending = false;
+        _settingsWindow?.RefreshStartupStatus();
     }
 
     public void UpdateTheme()
@@ -484,42 +512,60 @@ public partial class App : Application
     }
 
     /// <summary>Cria uma barra por monitor conforme as configurações (principal ou todos).</summary>
-    public void RebuildBars()
-    {
-        var monitors = GetMonitors();
-        var wanted = Settings.Current.Monitors == MonitorMode.All ? monitors.Select(m => m.Device).ToList()
-            : monitors.Where(m => m.IsPrimary).Select(m => m.Device).Take(1).ToList();
-        if (wanted.Count == 0 && monitors.Count > 0) wanted.Add(monitors[0].Device);
+    public void RebuildBars() => RebuildBars(GetMonitors());
 
-        foreach (var bar in _bars.Where(b => !wanted.Contains(b.MonitorDevice)).ToList())
+    private void RebuildBars(IReadOnlyList<MonitorInfo> monitors)
+    {
+        if (_exiting) return;
+        var wanted = WindowLifetime.Wanted(monitors, Settings.Current.Monitors == MonitorMode.All);
+        if (wanted is null)
         {
+            _lastMonitorKey = string.Empty;
+            ScheduleDisplayCheck();
+            return;
+        }
+        bool reposition = _lastMonitorKey != MonitorKey(monitors);
+        // Não destruir as barras que continuam presentes, nem a conversa aberta nelas.
+        foreach (var bar in _bars.ToList())
+        {
+            if (wanted.Contains(bar.MonitorDevice))
+            {
+                if (reposition) bar.RefreshMonitor(monitors.First(m => m.Device == bar.MonitorDevice));
+                continue;
+            }
             _bars.Remove(bar);
             bar.CloseBar();
         }
         foreach (var device in wanted.Where(d => _bars.All(b => b.MonitorDevice != d)))
         {
             var bar = new BarWindow(Hub, Settings, device);
-            bar.DisplayChanged += (_, _) => { _displayDebounce?.Stop(); _displayDebounce?.Start(); };
+            bar.DisplayChanged += (_, _) => ScheduleDisplayCheck();
             _bars.Add(bar);
             bar.ShowBar();
         }
+        _lastMonitorKey = MonitorKey(monitors);
     }
 
     private string _lastMonitorKey = string.Empty;
 
     /// <summary>O que identifica o arranjo de telas: dispositivo, principal, área e escala de cada monitor.</summary>
     private static string MonitorKey(IEnumerable<MonitorInfo> monitors) =>
-        string.Join("|", monitors.Select(m => $"{m.Device}:{m.IsPrimary}:{m.Bounds}:{m.Dpi}"));
+        string.Join("|", monitors.OrderBy(m => m.Device).Select(m => $"{m.Device}:{m.IsPrimary}:{m.Bounds}:{m.Dpi}"));
+
+    private void ScheduleDisplayCheck()
+    {
+        if (_exiting) return;
+        _displayDebounce?.Stop();
+        _displayDebounce?.Start();
+    }
 
     private void RebuildBarsIfMonitorsChanged()
     {
-        FrameClock.RefreshDisplays();
-        string key = MonitorKey(GetMonitors());
-        if (key == _lastMonitorKey) return;
-        _lastMonitorKey = key;
-        // Monitor principal pode ter mudado: realoca as barras.
-        foreach (var b in _bars.ToList()) { _bars.Remove(b); b.CloseBar(); }
-        RebuildBars();
+        if (_exiting) return;
+        var monitors = GetMonitors();
+        if (monitors.Count > 0) FrameClock.RefreshDisplays();
+        if (monitors.Count > 0 && MonitorKey(monitors) != _lastMonitorKey) IconService.ClearThemeCache();
+        RebuildBars(monitors);
     }
 
     /// <summary>Atalho global da barra de comando (padrão Alt+Espaço): abre a caixa já com o cursor nela.</summary>
@@ -732,18 +778,16 @@ public partial class App : Application
     {
         try
         {
+            string line = global::WinStatusBar.Core.Clip.SecretMask.ForLog(message);
+            Debug.WriteLine(line);
             lock (LogGate)
             {
                 Directory.CreateDirectory(SettingsService.DataDir);
                 var path = SettingsService.LogPath;
                 if (File.Exists(path) && new FileInfo(path).Length > 1024 * 1024) File.Move(path, path + ".old", overwrite: true);
-                // Chaves e tokens (sk-…, ghp_…, AIza…, chaves privadas) nunca vão inteiros para o registro.
-                string line = global::WinStatusBar.Core.Clip.SecretMask.Mask(message);
                 File.AppendAllText(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}");
             }
         }
         catch { }
-        Debug.WriteLine(message);
     }
 }
-

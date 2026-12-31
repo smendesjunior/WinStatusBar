@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Collections.ObjectModel;
 using WinStatusBar.ViewModels;
 using System.Text;
-using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -24,6 +23,7 @@ public sealed partial class SettingsWindow : Window
 {
     private readonly App _app;
     private int _displayedRevision;
+    private readonly HashSet<object> _dirtyControls = new();
     private readonly List<Action> _restoreControls = new();
     private bool _loading = true; // eventos ValueChanged disparam durante o InitializeComponent: ignora até carregar
 
@@ -77,6 +77,7 @@ public sealed partial class SettingsWindow : Window
         LoadValues();
         _loading = true;
         BuildExtraSettings();
+        LocalDiagnostics.Content = Localization.T("Mostrar relatório completo somente neste PC");
         BuildTopics();
         BuildSettingsIndex();
         _loading = false;
@@ -89,7 +90,8 @@ public sealed partial class SettingsWindow : Window
         _statusTimer.Tick += (_, _) => { if (_visiblePage == "gpu") { UpdateSensorStatus(); UpdateHardwareSensorsStatus(); } if (_visiblePage == "ai") UpdateClaudeQuotaText(); };
         _statusTimer.Start();
         _app.Hub.CpuSampled += RefreshHardwareChoices;
-        Closed += (_, _) => { _app.Hub.CpuSampled -= RefreshHardwareChoices; FlushPendingSave(); _saveTimer.Stop(); _statusTimer.Stop(); };
+        _app.Settings.Changed += OnPreferencesChanged;
+        Closed += (_, _) => { _app.Settings.Changed -= OnPreferencesChanged; _app.Hub.CpuSampled -= RefreshHardwareChoices; FlushPendingSave(); _saveTimer.Stop(); _statusTimer.Stop(); };
         AppWindow.Closing += (_, e) => { if (_closingForExit) return; e.Cancel = true; HideForReuse(); };
     }
 
@@ -106,6 +108,11 @@ public sealed partial class SettingsWindow : Window
     /// </summary>
     private void HideForReuse()
     {
+        CancelHotkeyRecording();
+        ResetDiagnostics();
+        _releaseChangelog?.Invoke();
+        _navigationRevision++;
+        _locationMarker.Visibility = Visibility.Collapsed;
         FlushPendingSave();
         _statusTimer.Stop();
         _app.Hub.CpuSampled -= RefreshHardwareChoices;
@@ -160,9 +167,34 @@ public sealed partial class SettingsWindow : Window
 
     private static string? Tag(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string;
 
+    // Preferências também editáveis pela barra. Não descarta uma edição ainda não confirmada.
+    private void OnPreferencesChanged(object? sender, EventArgs args) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (_loading || !AppWindow.IsVisible || _displayedRevision != _app.Settings.RestoreRevision) return;
+        _loading = true;
+        try
+        {
+            if (!_dirtyControls.Contains(QuotaModeBox) && Tag(QuotaModeBox) != S.QuotaMode.ToString())
+                Select(QuotaModeBox, S.QuotaMode.ToString());
+            if (!_dirtyControls.Contains(PinnedBox) && Tag(PinnedBox) != (S.PinnedSession ?? "auto"))
+            {
+                string key = S.PinnedSession ?? "auto";
+                if (!PinnedBox.Items.OfType<ComboBoxItem>().Any(item => (string)item.Tag == key))
+                    PinnedBox.Items.Add(new ComboBoxItem { Content = Localization.T("Sessão escolhida na barra"), Tag = key });
+                Select(PinnedBox, key);
+            }
+            if ((!_dirtyControls.Contains(GpuBox) && Tag(GpuBox) != (S.GpuAdapter ?? ""))
+                || (!_dirtyControls.Contains(NetworkBox) && Tag(NetworkBox) != (S.NetworkInterface ?? "")))
+                RefreshHardwareChoices(loadSettings: true);
+            UpdateCloudWarning();
+        }
+        finally { _loading = false; }
+    });
+
     private void LoadValues()
     {
         _loading = true;
+        _dirtyControls.Clear();
         var s = S;
         Select(ThemeBox, s.Theme.ToString());
         Select(BackdropBox, s.Backdrop.ToString());
@@ -173,11 +205,11 @@ public sealed partial class SettingsWindow : Window
         foreach (var key in s.ModuleOrder)
         {
             var option = new ModuleOption { Key = key, Title = AppSettings.ModuleNames[key], IsShown = !s.HiddenModules.Contains(key) };
-            option.PropertyChanged += (_, _) => Save();
+            option.PropertyChanged += (_, _) => Save(ModulesList);
             _modules.Add(option);
         }
 
-        StartupSwitch.IsOn = s.StartWithWindows;
+        RefreshStartupStatus();
         Select(MonitorBox, s.Monitors.ToString());
         MetricsInterval.Value = s.MetricsIntervalMs / 1000.0;
         GpuInterval.Value = s.GpuIntervalMs / 1000.0;
@@ -193,17 +225,7 @@ public sealed partial class SettingsWindow : Window
         ShowTaskSwitch.IsOn = s.ShowTask;
         PrivacySwitch.IsOn = s.PrivacyMode;
         SelectInterval(CodexIntervalBox, s.CodexQuotaIntervalMin);
-        PinnedBox.Items.Clear();
-        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Automático (prioridade e atividade recente)"), Tag = "auto" });
-        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Codex"), Tag = "codex" });
-        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Claude Code"), Tag = "claude" });
-        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("IA local"), Tag = "local" });
-        PinnedBox.Items.Add(new ComboBoxItem { Content = "Lenovo Qira", Tag = "qira" });
-        foreach (var session in _app.Hub.Activity.AllSessions())
-            PinnedBox.Items.Add(new ComboBoxItem { Content = s.PrivacyMode ? global::WinStatusBar.Services.Localization.F("{0}: sessão ({1})", new object?[] {session.DisplayAgent,session.State.ToPt()}) : $"{session.DisplayAgent}: {Formatters.Truncate(session.DisplayTitle, 50)}", Tag = session.Id });
-        if (!string.IsNullOrEmpty(s.PinnedSession) && !PinnedBox.Items.OfType<ComboBoxItem>().Any(i => (string)i.Tag == s.PinnedSession))
-            PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Sessão escolhida anteriormente (sem atividade recente)"), Tag = s.PinnedSession });
-        Select(PinnedBox, s.PinnedSession ?? "auto");
+        FillPinnedSessions(s);
         UpdateClaudeIntegrationText();
 
         RefreshHardwareChoices(loadSettings: true);
@@ -215,6 +237,27 @@ public sealed partial class SettingsWindow : Window
         UpdateDependentControls();
         _persistentSensorEnabled = SensorPermissionTask.IsEnabled();
         UpdateSensorStatus();
+    }
+
+    private void OnStartupRetry(object sender, RoutedEventArgs e) => _app.RequestStartupSync();
+
+    internal void RefreshStartupStatus()
+    {
+        bool pending = _app.StartupPending;
+        bool? actual = _app.StartupActual;
+        bool wanted = S.StartWithWindows;
+        bool loading = _loading;
+        _loading = true;
+        try
+        {
+            if (!_dirtyControls.Contains(StartupSwitch)) StartupSwitch.IsOn = actual ?? wanted;
+            StartupStatus.Text = Localization.T(pending ? "Conferindo a inicialização no Windows…"
+                : actual is null ? "Não foi possível confirmar o estado da inicialização."
+                : actual.Value ? "Inicialização ativada no Windows." : "Inicialização desativada no Windows.");
+            StartupRetry.Visibility = !pending && actual != wanted ? Visibility.Visible : Visibility.Collapsed;
+            StartupRetry.Content = Localization.T(wanted ? "Tentar ativar no Windows" : "Tentar desativar no Windows");
+        }
+        finally { _loading = loading; }
     }
 
     private void RefreshHardwareChoices() => RefreshHardwareChoices(loadSettings: false);
@@ -229,19 +272,20 @@ public sealed partial class SettingsWindow : Window
         {
             if (loadSettings || !_listedGpus.SequenceEqual(gpus))
             {
-                string preferred = loadSettings ? _app.Settings.Current.GpuAdapter ?? "" : Tag(GpuBox) ?? "";
+                string preferred = loadSettings && !_dirtyControls.Contains(GpuBox) ? _app.Settings.Current.GpuAdapter ?? "" : Tag(GpuBox) ?? "";
+                preferred = GpuMetricsProvider.ResolvePreference(gpus, preferred);
                 _listedGpus = gpus.ToArray();
                 GpuBox.Items.Clear();
                 GpuBox.Items.Add(new ComboBoxItem { Content = Localization.T("Automático (preferir GPU dedicada)"), Tag = "" });
                 foreach (var a in gpus)
-                    GpuBox.Items.Add(new ComboBoxItem { Content = $"{a.Name} — {Formatters.Gb(a.DedicatedVideoMemory)} GB dedicada{(a.IsIntegrated ? " (integrada)" : "")}", Tag = a.Name });
-                if (preferred.Length > 0 && !gpus.Any(a => a.Name.Equals(preferred, StringComparison.OrdinalIgnoreCase)))
+                    GpuBox.Items.Add(new ComboBoxItem { Content = $"{a.DisplayName(gpus)} — {Formatters.Gb(a.DedicatedVideoMemory)} GB dedicada{(a.IsIntegrated ? " (integrada)" : "")}", Tag = a.SelectionKey });
+                if (preferred.Length > 0 && !gpus.Any(a => a.SelectionKey.Equals(preferred, StringComparison.OrdinalIgnoreCase)))
                     GpuBox.Items.Add(new ComboBoxItem { Content = preferred + " — indisponível", Tag = preferred, IsEnabled = false });
                 Select(GpuBox, preferred);
             }
             if (loadSettings || !_listedNetworks.SequenceEqual(networks))
             {
-                string preferred = loadSettings ? _app.Settings.Current.NetworkInterface ?? "" : Tag(NetworkBox) ?? "";
+                string preferred = loadSettings && !_dirtyControls.Contains(NetworkBox) ? _app.Settings.Current.NetworkInterface ?? "" : Tag(NetworkBox) ?? "";
                 _listedNetworks = networks.ToArray();
                 NetworkBox.Items.Clear();
                 NetworkBox.Items.Add(new ComboBoxItem { Content = Localization.T("Automático · conexões ativas"), Tag = "" });
@@ -261,11 +305,14 @@ public sealed partial class SettingsWindow : Window
 
     private void UpdateClaudeIntegrationText()
     {
-        bool installed = ClaudeIntegrationInstaller.IsInstalled();
-        ClaudeIntegrationText.Text = installed
-            ? global::WinStatusBar.Services.Localization.T("Atividade das sessões: integração configurada. Isso não confirma o recebimento das cotas; veja a consulta da conta acima.")
-            : global::WinStatusBar.Services.Localization.T("Atividade das sessões: integração não configurada. As cotas da conta podem funcionar independentemente desta opção.");
-        RemoveClaudeButton.IsEnabled = installed;
+        var integration = ClaudeIntegrationInstaller.Status();
+        ClaudeIntegrationText.Text = integration switch
+        {
+            ClaudeIntegrationInstaller.IntegrationStatus.Installed => global::WinStatusBar.Services.Localization.T("Atividade das sessões: integração configurada. Isso não confirma o recebimento das cotas; veja a consulta da conta acima."),
+            ClaudeIntegrationInstaller.IntegrationStatus.Partial => "Integração incompleta. Instale novamente para reparar os hooks e a linha de status.",
+            _ => global::WinStatusBar.Services.Localization.T("Atividade das sessões: integração não configurada. As cotas da conta podem funcionar independentemente desta opção.")
+        };
+        RemoveClaudeButton.IsEnabled = integration != ClaudeIntegrationInstaller.IntegrationStatus.Missing;
         UpdateClaudeQuotaText();
     }
 
@@ -372,9 +419,25 @@ public sealed partial class SettingsWindow : Window
         if (_persistentSensorEnabled) SensorAccessText.Text = global::WinStatusBar.Services.Localization.T("Autorização permanente ativa. A leitura continua após reiniciar o app ou o Windows, sem elevar a barra inteira.");
     }
 
-    private void QueueSave()
+    private void FillPinnedSessions(AppSettings s)
+    {
+        PinnedBox.Items.Clear();
+        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Automático (prioridade e atividade recente)"), Tag = "auto" });
+        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Codex"), Tag = "codex" });
+        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Claude Code"), Tag = "claude" });
+        PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("IA local"), Tag = "local" });
+        PinnedBox.Items.Add(new ComboBoxItem { Content = "Lenovo Qira", Tag = "qira" });
+        foreach (var session in _app.Hub.Activity.AllSessions())
+            PinnedBox.Items.Add(new ComboBoxItem { Content = s.PrivacyMode ? global::WinStatusBar.Services.Localization.F("{0}: sessão ({1})", new object?[] {ActivityPrivacy.Session(session, true).Agent,session.State.ToPt()}) : $"{session.DisplayAgent}: {Formatters.Truncate(session.DisplayTitle, 50)}", Tag = session.Id });
+        if (!string.IsNullOrEmpty(s.PinnedSession) && !PinnedBox.Items.OfType<ComboBoxItem>().Any(i => (string)i.Tag == s.PinnedSession))
+            PinnedBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Sessão escolhida anteriormente (sem atividade recente)"), Tag = s.PinnedSession });
+        Select(PinnedBox, s.PinnedSession ?? "auto");
+    }
+
+    private void QueueSave(object sender)
     {
         if (_loading || _saveTimer is null) return;
+        _dirtyControls.Add(sender);
         UpdateDependentControls();
         SaveStatusIcon.Glyph = "\uE895";
         SaveStatusText.Text = global::WinStatusBar.Services.Localization.T("Aplicando alteração…");
@@ -387,9 +450,11 @@ public sealed partial class SettingsWindow : Window
         if (_saveTimer?.IsRunning == true) { _saveTimer.Stop(); Save(); }
     }
 
-    private void Save(bool updatePinned = false)
+    private void Save(object? sender = null)
     {
         if (_loading) return;
+        if (sender is not null) _dirtyControls.Add(sender);
+        if (_dirtyControls.Count == 0) return;
         _saveTimer?.Stop();
         if (double.IsNaN(MetricsInterval.Value) || double.IsNaN(GpuInterval.Value))
         {
@@ -397,51 +462,57 @@ public sealed partial class SettingsWindow : Window
             SaveStatusText.Text = global::WinStatusBar.Services.Localization.T("Preencha os intervalos com um número válido para salvar.");
             return;
         }
-        var s = JsonSerializer.Deserialize(JsonSerializer.Serialize(S, AppSettingsContext.Default.AppSettings), AppSettingsContext.Default.AppSettings)!;
-        s.Theme = Enum.Parse<ThemeMode>(Tag(ThemeBox) ?? "System");
-        s.Backdrop = Enum.Parse<BackdropKind>(Tag(BackdropBox) ?? "MicaAlt");
-        s.TintOpacity = TintSlider.Value / 100.0;
-        s.Scale = ScaleSlider.Value / 100.0;
-        s.ModuleOrder = _modules.Select(m => m.Key).ToList();
-        s.HiddenModules = _modules.Where(m => m.IsShown != true).Select(m => m.Key).ToHashSet();
-
-        s.StartWithWindows = StartupSwitch.IsOn;
-        s.Monitors = Enum.Parse<MonitorMode>(Tag(MonitorBox) ?? "Primary");
-        if (!double.IsNaN(MetricsInterval.Value)) s.MetricsIntervalMs = (int)Math.Round(MetricsInterval.Value * 1000);
-        if (!double.IsNaN(GpuInterval.Value)) s.GpuIntervalMs = (int)Math.Round(GpuInterval.Value * 1000);
-        s.Fullscreen = Enum.Parse<FullscreenBehavior>(Tag(FullscreenBox) ?? "HideBehind");
-        s.NetworkInterface = string.IsNullOrEmpty(Tag(NetworkBox)) ? null : Tag(NetworkBox);
-        s.Notifications = NotificationsSwitch.IsOn;
-
-        s.CodexEnabled = CodexSwitch.IsOn;
-        s.ClaudeEnabled = ClaudeSwitch.IsOn;
-        s.LocalEnabled = LocalSwitch.IsOn;
-        s.ChatActivityEnabled = ChatActivitySwitch.IsOn;
-        s.LocalServerProcesses = LocalProcessesBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-        s.QuotaMode = Enum.Parse<QuotaDisplay>(Tag(QuotaModeBox) ?? "Remaining");
-        s.ShowTask = ShowTaskSwitch.IsOn;
-        s.PrivacyMode = PrivacySwitch.IsOn;
-        if (updatePinned) s.PinnedSession = Tag(PinnedBox) ?? "auto";
-        s.CodexQuotaIntervalMin = IntervalOf(CodexIntervalBox);
-        s.ClaudeQuotaIntervalMin = s.CodexQuotaIntervalMin; // uma escolha para todas as IAs
-
-        s.GpuAdapter = string.IsNullOrEmpty(Tag(GpuBox)) ? null : Tag(GpuBox);
-        s.GpuPercent = Enum.Parse<GpuPercentMode>(Tag(GpuPercentBox) ?? "Vram");
-        s.ShowSharedGpuMemory = SharedGpuSwitch.IsOn;
-        s.GpuUtilization = GpuUtilSwitch.IsOn;
-        s.ShowTemperatures = TemperaturesSwitch.IsOn;
-
         try
         {
-            if (!_app.Settings.TrySaveWindow(_displayedRevision, s)) return;
+            if (!_app.Settings.TryChangeWindow(_displayedRevision, s =>
+            {
+                if (_dirtyControls.Contains(ThemeBox)) s.Theme = Enum.Parse<ThemeMode>(Tag(ThemeBox) ?? "System");
+                if (_dirtyControls.Contains(BackdropBox)) s.Backdrop = Enum.Parse<BackdropKind>(Tag(BackdropBox) ?? "MicaAlt");
+                if (_dirtyControls.Contains(TintSlider)) s.TintOpacity = TintSlider.Value / 100.0;
+                if (_dirtyControls.Contains(ScaleSlider)) s.Scale = ScaleSlider.Value / 100.0;
+                if (_dirtyControls.Contains(ModulesList)) s.ModuleOrder = _modules.Select(m => m.Key).ToList();
+                if (_dirtyControls.Contains(ModulesList)) s.HiddenModules = _modules.Where(m => m.IsShown != true).Select(m => m.Key).ToHashSet();
+                if (_dirtyControls.Contains(StartupSwitch)) s.StartWithWindows = StartupSwitch.IsOn;
+                if (_dirtyControls.Contains(MonitorBox)) s.Monitors = Enum.Parse<MonitorMode>(Tag(MonitorBox) ?? "Primary");
+                if (_dirtyControls.Contains(MetricsInterval)) s.MetricsIntervalMs = (int)Math.Round(MetricsInterval.Value * 1000);
+                if (_dirtyControls.Contains(GpuInterval)) s.GpuIntervalMs = (int)Math.Round(GpuInterval.Value * 1000);
+                if (_dirtyControls.Contains(FullscreenBox)) s.Fullscreen = Enum.Parse<FullscreenBehavior>(Tag(FullscreenBox) ?? "HideBehind");
+                if (_dirtyControls.Contains(NetworkBox)) s.NetworkInterface = string.IsNullOrEmpty(Tag(NetworkBox)) ? null : Tag(NetworkBox);
+                if (_dirtyControls.Contains(NotificationsSwitch)) s.Notifications = NotificationsSwitch.IsOn;
+                if (_dirtyControls.Contains(CodexSwitch)) s.CodexEnabled = CodexSwitch.IsOn;
+                if (_dirtyControls.Contains(ClaudeSwitch)) s.ClaudeEnabled = ClaudeSwitch.IsOn;
+                if (_dirtyControls.Contains(LocalSwitch)) s.LocalEnabled = LocalSwitch.IsOn;
+                if (_dirtyControls.Contains(ChatActivitySwitch)) s.ChatActivityEnabled = ChatActivitySwitch.IsOn;
+                if (_dirtyControls.Contains(LocalProcessesBox)) s.LocalServerProcesses = LocalProcessesBox.Text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+                if (_dirtyControls.Contains(QuotaModeBox)) s.QuotaMode = Enum.Parse<QuotaDisplay>(Tag(QuotaModeBox) ?? "Remaining");
+                if (_dirtyControls.Contains(ShowTaskSwitch)) s.ShowTask = ShowTaskSwitch.IsOn;
+                if (_dirtyControls.Contains(PrivacySwitch)) s.PrivacyMode = PrivacySwitch.IsOn;
+                if (_dirtyControls.Contains(PinnedBox)) s.PinnedSession = Tag(PinnedBox) ?? "auto";
+                if (_dirtyControls.Contains(CodexIntervalBox)) s.CodexQuotaIntervalMin = IntervalOf(CodexIntervalBox);
+                if (_dirtyControls.Contains(CodexIntervalBox)) s.ClaudeQuotaIntervalMin = s.CodexQuotaIntervalMin; // uma escolha para todas as IAs
+                if (_dirtyControls.Contains(GpuBox)) s.GpuAdapter = string.IsNullOrEmpty(Tag(GpuBox)) ? null : Tag(GpuBox);
+                if (_dirtyControls.Contains(GpuPercentBox)) s.GpuPercent = Enum.Parse<GpuPercentMode>(Tag(GpuPercentBox) ?? "Vram");
+                if (_dirtyControls.Contains(SharedGpuSwitch)) s.ShowSharedGpuMemory = SharedGpuSwitch.IsOn;
+                if (_dirtyControls.Contains(GpuUtilSwitch)) s.GpuUtilization = GpuUtilSwitch.IsOn;
+                if (_dirtyControls.Contains(TemperaturesSwitch)) s.ShowTemperatures = TemperaturesSwitch.IsOn;
+            })) return;
+            bool startupChanged = _dirtyControls.Contains(StartupSwitch);
+            bool privacyChanged = _dirtyControls.Contains(PrivacySwitch);
+            _dirtyControls.Clear();
+            if (startupChanged) _app.RequestStartupSync();
+            if (privacyChanged)
+            {
+                _loading = true;
+                try { FillPinnedSessions(_app.Settings.Current); }
+                finally { _loading = false; }
+            }
             _app.ApplySettings();
             Root.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
-        UpdateCaptionTheme();
+            UpdateCaptionTheme();
             UpdateDependentControls();
             SaveStatusIcon.Glyph = "\uE73E";
             SaveStatusText.Text = global::WinStatusBar.Services.Localization.F("Alterações salvas · {0:HH:mm}", new object?[] {DateTime.Now});
-            if (StartupService.IsEnabled() != s.StartWithWindows)
-                SaveStatusText.Text = global::WinStatusBar.Services.Localization.T("Preferências salvas, mas não foi possível atualizar a inicialização do Windows.");
+            UpdateCloudWarning();
         }
         catch (Exception ex)
         {
@@ -453,14 +524,14 @@ public sealed partial class SettingsWindow : Window
 
     private void OnChanged(object sender, RoutedEventArgs e)
     {
-        Save();
-        if (!_loading && ReferenceEquals(sender, PrivacySwitch)) LoadValues();
+        Save(ReferenceEquals(sender, LocalProcessesBox) ? null : sender);
+        if (!_loading && _dirtyControls.Count == 0 && ReferenceEquals(sender, PrivacySwitch)) LoadValues();
     }
-    private void OnChanged(object sender, SelectionChangedEventArgs e) => Save(ReferenceEquals(sender, PinnedBox));
-    private void OnSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e) => QueueSave();
-    private void OnNumberChanged(NumberBox sender, NumberBoxValueChangedEventArgs args) => QueueSave();
-    private void OnModulesReordered(ListViewBase sender, DragItemsCompletedEventArgs args) { Save(); }
-    private void OnLocalProcessesChanged(object sender, TextChangedEventArgs args) => QueueSave();
+    private void OnChanged(object sender, SelectionChangedEventArgs e) => Save(sender);
+    private void OnSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e) => QueueSave(sender);
+    private void OnNumberChanged(NumberBox sender, NumberBoxValueChangedEventArgs args) => QueueSave(sender);
+    private void OnModulesReordered(ListViewBase sender, DragItemsCompletedEventArgs args) { Save(ModulesList); }
+    private void OnLocalProcessesChanged(object sender, TextChangedEventArgs args) => QueueSave(sender);
 
     private void OnModuleDragStarting(UIElement sender, DragStartingEventArgs e)
     {
@@ -500,7 +571,7 @@ public sealed partial class SettingsWindow : Window
         int from = _modules.IndexOf(_draggedModule);
         int destination = _modules.IndexOf(target) + (e.GetPosition(row).Y >= row.ActualHeight / 2 ? 1 : 0);
         if (from < destination) destination--;
-        if (from != destination) { _modules.Move(from, destination); Save(); }
+        if (from != destination) { _modules.Move(from, destination); Save(ModulesList); }
         e.AcceptedOperation = DataPackageOperation.Move;
         e.Handled = true;
         ClearModuleDrag();
@@ -559,6 +630,8 @@ public sealed partial class SettingsWindow : Window
     private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (_loading || args.SelectedItem is not NavigationViewItem item || item.Tag is not string tag) return;
+        CancelHotkeyRecording();
+        ResetDiagnostics();
         FlushPendingSave();
         _navigationRevision++;
         _locationMarker.Visibility = Visibility.Collapsed;
@@ -596,8 +669,10 @@ public sealed partial class SettingsWindow : Window
     private void OnRemoveClaude(object sender, RoutedEventArgs e)
     {
         // Remoção explícita: a barra não reinstala a integração sozinha depois disso.
-        try { ClaudeIntegrationInstaller.Uninstall(); S.ClaudeIntegrationDeclined = true; _app.Settings.Save(); UpdateClaudeIntegrationText(); }
-        catch (Exception ex) { ClaudeIntegrationText.Text = "Falha: " + ex.Message; }
+        bool declined = S.ClaudeIntegrationDeclined;
+        S.ClaudeIntegrationDeclined = true;
+        try { ClaudeIntegrationInstaller.Uninstall(); _app.Settings.Save(); UpdateClaudeIntegrationText(); }
+        catch (Exception ex) { S.ClaudeIntegrationDeclined = declined; ClaudeIntegrationText.Text = "Falha: " + ex.Message; }
     }
 
     private async void OnEnableSensors(object sender, RoutedEventArgs e) => await ChangeSensorPermissionAsync(true);
@@ -613,10 +688,13 @@ public sealed partial class SettingsWindow : Window
             if (!File.Exists(helper)) throw new FileNotFoundException(global::WinStatusBar.Services.Localization.T("Componente de sensores ausente no pacote do WinStatusBar."));
             var info = new ProcessStartInfo(helper) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
             info.ArgumentList.Add(enable ? "--enable" : "--disable");
+            info.ArgumentList.Add(SensorPermissionTask.CurrentSid);
             using var process = Process.Start(info);
             if (process is null) return;
             await process.WaitForExitAsync();
             _persistentSensorEnabled = SensorPermissionTask.IsEnabled();
+            if (process.ExitCode == SensorPermissionTask.DifferentAccount)
+            { SensorAccessText.Text = Localization.T(SensorPermissionTask.AccountMessage); return; }
             if (process.ExitCode != 0 || _persistentSensorEnabled != enable)
             { SensorAccessText.Text = global::WinStatusBar.Services.Localization.T("O Windows não concluiu a alteração da autorização. Nenhuma proteção do sistema foi desativada."); return; }
             await _app.Hub.RefreshTemperaturesAsync();
@@ -631,16 +709,41 @@ public sealed partial class SettingsWindow : Window
 
     private void OnRefreshDiagnostics(object sender, RoutedEventArgs e) => RefreshDiagnostics();
 
+    private string _supportPreview = "";
+
     private void OnCopyDiagnostics(object sender, RoutedEventArgs e)
     {
+        if (LocalDiagnostics.IsChecked == true || _supportPreview.Length == 0) return;
         var dp = new DataPackage();
-        dp.SetText(DiagnosticsText.Text);
+        dp.SetText(_supportPreview);
         Clipboard.SetContent(dp);
     }
 
-    private void RefreshDiagnostics() => DiagnosticsText.Text = BuildDiagnostics(_app);
+    private void ResetDiagnostics()
+    {
+        if (LocalDiagnostics.IsChecked != true) return;
+        LocalDiagnostics.IsChecked = false;
+        RefreshDiagnostics();
+    }
 
-    public static string BuildDiagnostics(App app)
+    private void RefreshDiagnostics()
+    {
+        bool local = LocalDiagnostics.IsChecked == true;
+        CopyDiagnostics.IsEnabled = !local;
+        _supportPreview = local ? "" : BuildDiagnostics(_app);
+        DiagnosticsText.Text = local ? BuildDiagnostics(_app, true) : _supportPreview;
+    }
+
+    public static string BuildDiagnostics(App app, bool local = false)
+    {
+        var summary = SupportInfo().Preview(local, () => BuildLocalDiagnostics(app));
+        if (local) return summary;
+        using var process = Process.GetCurrentProcess();
+        return summary + $"\nAppBar × {app.Bars.Count()}\nCPU {process.TotalProcessorTime.TotalSeconds:0.0} s · " +
+            $"{process.PrivateMemorySize64 / 1048576.0:0} MB · {app.Hub.LastCycleCost.TotalMilliseconds:0.0} ms";
+    }
+
+    private static string BuildLocalDiagnostics(App app)
     {
         var hub = app.Hub;
         var sb = new StringBuilder();
@@ -653,7 +756,7 @@ public sealed partial class SettingsWindow : Window
         // Resumo do que foi detectado automaticamente neste computador (útil ao instalar em outros PCs).
         var (codexOk, claudeOk, localOk) = hub.InstalledAgents();
         sb.AppendLine(global::WinStatusBar.Services.Localization.T("— Detecção deste PC"));
-        sb.AppendLine(global::WinStatusBar.Services.Localization.F("  CPU: {0} · frequência atual {1}", new object?[] {hub.LastCpu?.Source ?? "—",(hub.LastCpu?.CurrentGHz is null ? global::WinStatusBar.Services.Localization.T("indisponível (contadores ausentes)") : global::WinStatusBar.Services.Localization.T("disponível"))}));
+        sb.AppendLine(global::WinStatusBar.Services.Localization.F("  CPU: {0} · frequência atual {1}", new object?[] {$"{hub.LastCpu?.Source ?? "—"} / {hub.LastCpu?.FrequencySource ?? "—"}",(hub.LastCpu?.CurrentGHz is null ? global::WinStatusBar.Services.Localization.T("indisponível (contadores ausentes)") : global::WinStatusBar.Services.Localization.T("disponível"))}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  GPU: {0} · contadores de memória {1}", new object?[] {(hub.LastGpu?.Adapter is { } ga ? $"{ga.Name} ({(ga.IsIntegrated ? "integrada — mostra memória compartilhada" : "dedicada")})" : "nenhum adaptador DXGI"),(hub.LastGpu?.DedicatedUsedBytes is null && hub.LastGpu?.SharedUsedBytes is null ? "ausentes" : "presentes")}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Temperatura: CPU {0} · GPU {1}", new object?[] {(hub.LastTemperature?.Cpu is null ? "sem sensor (oculta)" : hub.LastTemperature.CpuSource),(hub.LastTemperature?.Gpu is null ? "sem sensor (oculta)" : "nvidia-smi")}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  IAs: Codex {0} · Claude Code {1} · IA local {2}", new object?[] {(codexOk ? "instalado" : global::WinStatusBar.Services.Localization.T("não encontrado")),(claudeOk ? "instalado" : global::WinStatusBar.Services.Localization.T("não encontrado")),(localOk ? hub.Local.ServerDisplay ?? "instalada (parada)" : global::WinStatusBar.Services.Localization.T("não encontrada"))}));
@@ -666,8 +769,8 @@ public sealed partial class SettingsWindow : Window
         sb.AppendLine();
         sb.AppendLine("— Hardware");
         if (hub.LastTemperature is { } temp) sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Temperaturas: CPU {0} °C · fonte {1} · GPU {2} °C", new object?[] {temp.Cpu?.ToString("0.0") ?? "—",temp.CpuSource,temp.Gpu?.ToString("0.0") ?? "—"}));
-        if (hub.LastCpu is { } c) sb.AppendLine(global::WinStatusBar.Services.Localization.F("  CPU: {0} · {1} · {2} · fonte {3}", new object?[] {c.ProcessorName,Formatters.Percent(c.UsagePercent),Formatters.GHz(c.CurrentGHz),c.Source}));
-        if (hub.LastRam is { } r) sb.AppendLine(global::WinStatusBar.Services.Localization.F("  RAM: {0} · instalada {1} GB · carga {2}%", new object?[] {Formatters.UsedTotal(r.UsedBytes, r.TotalBytes),Formatters.Gb(r.InstalledBytes),r.MemoryLoad}));
+        if (hub.LastCpu is { } c) sb.AppendLine(global::WinStatusBar.Services.Localization.F("  CPU: {0} · {1} · {2} · fonte {3}", new object?[] {c.ProcessorName,Formatters.Percent(c.UsagePercent),Formatters.GHz(c.CurrentGHz),$"{c.Source} / {c.FrequencySource ?? "—"}"}));
+        if (hub.LastRam is { IsValid: true, IsStale: false } r) sb.AppendLine(global::WinStatusBar.Services.Localization.F("  RAM: {0} · instalada {1} GB · carga {2}%", new object?[] {Formatters.UsedTotal(r.UsedBytes, r.TotalBytes),Formatters.Gb(r.InstalledBytes),r.MemoryLoad}));
         if (hub.LastGpu is { } g)
         {
             sb.AppendLine(global::WinStatusBar.Services.Localization.F("  GPU monitorada: {0} ({1}) · dedicada {2} GB · compartilhada {3} GB · uso {4}%", new object?[] {g.Adapter?.Name,g.Adapter?.LuidKey,(g.DedicatedUsedBytes is null ? "—" : Formatters.Gb(g.DedicatedUsedBytes.Value)),(g.SharedUsedBytes is null ? "—" : Formatters.Gb(g.SharedUsedBytes.Value)),(g.UtilizationPercent is null ? "—" : g.UtilizationPercent.Value.ToString("0.0"))}));
@@ -684,7 +787,8 @@ public sealed partial class SettingsWindow : Window
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Consulta da conta: {0} · próxima {1:HH:mm:ss} · erro {2}", new object?[] {hub.Claude.LastQuotaQuery?.ToLocalTime().ToString("HH:mm:ss") ?? "—",hub.Claude.NextQuotaQuery.ToLocalTime(),hub.Claude.LastQuotaError ?? "—"}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Tipo de instalação: {0} · coletor: {1}", new object?[] {(PackageContext.IsPackaged ? "pacote MSIX (Microsoft Store)" : "instalador tradicional"),PackageContext.CollectorPath(AppContext.BaseDirectory)}));
         sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Integração (hooks + statusLine):{0} · {1}", new object?[] {(ClaudeIntegrationInstaller.IsInstalled() ? "instalada" : global::WinStatusBar.Services.Localization.T("não instalada")),ClaudeIntegrationInstaller.SettingsFile}));
-        sb.AppendLine(global::WinStatusBar.Services.Localization.F("  Pipe: {0} · mensagens {1} · último evento {2} · erro {3}", new object?[] {Core.Ipc.PipeNames.Events,hub.Pipe.Received,hub.Claude.LastEventAt?.ToString("HH:mm:ss") ?? "—",hub.Pipe.LastError ?? "—"}));
+        sb.AppendLine($"  Pipe: {Core.Ipc.PipeNames.Events} · recebidas {hub.Pipe.Received} · aceitas {hub.Pipe.Accepted} · rejeitadas {hub.Pipe.Rejected}");
+        sb.AppendLine($"  Último evento {hub.Claude.LastEventAt?.ToString("HH:mm:ss") ?? "—"} · erro atual {hub.Pipe.LastError ?? "—"} · último erro registrado {hub.Pipe.PreviousError ?? "—"}");
         sb.AppendLine($"  Cota: {DescribeQuota(hub.Claude.Quota)}");
         sb.AppendLine();
         sb.AppendLine("— Modelos locais");

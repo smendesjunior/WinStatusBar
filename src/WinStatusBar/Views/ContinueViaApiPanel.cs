@@ -17,6 +17,7 @@ internal static class ContinueViaApiPanel
     /// <param name="close">Chamado ao cancelar ou confirmar: a seção volta ao botão.</param>
     public static FrameworkElement Build(CodexApiResumeService svc, Action close)
     {
+        bool privacy = App.Current.Settings.Current.PrivacyMode;
         var root = new StackPanel { Spacing = 8, Width = Width };
         var release = ApiResumeInline.Hold(root);
         void Close() { release(); close(); }
@@ -53,8 +54,9 @@ internal static class ContinueViaApiPanel
                 CheckBox box;
                 if (firstTime)
                 {
-                    box = new CheckBox { Content = c.Stop.Title, IsChecked = false, IsEnabled = c.CanMark };
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, c.Stop.Title);
+                    string title = privacy ? $"Codex #{checks.Count + 1} · {c.Stop.StoppedAt.ToLocalTime():dd/MM HH:mm}" : c.Stop.Title;
+                    box = new CheckBox { Content = title, IsChecked = false, IsEnabled = c.CanMark };
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, title);
                     checks.Add((box, c));
                 }
                 else box = checks.First(x => ReferenceEquals(x.Candidate, c)).Box;
@@ -62,10 +64,11 @@ internal static class ContinueViaApiPanel
                 box.Unchecked += (_, _) => review.IsEnabled = Marked().Count > 0;
                 (box.Parent as Panel)?.Children.Remove(box);
                 row.Children.Add(box);
-                foreach (var line in Lines(c)) row.Children.Add(Caption(line));
+                foreach (var line in Lines(c, privacy)) row.Children.Add(Caption(line));
                 body.Children.Add(row);
             }
-            body.Children.Add(Caption(ApiResumeText.ExcludedFooter(choices.Excluded), indent: false));
+            if (svc.LastScan?.Partial == true) body.Children.Add(Caption(ApiResumeText.PartialScan, indent: false));
+            else body.Children.Add(Caption(ApiResumeText.ExcludedFooter(choices.Excluded), indent: false));
             if (choices.UsedFallback)
                 body.Children.Add(Caption(Localization.T("A lista oficial do Codex não respondeu; a barra usou os registros locais, e conversas arquivadas podem aparecer."), indent: false));
             review.IsEnabled = Marked().Count > 0;
@@ -81,12 +84,16 @@ internal static class ContinueViaApiPanel
             var marked = Marked();
             foreach (var stop in marked)
             {
-                body.Children.Add(Text(stop.Title, bold: true));
+                string title = privacy ? (string)checks.First(c => ReferenceEquals(c.Candidate.Stop, stop)).Box.Content : stop.Title;
+                body.Children.Add(Text(title, bold: true));
                 body.Children.Add(Caption(ApiResumeText.ConfirmModel(stop.Model ?? "", stop.Effort ?? ""), indent: false));
             }
             body.Children.Add(Text(ApiResumeText.MessageSent));
-            body.Children.Add(Text(ApiResumeText.KeySource(choices!.KeySource)));
-            body.Children.Add(Text(ApiResumeText.Organization(choices.Organization, choices.DashboardAccount)));
+            if (!privacy)
+            {
+                body.Children.Add(Text(ApiResumeText.KeySource(choices!.KeySource)));
+                body.Children.Add(Text(ApiResumeText.Organization(choices.Organization, choices.DashboardAccount)));
+            }
             body.Children.Add(Text(ApiResumeText.NoSpendLimit));
             mode = null;
             if (ApiResumeText.ShowParallelChoice(marked.Count))
@@ -127,19 +134,20 @@ internal static class ContinueViaApiPanel
             catch (Exception e)
             {
                 body.Children.Clear();
-                body.Children.Add(Text(Localization.F("Não foi possível conferir as conversas: {0}", ApiResumeErrors.Redact(e.Message))));
+                body.Children.Add(Text(Localization.F("Não foi possível conferir as conversas: {0}", privacy ? e.GetType().Name : ApiResumeErrors.Redact(e.Message))));
             }
         }
         return root;
     }
 
-    private static IEnumerable<string> Lines(ApiResumeCandidate c)
+    private static IEnumerable<string> Lines(ApiResumeCandidate c, bool privacy)
     {
-        yield return ApiResumeText.StoppedLine(c.Stop);
+        if (!privacy) yield return ApiResumeText.StoppedLine(c.Stop);
         if (ApiResumeText.ContextLine(c.Stop.ContextTokens) is { Length: > 0 } context) yield return context;
-        if (ApiResumeText.RemarkedLine(c.Stop) is { } remarked) yield return remarked;
+        if (!privacy && ApiResumeText.RemarkedLine(c.Stop) is { } remarked) yield return remarked;
         if (c.OpenInApp) yield return ApiResumeText.OpenInApp;
         if (c.AlreadyQueued) yield return ApiResumeText.AlreadyQueued;
+        if (privacy) yield break;
         if (c.Unavailable is { } e) { yield return ApiResumeText.Unavailable(e); yield return e.Message; }
         foreach (var dir in c.MissingExtraDirs) yield return ApiResumeErrors.For(ApiResumeProblem.ExtraFolderMissing, folder: dir).Message;
     }

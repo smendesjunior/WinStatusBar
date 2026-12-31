@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using WinStatusBar.Core.QuickActions;
 
@@ -8,7 +7,7 @@ namespace WinStatusBar.Services;
 
 /// <summary>
 /// Contexto do aplicativo anterior à abertura do chat. Só consulta metadados de janelas
-/// e monikers de documentos salvos; não lê conteúdo, não procura em disco e não ativa apps.
+/// e caminhos completos visíveis. A leitura de conteúdo usa a janela escolhida, sem ativar apps.
 /// </summary>
 internal static class ActiveDocumentContext
 {
@@ -154,44 +153,13 @@ internal static class ActiveDocumentContext
             string title = text.ToString();
             if (Supported.Contains(process.ProcessName))
             {
-                // Editores que exibem o caminho completo no título.
-                foreach (var part in title.Split([" — ", " - ", " – ", " • "], StringSplitOptions.None))
-                    if (ExistingFile(part.Trim().Trim('*', '"')) is { } full) return full;
-                // Office/AutoCAD podem registrar documentos na Running Object Table.
-                // Aceita somente um caminho real cujo nome esteja no título do app em foco.
-                if (FromRunningDocuments(title) is { } running) return running;
+                // Título com basename, moniker e Itens recentes não comprovam o arquivo desta janela.
+                var paths = title.Split([" — ", " - ", " – ", " • "], StringSplitOptions.None)
+                    .Select(part => ExistingFile(part.Trim().Trim('*', '"'))).OfType<string>()
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (paths.Length == 1) return paths[0];
             }
-            // Qualquer app que mostra o nome do arquivo no título (Acrobat, visualizadores, CAD…): o Windows guarda
-            // um atalho em "Itens recentes" para cada arquivo aberto; o nome do título leva ao caminho real.
-            return FromRecentItems(title);
-        }
-        catch { return null; }
-    }
-
-    private static readonly System.Text.RegularExpressions.Regex FileNameInTitle = new(
-        @"[^\\/:*?""<>|\r\n]+?\.(pdf|docx?|xlsx?|xlsm|pptx?|dwg|dxf|txt|md|csv|rtf|odt|ods|png|jpe?g|tiff?|svg|json|xml|html?)\b",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
-
-    private static string? FromRecentItems(string title)
-    {
-        var m = FileNameInTitle.Match(title);
-        if (!m.Success) return null;
-        string name = m.Value.Trim().Trim('*', '"', '•', ' ');
-        string recentDir = Environment.GetFolderPath(Environment.SpecialFolder.Recent);
-        string lnk = System.IO.Path.Combine(recentDir, name + ".lnk");
-        if (!File.Exists(lnk)) return null;
-        try
-        {
-            var type = Type.GetTypeFromProgID("WScript.Shell");
-            if (type is null) return null;
-            dynamic shell = Activator.CreateInstance(type)!;
-            try
-            {
-                dynamic shortcut = shell.CreateShortcut(lnk);
-                string target = (string)shortcut.TargetPath;
-                return ExistingFile(target) is { } full && string.Equals(System.IO.Path.GetFileName(full), name, StringComparison.OrdinalIgnoreCase) ? full : null;
-            }
-            finally { Marshal.FinalReleaseComObject(shell); }
+            return null;
         }
         catch { return null; }
     }
@@ -215,7 +183,7 @@ internal static class ActiveDocumentContext
         var read = Task.Run(() => ScreenText.ReadSelection(hwnd, app));
         if (await Task.WhenAny(read, Task.Delay(2000)) != read) return null;
         var selected = await read;
-        if (selected?.Selection is not { Length: > 0 } text) return null;
+        if (selected?.Selection is not { Length: > 0 } text || GetWindowThreadProcessId(hwnd, out var currentPid) == 0 || currentPid != pid) return null;
         var title = new StringBuilder(2048); GetWindowTextW(hwnd, title, title.Capacity);
         string? path = SaveText(selected, text, title.ToString());
         return new(null, "Seleção · " + Friendly(pid, app),
@@ -261,6 +229,8 @@ internal static class ActiveDocumentContext
         var read = explorer is null ? Task.Run(() => ScreenText.Read(hwnd, app, titleText)) : Task.FromResult<ScreenText.Result?>(null);
         ScreenText.Result? text = await Task.WhenAny(read, Task.Delay(2500)) == read ? read.Result : null;
         if (text is null && !read.IsCompleted) App.Log("Contexto (texto): o aplicativo não respondeu a tempo");
+        if (GetWindowThreadProcessId(hwnd, out var currentPid) == 0 || currentPid != pid)
+            return new(null, "Sem contexto", "A janela de origem mudou durante a leitura.");
         string? textPath = text?.Body is { Length: > 0 } body ? SaveText(text, body, titleText) : null;
         if (text is not null)
         {
@@ -268,7 +238,7 @@ internal static class ActiveDocumentContext
             if (text.Url is { Length: > 0 } url) description += "\nEndereço: " + url;
             if (text.Selection is { Length: > 0 } sel)
                 description += "\nTexto selecionado pelo usuário (foco principal do pedido):\n\"\"\"\n" + sel + "\n\"\"\"";
-            if (textPath is not null) description += "\nO texto completo está no arquivo anexado " + System.IO.Path.GetFileName(textPath) + ".";
+            if (textPath is not null) description += "\nO texto capturado está no arquivo anexado " + System.IO.Path.GetFileName(textPath) + ".";
         }
         string? kindLabel = text?.Kind switch
         {
@@ -370,46 +340,11 @@ internal static class ActiveDocumentContext
         catch { return null; }
     }
 
-    private static string? FromRunningDocuments(string title)
-    {
-        IRunningObjectTable? table = null; IBindCtx? context = null; IEnumMoniker? enumerator = null;
-        var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            if (GetRunningObjectTable(0, out table) != 0 || CreateBindCtx(0, out context) != 0) return null;
-            table.EnumRunning(out enumerator);
-            var entries = new IMoniker[1];
-            for (int i = 0; i < 256 && enumerator.Next(1, entries, IntPtr.Zero) == 0; i++)
-            {
-                try
-                {
-                    entries[0].GetDisplayName(context, null, out string display);
-                    string? path = ExistingFile(display.TrimStart('!'));
-                    if (path is not null && (title.Contains(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)
-                        || title.StartsWith(Path.GetFileNameWithoutExtension(path) + " - ", StringComparison.OrdinalIgnoreCase)))
-                        candidates.Add(path);
-                }
-                catch { }
-                finally { if (entries[0] is not null) Marshal.ReleaseComObject(entries[0]); }
-            }
-        }
-        catch { }
-        finally
-        {
-            if (enumerator is not null) Marshal.ReleaseComObject(enumerator);
-            if (context is not null) Marshal.ReleaseComObject(context);
-            if (table is not null) Marshal.ReleaseComObject(table);
-        }
-        return candidates.Count == 1 ? candidates.Single() : null;
-    }
-
     private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint tid, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hwnd, StringBuilder title, int size);
-    [DllImport("ole32.dll")] private static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable table);
-    [DllImport("ole32.dll")] private static extern int CreateBindCtx(int reserved, out IBindCtx context);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct BitmapInfo
     { public uint Size; public int Width, Height; public ushort Planes, BitCount; public uint Compression, ImageSize; public int XPels, YPels; public uint Used, Important; }

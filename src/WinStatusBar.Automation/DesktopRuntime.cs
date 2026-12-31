@@ -10,7 +10,7 @@ namespace WinStatusBar.Automation;
 /// <summary>
 /// Executor real das operações no Windows (processo auxiliar, elevado só com UAC). Núcleo: janelas, observação,
 /// teclado, mouse e controles acessíveis, com conferência de foco e geometria. Ações prontas ficam em DesktopSkills.
-/// Observação é automática: sem "window"/"observation", usa a janela em primeiro plano ou a indicada em "target".
+/// Entradas por coordenadas exigem observação válida. Sem "window", usa o primeiro plano ou "target".
 /// </summary>
 internal sealed partial class DesktopRuntime : IDisposable
 {
@@ -39,13 +39,27 @@ internal sealed partial class DesktopRuntime : IDisposable
             var psi=new ProcessStartInfo(gui){UseShellExecute=true};foreach(var arg in r.Arguments??[])psi.ArgumentList.Add(arg);
             if(r.Cwd is { Length: >0 } cwd)psi.WorkingDirectory=cwd;
             var opened=await OpenAndWaitAsync(psi,ct);
-            return opened with{Text="Programa com janela: aberto sem aguardar o fechamento (run é para comandos de console; use open). "+opened.Text};
+            return opened with{Text="Programa com janela (use open em vez de run). "+opened.Text};
         }
-        if(await ExpandedPasteAsync(r,ct) is { } pasted)return pasted;
+        DesktopWindowGuard.Identity? observed=null;
+        bool pointer=r.Action is "click" or "scroll" or "drag";
+        if(pointer||r.Observation is not null&&r.Action is ("keys" or "type" or "paste" or "move_window" or "uia" or "copy_selection"))
+        {
+            var target=ResolveWindow(r);
+            if(r.Observation is null||!_observations.Remove(r.Observation,out var given)
+                ||!DesktopWindowGuard.ValidObservation(WindowIdentity(target),
+                    new(given.Hwnd,given.Process,Rectangle.FromLTRB(given.Bounds.Left,given.Bounds.Top,given.Bounds.Right,given.Bounds.Bottom)),
+                    given.Time,DateTime.UtcNow))
+                return new("Observação ausente, vencida ou incompatível com a janela. Use observe novamente.",Success:false,Status:DesktopStatus.Blocked);
+            observed=new(given.Hwnd,given.Process,Rectangle.FromLTRB(given.Bounds.Left,given.Bounds.Top,given.Bounds.Right,given.Bounds.Bottom));
+            r=r with {Window=target.ToInt64(),ExpectedPid=given.Process};
+        }
+        if(await ExpandedPasteAsync(r,ct,observed) is { } pasted)return pasted;
         if(await _recipes.TryExecuteAsync(r,ExecuteAsync,ct) is { } recipe)return Readable(recipe);
         if(await _expansion.TryExecuteAsync(r,ct) is { } expanded)return Readable(expanded);
         try{if(await SkillAsync(r,ct) is { } skill)return skill;}
         // Recusa por segurança (sem Lixeira no local, pasta dentro dela mesma): nada foi feito; "bloqueada", não "falhou".
+        catch(FileTarget.Uncertain ex){return new(ex.Message,Success:false,Status:DesktopStatus.Partial);}
         catch(BlockedException refused){return new(refused.Message,Success:false,Status:DesktopStatus.Blocked);}
         if(r.Action=="screen")return ReadScreen(r,ct);
         if(r.Action=="list_windows")return ListWindowsText();
@@ -83,58 +97,75 @@ internal sealed partial class DesktopRuntime : IDisposable
                     ??throw new InvalidOperationException($"O controle #{held} mudou ou não existe mais em {Label(hwnd)}. Nada foi acionado; observe de novo ou use \"name\".");
             }
             else if(r.Name is { Length: >0 } name)
-                id=(snapshot.Controls.FirstOrDefault(c=>c.Name.Equals(name,StringComparison.OrdinalIgnoreCase))
-                    ??snapshot.Controls.FirstOrDefault(c=>c.Name.Contains(name,StringComparison.OrdinalIgnoreCase)))?.Id;
+                id=ContextActions.ByName(snapshot,name)
+                    ??throw new InvalidOperationException("Nome ausente ou ambíguo. Use find e controlId de um controle com identidade única.");
             if(id is null)throw new InvalidOperationException("Controle não encontrado"+(r.Name is null?"":" com o nome \""+r.Name+"\"")+" em "+Label(hwnd)+". Use find para ver os nomes.");
             string done=ContextActions.Execute(snapshot,[new(id.Value,r.ControlAction,r.Text,null)],ct,requireForeground:false);
             return new(done+" ("+Label(hwnd)+")",Success:!done.Contains("Interrompido:"),Method:"UIA/padrão, sem foco");
         }
-        if(r.Action=="activate"){Activate(hwnd);return new("Janela ativada: "+Label(hwnd)+".");}
-        // Observação informada e ainda válida: a janela precisa ser do mesmo processo. Sem ela, bastam o processo e a
-        // geometria de agora (ler todos os controles da janela aqui só atrasava a entrada); as observações antigas caem.
-        GetWindowThreadProcessId(hwnd,out uint pid);GetWindowRect(hwnd,out var bounds);
-        if(r.Observation is not null&&_observations.Remove(r.Observation,out var given)&&given.Hwnd==hwnd&&DateTime.UtcNow-given.Time<TimeSpan.FromMinutes(2))
+        if(r.Action=="activate"){ct.ThrowIfCancellationRequested();Activate(hwnd);return new("Janela ativada: "+Label(hwnd)+".");}
+        var original=WindowIdentity(hwnd);
+        ct.ThrowIfCancellationRequested();
+        Activate(hwnd);await WaitForInputFocusAsync(hwnd,ct);
+        var expected=observed??WindowIdentity(hwnd);
+        if(expected.Pid!=original.Pid||r.ExpectedPid!=0&&expected.Pid!=r.ExpectedPid)
+            return new("O processo mudou. Use observe novamente.",Success:false,Status:DesktopStatus.Blocked);
+        void CheckInput()=>DesktopWindowGuard.Check(expected,ForegroundIdentity,ct);
+        CheckInput();
+        var bounds=new Rect{Left=expected.Bounds.Left,Top=expected.Bounds.Top,Right=expected.Bounds.Right,Bottom=expected.Bounds.Bottom};
+        void CheckPoint(int? x,int? y)
         {
-            if(pid!=given.Process)throw new InvalidOperationException("A janela mudou de processo; observe novamente.");
+            CheckInput();
+            PointAt(hwnd,bounds,x,y);
+            CheckInput();
+            if(!GetCursorPos(out var cursor)||cursor.X!=bounds.Left+x||cursor.Y!=bounds.Top+y||GetAncestor(WindowFromPoint(cursor),2)!=hwnd)
+                throw new InvalidOperationException("O ponto mudou ou foi coberto. Observe novamente.");
+            ct.ThrowIfCancellationRequested();
         }
-        else _observations.Clear();
-        Activate(hwnd);await WaitForInputFocusAsync(hwnd,ct);ct.ThrowIfCancellationRequested();
-        GetWindowRect(hwnd,out bounds);
-        switch(r.Action)
+        bool started=false;
+        try
         {
-            case "keys":
+            switch(r.Action)
             {
-                SendKeys(r.Keys??throw new InvalidOperationException("Informe keys."));
-                var now=await SettleAsync(ct);
-                if(now!=hwnd&&now!=IntPtr.Zero)
+                case "keys":
                 {
-                    Refresh();
-                    return new("Atalho enviado a "+Label(hwnd)+". Agora em primeiro plano: "+Label(now)+$" [{now.ToInt64()}] — as próximas ações sem target vão para ela.");
+                    SendKeys(r.Keys??throw new InvalidOperationException("Informe keys."),()=>{CheckInput();started=true;});
+                    var now=await SettleAsync(ct);
+                    if(now!=hwnd&&now!=IntPtr.Zero)
+                    {
+                        Refresh();
+                        return new("Atalho enviado a "+Label(hwnd)+". Agora em primeiro plano: "+Label(now)+$" [{now.ToInt64()}] — as próximas ações sem target vão para ela.");
+                    }
+                    break;
                 }
-                break;
+                case "type":
+                    EnsureForeground(hwnd);
+                    foreach(char ch in r.Text??"")
+                    {
+                        CheckInput();started=true;
+                        Send([Key(0,ch,4),Key(0,ch,6)]);
+                        await Task.Delay(4,ct);
+                    }
+                    break;
+                case "click":
+                    CheckPoint(r.X,r.Y);uint down=r.Button=="right"?8u:2u;started=true;Send([Mouse(down),Mouse(down*2)]);
+                    if(r.Button=="double"){await Task.Delay(40,ct);CheckPoint(r.X,r.Y);Send([Mouse(2),Mouse(4)]);}break;
+                case "scroll":CheckPoint(r.X,r.Y);started=true;Send([Mouse(0x800,unchecked((uint)Math.Clamp(r.Delta??0,-2400,2400)))]);break;
+                case "drag":
+                    if(r.ToX is null||r.ToY is null||r.ToX<0||r.ToX>=expected.Bounds.Width||r.ToY<0||r.ToY>=expected.Bounds.Height)
+                        throw new InvalidOperationException("Fim do arrasto fora da janela.");
+                    CheckPoint(r.X,r.Y);started=true;Send([Mouse(2)]);
+                    try {for(int i=1;i<=12;i++){CheckPoint(r.X+(r.ToX-r.X)*i/12,r.Y+(r.ToY-r.Y)*i/12);await Task.Delay(15,ct);}}
+                    finally{Send([Mouse(4)]);}break;
+                case "move_window":
+                    if(r.X is null||r.Y is null||r.Width is not >=100||r.Height is not >=100)throw new InvalidOperationException("Geometria inválida.");
+                    CheckInput();started=true;
+                    if(!SetWindowPos(hwnd,IntPtr.Zero,r.X.Value,r.Y.Value,r.Width.Value,r.Height.Value,0x14))throw new System.ComponentModel.Win32Exception();break;
+                default:throw new InvalidOperationException("Ação desconhecida: "+r.Action);
             }
-            case "type":
-                EnsureForeground(hwnd);
-                foreach(char ch in r.Text??"")
-                {
-                    ct.ThrowIfCancellationRequested();EnsureForeground(hwnd);
-                    Send([Key(0,ch,4),Key(0,ch,6)]);
-                    await Task.Delay(4,ct);
-                }
-                break;
-            case "click":
-                PointAt(hwnd,bounds,r.X,r.Y);uint down=r.Button=="right"?8u:2u;Send([Mouse(down),Mouse(down*2)]);
-                if(r.Button=="double"){await Task.Delay(40,ct);Send([Mouse(2),Mouse(4)]);}break;
-            case "scroll":PointAt(hwnd,bounds,r.X,r.Y);Send([Mouse(0x800,unchecked((uint)Math.Clamp(r.Delta??0,-2400,2400)))]);break;
-            case "drag":
-                PointAt(hwnd,bounds,r.X,r.Y);Send([Mouse(2)]);
-                try {for(int i=1;i<=12;i++){ct.ThrowIfCancellationRequested();PointAt(hwnd,bounds,r.X+(r.ToX-r.X)*i/12,r.Y+(r.ToY-r.Y)*i/12,checkCover:false);await Task.Delay(15,ct);}}
-                finally{Send([Mouse(4)]);}break;
-            case "move_window":
-                if(r.X is null||r.Y is null||r.Width is not >=100||r.Height is not >=100)throw new InvalidOperationException("Geometria inválida.");
-                if(!SetWindowPos(hwnd,IntPtr.Zero,r.X.Value,r.Y.Value,r.Width.Value,r.Height.Value,0x14))throw new System.ComponentModel.Win32Exception();break;
-            default:throw new InvalidOperationException("Ação desconhecida: "+r.Action);
         }
+        catch(Exception ex) when(started && ex is not OperationCanceledException)
+        {return DesktopStatus.Unconfirmed("A entrada foi interrompida e pode estar parcial. "+ex.Message);}
         return new("Entrada enviada a "+Label(hwnd)+".");
     }
 
@@ -245,14 +276,13 @@ internal sealed partial class DesktopRuntime : IDisposable
     }
     private static string Shorten(string s,int n)=>s.Length<=n?s:s[..(n-1)]+"…";
 
-    private static string? CaptureImage(IntPtr hwnd,Rect bounds)
+    private string? CaptureImage(IntPtr hwnd,Rect bounds)
     {
         int w=bounds.Right-bounds.Left,h=bounds.Bottom-bounds.Top;if(w<=0||h<=0||w>8192||h>8192)return null;
         using var bitmap=new Bitmap(w,h,PixelFormat.Format32bppArgb);using var graphics=Graphics.FromImage(bitmap);
         IntPtr dc=graphics.GetHdc();bool captured;try{captured=PrintWindow(hwnd,dc,2);}finally{graphics.ReleaseHdc(dc);}
         if(!captured)return null;
-        string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"WinStatusBar","cache","desktop");Directory.CreateDirectory(folder);
-        string path=Path.Combine(folder,$"observation-{Environment.ProcessId}.png");bitmap.Save(path,ImageFormat.Png);return path;
+        return _captures.Save(stream=>bitmap.Save(stream,ImageFormat.Png));
     }
 
     // ------------------------------------------------------------------ processos
@@ -278,30 +308,33 @@ internal sealed partial class DesktopRuntime : IDisposable
         return text.ToString();
     }
 
-    /// <summary>Abre (arquivo, pasta, URL ou programa) e espera uma janela nova ficar em primeiro plano (até 12 s).</summary>
+    /// <summary>A aceitação do ShellExecute não confirma a abertura do destino.</summary>
     private async Task<DesktopActionResult> OpenAndWaitAsync(ProcessStartInfo psi,CancellationToken ct)
     {
+        Refresh();
         var before=GetForegroundWindow();
-        Process.Start(psi)?.Dispose();
+        string? previousTitle=_windows.GetValueOrDefault(before.ToInt64())?.Title;
+        ct.ThrowIfCancellationRequested();
+        using var launched=Process.Start(psi);
+        int? processId=launched?.Id;
         for(int i=0;i<60;i++)
         {
             await Task.Delay(200,ct);
             var fg=GetForegroundWindow();
-            if(fg!=IntPtr.Zero&&fg!=before)
-            {
-                await Task.Delay(300,ct);Refresh();fg=GetForegroundWindow();
-                GetWindowThreadProcessId(fg,out uint openedPid);string openedBy="";try{using var p=Process.GetProcessById((int)openedPid);openedBy=p.ProcessName;}catch{}
-                if(openedBy.Equals("OpenWith",StringComparison.OrdinalIgnoreCase))
-                {
-                    // Sem app padrão para o tipo: o Windows perguntou "Abrir com". Fecha a pergunta e devolve o caminho certo.
-                    PostMessage(fg,0x0010,IntPtr.Zero,IntPtr.Zero);
-                    return new("O Windows não tem app padrão para este tipo de arquivo e abriu \"Abrir com\" (fechado). Use open com \"application\" (ex.: \"notepad.exe\") e o arquivo em \"arguments\".",
-                        Success:false,Status:DesktopStatus.Blocked);
-                }
+            if(fg==IntPtr.Zero)continue;
+            GetWindowThreadProcessId(fg,out uint owner);
+            string process="";
+            try{using var p=Process.GetProcessById((int)owner);process=p.ProcessName;}catch{}
+            var title=new StringBuilder(1024);GetWindowText(fg,title,title.Capacity);
+            bool changed=fg!=before||title.ToString()!=previousTitle;
+            if(!DesktopWindowGuard.ConfirmedOpen(psi,processId,owner,process,title.ToString(),changed))continue;
+            await Task.Delay(300,ct);Refresh();
+            if(fg==GetForegroundWindow()&&_windows.TryGetValue(fg.ToInt64(),out var opened)
+                &&GetWindowThreadProcessId(fg,out uint confirmed)!=0&&confirmed==owner&&opened.Title==title.ToString())
                 return new("Aberto: "+Label(fg)+" (agora em primeiro plano).");
-            }
         }
-        return new("Solicitação aceita pelo Windows, mas nenhuma janela nova veio para frente em 12 s. Use list_windows para conferir.");
+        return new("Solicitação aceita pelo Windows, mas o destino não foi confirmado em primeiro plano. Confira antes de tentar novamente.",
+            Success:false,Status:DesktopStatus.Partial,Method:"shell/unconfirmed");
     }
 
     // ------------------------------------------------------------------ foco e entrada
@@ -329,6 +362,15 @@ internal sealed partial class DesktopRuntime : IDisposable
             throw new InvalidOperationException("A janela tem um diálogo aberto na frente: "+Describe(fg)+". Mande a ação para o diálogo (\"target\" com o título dele) ou resolva-o com uia (ex.: botão Cancelar).");
         throw new InvalidOperationException("A janela não veio para frente (Windows bloqueou a troca de foco). Em primeiro plano: "+Describe(fg)+". Use uia (funciona sem foco) ou peça ao usuário para clicar na janela.");
     }
+    private static DesktopWindowGuard.Identity WindowIdentity(IntPtr hwnd)
+    {
+        if(hwnd==0||GetWindowThreadProcessId(hwnd,out uint pid)==0||!GetWindowRect(hwnd,out var b))
+            throw new InvalidOperationException("A janela não está disponível. Observe novamente.");
+        return new(hwnd,pid,Rectangle.FromLTRB(b.Left,b.Top,b.Right,b.Bottom));
+    }
+
+    private static DesktopWindowGuard.Identity ForegroundIdentity()=>WindowIdentity(GetForegroundWindow());
+
     private static void EnsureForeground(IntPtr hwnd)
     {
         var fg=GetForegroundWindow();
@@ -399,13 +441,13 @@ internal sealed partial class DesktopRuntime : IDisposable
         if(!checkCover)return;
         var hit=WindowFromPoint(new Point(b.Left+x.Value,b.Top+y.Value));if(GetAncestor(hit,2)!=hwnd)throw new InvalidOperationException("Outra janela cobre o ponto. Observe novamente.");
     }
-    private static void SendKeys(string chord)
+    private static void SendKeys(string chord,Action? beforeInput=null)
     {
         foreach(var part in chord.Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries))
         {
             var keys=part.Split('+',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries).Select(KeyCode).ToArray();
             if(keys.Length==0||keys.Length>5)throw new InvalidOperationException("Atalho inválido: "+part);
-            int down=0;try{foreach(var key in keys){Send([Key(key,'\0',0)]);down++;}}finally{for(int i=down-1;i>=0;i--)Send([Key(keys[i],'\0',2)]);}
+            int down=0;try{foreach(var key in keys){beforeInput?.Invoke();Send([Key(key,'\0',0)]);down++;}}finally{for(int i=down-1;i>=0;i--)Send([Key(keys[i],'\0',2)]);}
             Thread.Sleep(40);
         }
     }
@@ -444,6 +486,7 @@ internal sealed partial class DesktopRuntime : IDisposable
     [DllImport("user32.dll")]private static extern bool GetWindowRect(IntPtr h,out Rect r);
     [DllImport("user32.dll",SetLastError=true)]private static extern uint SendInput(uint count,Input[] input,int size);
     [DllImport("user32.dll")]private static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")]private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")]private static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")]private static extern IntPtr GetAncestor(IntPtr h,uint flags);
     [DllImport("user32.dll",EntryPoint="GetWindow")]private static extern IntPtr GetWindowRel(IntPtr h,uint cmd);

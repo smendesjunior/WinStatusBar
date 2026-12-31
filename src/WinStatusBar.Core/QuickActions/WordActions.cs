@@ -125,8 +125,9 @@ public static partial class WordActions
         ActionSta.Run(() => Checked(run, (doc, range) =>
         {
             dynamic undo = doc.Application.UndoRecord;
+            run.Token.ThrowIfCancellationRequested();
             undo.StartCustomRecord("WinStatusBar · " + label);
-            try { return action(doc, range); }
+            try { run.Token.ThrowIfCancellationRequested(); return action(doc, range); }
             finally { undo.EndCustomRecord(); }
         }), run.Token);
 

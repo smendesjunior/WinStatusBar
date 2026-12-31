@@ -1,6 +1,7 @@
 using Windows.UI;
 using Color = Windows.UI.Color;
 using WinStatusBar.Core.Settings;
+using WinStatusBar.Interop;
 
 namespace WinStatusBar.Services;
 
@@ -46,6 +47,49 @@ internal static class AdaptiveLogic
     {
         static double Linear(byte v) { double s = v / 255.0; return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4); }
         return 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+    }
+
+    // Uma única cor de texto, escolhida pelo ponto de menor contraste. O pincel primário
+    // do WinUI pode ser translúcido, então a leitura considera a cor composta sobre o fundo.
+    public static bool UseDarkText(Color color) => UseDarkText([color]);
+    public static bool UseDarkText(IEnumerable<Color> colors, Color? dark = null, Color? light = null)
+    {
+        double black = 21, white = 21;
+        foreach (var color in colors)
+        {
+            black = Math.Min(black, TextContrast(color, dark ?? Color.FromArgb(255, 0, 0, 0)));
+            white = Math.Min(white, TextContrast(color, light ?? Color.FromArgb(255, 255, 255, 255)));
+        }
+        return black >= white;
+    }
+
+    private static double TextContrast(Color background, Color text)
+    {
+        double opacity = text.A / 255d;
+        byte Channel(byte fg, byte bg) => (byte)Math.Round(fg * opacity + bg * (1 - opacity));
+        double foreground = RelativeLuminance(Color.FromArgb(255, Channel(text.R, background.R),
+            Channel(text.G, background.G), Channel(text.B, background.B)));
+        double under = RelativeLuminance(background);
+        return (Math.Max(foreground, under) + .05) / (Math.Min(foreground, under) + .05);
+    }
+
+    // Altera somente os tons ilegíveis, com o mínimo de branco/preto necessário.
+    public static Color EnsureContrast(Color color, bool dark, Color? text = null)
+    {
+        var foreground = text ?? (dark ? Color.FromArgb(255, 0, 0, 0) : Color.FromArgb(255, 255, 255, 255));
+        if (TextContrast(color, foreground) >= 4.5) return color;
+        int toward = dark ? 255 : 0;
+        int lo = 1, hi = 255;
+        byte Mix(byte channel, int amount) => (byte)((channel * (255 - amount) + toward * amount + 127) / 255);
+        Color Tint(int t) => Color.FromArgb(255, Mix(color.R, t), Mix(color.G, t), Mix(color.B, t));
+        if (TextContrast(Tint(hi), foreground) < 4.5) return color;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (TextContrast(Tint(mid), foreground) >= 4.5) hi = mid;
+            else lo = mid + 1;
+        }
+        return Tint(hi);
     }
 
     /// <summary>
@@ -148,3 +192,85 @@ internal enum ModeDecision { Apply, KeepCurrentMode, WaitForConfirmation }
 /// Segments: janela encaixada (Snap) ou lado a lado no topo — a barra fica na cor sólida do tema do Windows.
 /// </summary>
 internal enum AdaptiveState { Desktop, Windowed, Maximized, Material, Painted, Segments }
+
+/// <summary>Cada ativação é dona da amostra e do único pedido acumulado atrás dela.</summary>
+internal sealed class AdaptiveCycle
+{
+    private int _generation;
+    private bool _running, _sampling, _pending;
+    public int Generation => _generation;
+    public bool Current(int generation) => _running && _generation == generation;
+    public int Restart() { Stop(); _running = true; return Generation; }
+    public void Stop()
+    {
+        _generation++;
+        _running = _sampling = _pending = false;
+    }
+    public bool TryStart(int generation)
+    {
+        if (!Current(generation)) return false;
+        if (_sampling) { _pending = true; return false; }
+        _sampling = true;
+        return true;
+    }
+    public bool Complete(int generation)
+    {
+        if (!Current(generation) || !_sampling) return false;
+        _sampling = false;
+        return true;
+    }
+    public bool TakePending()
+    {
+        bool pending = _pending;
+        _pending = false;
+        return pending;
+    }
+}
+
+internal sealed class MaterialRetry
+{
+    private readonly Dictionary<BackdropKind, long> _retry = [];
+    public bool CanTry(BackdropKind kind, long now) => !_retry.TryGetValue(kind, out long deadline) || now >= deadline;
+    public void Failed(BackdropKind kind, long now) => _retry[kind] = now + 30_000;
+}
+
+internal readonly record struct LookKey(WindowOwner Owner, bool Active, string Monitor, bool Dark, bool? WindowDark = null);
+
+internal sealed class AdaptiveCache<T> where T : class
+{
+    private readonly Dictionary<LookKey, (T Value, long Written)> _entries = [];
+    public int Count => _entries.Count;
+    public void Clear() => _entries.Clear();
+    public void Forget(nint handle)
+    {
+        foreach (var key in _entries.Keys)
+            if (key.Owner.Handle == handle) _entries.Remove(key);
+    }
+
+    public void Set(LookKey key, T value, long now)
+    {
+        if (key.Owner.Handle == 0) return;
+        _entries[key] = (value, now);
+        if (_entries.Count > 64) _entries.Remove(_entries.MinBy(e => e.Value.Written).Key);
+    }
+
+    public T? Read(LookKey key, long now)
+    {
+        if (!_entries.TryGetValue(key, out var entry)) return null;
+        if (now - entry.Written < 5000) return entry.Value;
+        _entries.Remove(key);
+        return null;
+    }
+}
+
+internal sealed class AdaptiveBurst
+{
+    private long _until, _limit;
+    public void Request(long now, int milliseconds)
+    {
+        if (now >= _until) _limit = now + Math.Max(800, milliseconds);
+        else if (milliseconds > 800) _limit = Math.Max(_limit, now + milliseconds);
+        _until = Math.Min(_limit, Math.Max(_until, now + milliseconds));
+    }
+    public bool Running(long now) => now < _until;
+}

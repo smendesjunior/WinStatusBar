@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Networking.Connectivity;
 using Windows.Networking.NetworkOperators;
 using WinStatusBar.Services;
+using WinStatusBar.Core.Metrics;
 using WinStatusBar.Views.Panels;
 using System.Runtime.InteropServices.WindowsRuntime;
 
@@ -64,6 +65,14 @@ internal static class HotspotFlyout
         var profiles = new List<ConnectionProfile>();
         NetworkOperatorTetheringManager? manager = null;
         bool loading = false, closed = false;
+        int selected = -1;
+        void SetLoading(bool busy)
+        {
+            loading = busy;
+            source.IsEnabled = !busy && profiles.Count > 0 && editor.Visibility != Visibility.Visible;
+            toggle.IsEnabled = !busy && manager?.TetheringOperationalState is TetheringOperationalState.On or TetheringOperationalState.Off;
+            edit.IsEnabled = save.IsEnabled = cancel.IsEnabled = !busy && manager is not null;
+        }
         flyout.Closed += (_, _) => { closed = true; changed(); };
 
         void Field(string label, string value)
@@ -74,16 +83,15 @@ internal static class HotspotFlyout
             Grid.SetColumn(v, 1); row.Children.Add(l); row.Children.Add(v); props.Children.Add(row);
         }
 
-        async Task RenderAsync()
+        async Task RenderAsync(string? error = null)
         {
             if (closed || manager is null) return;
-            loading = true;
+            SetLoading(true);
             try
             {
                 var cfg = manager.GetCurrentAccessPointConfiguration();
                 bool on = manager.TetheringOperationalState == TetheringOperationalState.On;
                 toggle.IsOn = on;
-                toggle.IsEnabled = manager.TetheringOperationalState is TetheringOperationalState.On or TetheringOperationalState.Off;
                 status.Text = manager.TetheringOperationalState switch
                 {
                     TetheringOperationalState.InTransition => "Mudando o estado…",
@@ -100,7 +108,11 @@ internal static class HotspotFlyout
                     : $"Dispositivos conectados: {count} de {manager.MaxClientCount}\n" + string.Join("\n", manager.GetTetheringClients().Select(c => "• " + (c.HostNames.FirstOrDefault()?.DisplayName ?? c.MacAddress)));
             }
             catch (Exception ex) { status.Text = "Não foi possível ler o hotspot: " + ex.Message; App.Log("Hotspot: " + ex.Message); }
-            finally { loading = false; }
+            finally
+            {
+                SetLoading(false);
+                if (!closed && error is not null) status.Text = error;
+            }
         }
 
         void Load()
@@ -120,7 +132,7 @@ internal static class HotspotFlyout
                     toggle.IsEnabled = false; source.IsEnabled = false; edit.IsEnabled = false;
                     return;
                 }
-                source.SelectedIndex = index;
+                source.SelectedIndex = selected = index;
                 manager = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profiles[index]);
             }
             catch (Exception ex) { status.Text = "Hotspot indisponível neste PC: " + ex.Message; toggle.IsEnabled = false; }
@@ -130,36 +142,62 @@ internal static class HotspotFlyout
 
         source.SelectionChanged += async (_, _) =>
         {
-            if (loading || source.SelectedIndex < 0 || source.SelectedIndex >= profiles.Count) return;
-            bool wasOn = manager?.TetheringOperationalState == TetheringOperationalState.On;
+            int requested = source.SelectedIndex;
+            if (closed || loading || manager is null || requested < 0 || requested >= profiles.Count || requested == selected) return;
+            SetLoading(true);
+            if (!HotspotKeeper.Operation.Wait(0))
+            {
+                source.SelectedIndex = selected;
+                SetLoading(false);
+                status.Text = "Outra alteração do hotspot está em andamento.";
+                return;
+            }
+            string? error = null;
             try
             {
-                if (wasOn) await manager!.StopTetheringAsync();
-                manager = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profiles[source.SelectedIndex]);
-                if (wasOn) await manager.StartTetheringAsync();
+                var next = NetworkOperatorTetheringManager.CreateFromConnectionProfile(profiles[requested]);
+                var result = await HotspotSourceChange.SwitchAsync(manager, next,
+                    m => m.TetheringOperationalState switch
+                    {
+                        TetheringOperationalState.On => true, TetheringOperationalState.Off => false, _ => null
+                    },
+                    async m => Failure(await m.StopTetheringAsync()),
+                    async m => Failure(await m.StartTetheringAsync()));
+                manager = result.Source;
+                if (ReferenceEquals(manager, next)) selected = requested;
+                error = result.Error;
             }
-            catch (Exception ex) { status.Text = ex.Message; }
-            await RenderAsync();
+            catch (Exception ex) { error = "Troca de conexão não confirmada. " + ex.Message; }
+            finally { HotspotKeeper.Operation.Release(); }
+            if (!closed)
+            {
+                source.SelectedIndex = selected;
+                await RenderAsync(error);
+            }
+            changed();
         };
 
         toggle.Toggled += async (_, _) =>
         {
-            if (loading || manager is null) return;
-            toggle.IsEnabled = false;
-            status.Text = toggle.IsOn ? "Ligando…" : "Desligando…";
-            if (!toggle.IsOn) HotspotKeeper.TurnedOffByUser();
+            if (closed || loading || manager is null) return;
+            bool requested = toggle.IsOn;
+            if (!HotspotKeeper.Operation.Wait(0)) { await RenderAsync("Outra alteração do hotspot está em andamento."); return; }
+            SetLoading(true);
+            string? error = null;
+            status.Text = requested ? "Ligando…" : "Desligando…";
             try
             {
-                var result = toggle.IsOn ? await manager.StartTetheringAsync() : await manager.StopTetheringAsync();
-                if (result.Status != TetheringOperationStatus.Success)
-                    status.Text = "O Windows não concluiu: " + Describe(result.Status) + (string.IsNullOrWhiteSpace(result.AdditionalErrorMessage) ? "" : " (" + result.AdditionalErrorMessage + ")");
-                App.Log($"Hotspot: {(toggle.IsOn ? "ligar" : "desligar")} → {result.Status}");
+                if (!requested) HotspotKeeper.TurnedOffByUser();
+                var result = requested ? await manager.StartTetheringAsync() : await manager.StopTetheringAsync();
+                error = Failure(result);
+                var expected = requested ? TetheringOperationalState.On : TetheringOperationalState.Off;
+                if (error is null && manager.TetheringOperationalState != expected)
+                    error = "O Windows ainda não confirmou a alteração.";
+                App.Log($"Hotspot: {(requested ? "ligar" : "desligar")} → {result.Status}");
             }
-            catch (Exception ex) { status.Text = "Não foi possível mudar o hotspot: " + ex.Message; }
-            string keep = status.Text;
-            await RenderAsync();
-            if (keep.StartsWith("O Windows não concluiu") || keep.StartsWith("Não foi possível")) status.Text = keep;
-            toggle.IsEnabled = true;
+            catch (Exception ex) { error = "Não foi possível mudar o hotspot: " + ex.Message; }
+            finally { HotspotKeeper.Operation.Release(); }
+            await RenderAsync(error);
             changed();
         };
 
@@ -169,16 +207,19 @@ internal static class HotspotFlyout
             var cfg = manager.GetCurrentAccessPointConfiguration();
             nameBox.Text = cfg.Ssid; passBox.Text = cfg.Passphrase;
             bandBox.SelectedIndex = Math.Max(0, Array.FindIndex(Bands, b => b.Band == cfg.Band));
+            source.IsEnabled = false;
             editor.Visibility = Visibility.Visible; props.Visibility = Visibility.Collapsed; edit.Visibility = Visibility.Collapsed;
         };
-        cancel.Click += (_, _) => { editor.Visibility = Visibility.Collapsed; props.Visibility = Visibility.Visible; edit.Visibility = Visibility.Visible; };
+        cancel.Click += (_, _) => { source.IsEnabled = true; editor.Visibility = Visibility.Collapsed; props.Visibility = Visibility.Visible; edit.Visibility = Visibility.Visible; };
         save.Click += async (_, _) =>
         {
             if (manager is null) return;
             string ssid = nameBox.Text.Trim(), pass = passBox.Text;
             if (ssid.Length == 0) { status.Text = "Informe o nome da rede."; return; }
             if (pass.Length < 8) { status.Text = "A senha precisa ter pelo menos 8 caracteres."; return; }
-            save.IsEnabled = false;
+            if (closed || loading) return;
+            if (!HotspotKeeper.Operation.Wait(0)) { status.Text = "Outra alteração do hotspot está em andamento."; return; }
+            SetLoading(true);
             try
             {
                 var cfg = manager.GetCurrentAccessPointConfiguration();
@@ -193,12 +234,17 @@ internal static class HotspotFlyout
                 await RenderAsync();
             }
             catch (Exception ex) { status.Text = "Não foi possível salvar: " + ex.Message; }
-            finally { save.IsEnabled = true; }
+            finally { HotspotKeeper.Operation.Release(); if (!closed) SetLoading(false); }
         };
 
         Load();
         flyout.ShowAt(anchor);
     }
+
+    private static string? Failure(NetworkOperatorTetheringOperationResult result)
+        => result.Status == TetheringOperationStatus.Success ? null
+            : "O Windows não concluiu. " + Describe(result.Status) +
+                (string.IsNullOrWhiteSpace(result.AdditionalErrorMessage) ? "" : " (" + result.AdditionalErrorMessage + ")");
 
     private static string Describe(TetheringOperationStatus s) => s switch
     {

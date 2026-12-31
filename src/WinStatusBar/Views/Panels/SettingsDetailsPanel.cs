@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
 using WinStatusBar.Core.Metrics;
+using WinStatusBar.Core.Integration;
 using WinStatusBar.Services;
 
 namespace WinStatusBar.Views.Panels;
@@ -16,10 +17,9 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
     private readonly Border _badge = new() { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly TextBlock _badgeText = new() { FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly WindowsUpdateService _updates = WindowsUpdateService.Instance;
-    private readonly WindowsUpdateManualController _manual;
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly Button _restart, _check, _installAll;
-    private IReadOnlyList<WindowsUpdateEntry> _available = [];
+    private int _refreshQueued;
     private readonly TextBlock _installFeedback = PanelKit.Caption("", 11);
     
     private readonly StackPanel _details = new() { Spacing = 2 };
@@ -28,17 +28,24 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
     private readonly DispatcherQueueTimer _timer;
     private bool _open, _disposed, _restartBusy;
     private string? _renderSignature;
-    private bool _updatesExpanded = true;
     public FrameworkElement Content { get; }
 
-    public SettingsDetailsPanel(Action<string> open)
+    public SettingsDetailsPanel(Func<string, ShellLaunch> launch)
     {
-        _manual = new(_updates.Read, _updates.Check);
         _updates.Changed += UpdateChanged;
         _installFeedback.Visibility = Visibility.Collapsed;
         var body = new StackPanel { Spacing = 8 };
+        var launchError = PanelKit.Caption("", 12);
+        launchError.Visibility = Visibility.Collapsed;
+        void Open(string uri)
+        {
+            var result = launch(uri);
+            launchError.Text = result.Message;
+            launchError.Visibility = result.Requested ? Visibility.Collapsed : Visibility.Visible;
+        }
         body.Children.Add(PanelKit.Header(Localization.T("Configurações"), PanelKit.Caption(Localization.T("Windows e personalização")),
-            ActionButton("\uE8A7", "Abrir", () => open("ms-settings:"), "Abrir configurações gerais do Windows")));
+            ActionButton("\uE8A7", "Abrir", () => Open("ms-settings:"), "Abrir configurações gerais do Windows")));
+        body.Children.Add(launchError);
         var update = new StackPanel { Spacing = 8, Margin = new Thickness(0, 4, 0, 4) };
         update.Children.Add(new TextBlock { Text = "Windows Update", FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 12) });
         var statusRow = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 4, 0, 4) };
@@ -53,14 +60,15 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         Grid.SetColumn(statusText, 1); statusRow.Children.Add(statusText);
         _installAll = PanelKit.Small(new Button { Content = "Baixar e instalar tudo", FontSize = 11, Padding = new Thickness(10, 8, 10, 8), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed });
         if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle)) _installAll.Style = (Style)accentStyle;
-        _installAll.Click += (_, _) => _ = InstallAsync(_available);
+        _installAll.Click += (_, _) => RequestUpdate(true);
+        ToolTipService.SetToolTip(_installAll, WindowsUpdatePresentation.GlobalRequestNotice);
         Grid.SetColumn(_installAll, 2); statusRow.Children.Add(_installAll);
         update.Children.Add(statusRow);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-        _check = ActionButton("\uE72C", "Verificar se há atualizações", () => { _manual.Check(); Render(_updates.Read()); });
+        _check = ActionButton("\uE72C", "Verificar se há atualizações", () => RequestUpdate(false));
         actions.Children.Add(_check);
         var openUpdate = new HyperlinkButton { Content = "Abrir no Windows", FontSize = 12, MinHeight = 32, Padding = new Thickness(10, 6, 10, 6) };
-        openUpdate.Click += (_, _) => open("ms-settings:windowsupdate"); actions.Children.Add(openUpdate);
+        openUpdate.Click += (_, _) => Open("ms-settings:windowsupdate"); actions.Children.Add(openUpdate);
         _restart = ActionButton("\uE777", "Reiniciar agora", () => Toggle(_restartConfirmation));
         _restart.Style = (Style)Application.Current.Resources["AccentButtonStyle"]; // destaque, como "Reiniciar agora" no Windows
         _restart.Visibility = Visibility.Collapsed;
@@ -100,12 +108,12 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
             MinHeight = appsSection.MinHeight > 0 ? appsSection.MinHeight : 48, Padding = new Thickness(16, 9, 16, 9),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(display, "Configurações de tela do Windows");
-        display.Click += (_, _) => open("ms-settings:display");
+        display.Click += (_, _) => Open("ms-settings:display");
         body.Children.Add(display);
         Content = PanelKit.Body(body, contentWidth: 460);
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(1); // além dos eventos nativos do orquestrador
-        _timer.Tick += (_, _) => Render(_updates.Read());
+        _timer.Tick += (_, _) => UpdateChanged();
     }
 
     private static void Toggle(FrameworkElement element) => element.Visibility = element.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
@@ -113,34 +121,46 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
     {
         if (_disposed || _open) return;
         _open = true;
-        _appearance.Refresh();
-        Render(_manual.Open()); // Passive snapshot only; never Search/StartScan.
+        _ = _appearance.RefreshAsync();
+        UpdateChanged(); // Passive snapshot only; never Search/StartScan.
         _timer.Start();
     }
     public void Stop() { _open = false; _timer.Stop(); _restartConfirmation.Visibility = Visibility.Collapsed; }
     public void Dispose() { Stop(); _disposed = true; _updates.Changed -= UpdateChanged; }
-    private void UpdateChanged() => _dispatcher.TryEnqueue(() => { if (_open && !_disposed) Render(_updates.Read()); });
-
-    private void Render(WindowsUpdateStatus result)
+    private void UpdateChanged()
     {
+        if (Interlocked.Exchange(ref _refreshQueued, 1) != 0) return;
+        if (!_dispatcher.TryEnqueue(async () =>
+        {
+            try
+            {
+                if (!_open || _disposed) return;
+                var snapshot = await _updates.ReadAsync();
+                if (_open && !_disposed) Render(snapshot);
+            }
+            catch (Exception ex) { App.Log("Painel de atualizações: " + ex.Message); }
+            finally { Interlocked.Exchange(ref _refreshQueued, 0); }
+        })) Interlocked.Exchange(ref _refreshQueued, 0);
+    }
+
+    private void Render(UpdateSnapshot snapshot)
+    {
+        var result = snapshot.Result;
         // Como nas Configurações do Windows, reinicialização pendente tem prioridade: o orquestrador continua
         // "trabalhando" enquanto a atualização espera o reinício, e isso não é instalação em andamento.
         bool restartPending = result.State == WindowsUpdateState.RestartRequired;
-        bool scanning = _updates.IsScanning && !restartPending;
-        bool working = _updates.IsWorking && !restartPending;
-        bool requesting = _updates.IsRequesting && !restartPending;
+        bool scanning = snapshot.Scanning && !restartPending;
+        bool working = snapshot.Working && !restartPending;
+        bool requesting = snapshot.Requesting && !restartPending;
         bool active = scanning || working || requesting;
-        string signature = $"{result.State}|{result.LastSearch}|{result.Error}|{scanning}|{working}|{requesting}|{_updatesExpanded}|" + string.Join(";", result.Pending.Select(e => $"{e.UpdateId}|{e.Title}|{e.Status}|{e.ErrorCode}|{e.Downloaded}|{_updates.Activity(e.UpdateId)}"));
+        string signature = $"{result.State}|{result.LastSearch}|{result.Error}|{scanning}|{working}|{requesting}|{snapshot.Hours}|" + string.Join(";", result.Pending.Select(WindowsUpdatePresentation.Signature));
         if (signature == _renderSignature) return;
         _renderSignature = signature;
         _status.Text = scanning ? "Verificando se há atualizações…" : WindowsUpdatePresentation.Heading(result);
         if (working) _status.Text = "Atualizações em andamento";
         if (requesting && !scanning && !working) _status.Text = "Solicitando início…";
-        // Mesma frase das Configurações quando há horário ativo; a estimativa em minutos não é exposta pela API nativa.
-        var activeHours = restartPending ? WindowsUpdateService.ActiveHours() : null;
         _detail.Text = result.Error ?? (restartPending
-            ? activeHours is { } hours ? $"O dispositivo será reiniciado fora do horário ativo ({hours.Start}h às {hours.End}h)."
-                : "Reinicie para concluir a instalação das atualizações."
+            ? WindowsUpdatePresentation.RestartDetail(snapshot.Hours)
             : result.LastSearch is DateTime last ? $"Última verificação: {last:g}" : "Clique para verificar se há atualizações.");
         _statusIcon.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 153, 224));
         _statusIcon.Glyph = "\uE895";
@@ -149,10 +169,9 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         _badge.Background = new SolidColorBrush(success ? Windows.UI.Color.FromArgb(255, 15, 145, 72) : Windows.UI.Color.FromArgb(255, 255, 185, 0));
         _badgeText.Text = success ? "✓" : "!"; // o Windows mostra "!" amarelo também para reinicialização necessária
         _badgeText.Foreground = new SolidColorBrush(success ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black);
-        _available = result.Pending.Where(x => x.CanInstall).ToArray();
-        _installAll.Visibility = _available.Count > 0 && result.State != WindowsUpdateState.RestartRequired ? Visibility.Visible : Visibility.Collapsed;
+        _installAll.Visibility = result.Pending.Any(x => x.CanInstall) && result.State != WindowsUpdateState.RestartRequired ? Visibility.Visible : Visibility.Collapsed;
         _installAll.IsEnabled = !active;
-        _installAll.Content = result.State == WindowsUpdateState.Failed ? "Tentar novamente" : _available.All(x => x.Downloaded) ? "Instalar tudo" : "Baixar e instalar tudo";
+        _installAll.Content = "Solicitar todas";
         _check.IsEnabled = !active;
         _restart.Visibility = WindowsUpdatePresentation.NeedsRestart(result) ? Visibility.Visible : Visibility.Collapsed;
         if (result.State != WindowsUpdateState.RestartRequired) _restartConfirmation.Visibility = Visibility.Collapsed;
@@ -162,16 +181,16 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         {
             var heading = new StackPanel { Spacing = 3 };
             heading.Children.Add(new TextBlock { Text = "Atualizações disponíveis", FontSize = 12 });
-            heading.Children.Add(PanelKit.Caption("Essas atualizações serão concluídas automaticamente.", 10));
+            heading.Children.Add(PanelKit.Caption(WindowsUpdatePresentation.GlobalRequestNotice, 10));
             _details.Children.Add(Card(heading, new CornerRadius(5, 5, 0, 0)));
-            foreach (var entry in result.Pending) AddEntry(entry, active, working);
+            foreach (var entry in result.Pending) AddEntry(entry, active, working, scanning);
         }
         // Like Settings, the up-to-date state has no empty placeholder card.
     }
     private static Border Card(UIElement content, CornerRadius radius)
         => new() { Child = content, Padding = new Thickness(12), CornerRadius = radius, Background = PanelKit.Res("CardBackgroundFillColorDefaultBrush") };
 
-    private void AddEntry(WindowsUpdateEntry entry, bool active, bool working)
+    private void AddEntry(WindowsUpdateEntry entry, bool active, bool working, bool scanning)
     {
         bool rebootPending = entry.Status == "Reinicialização pendente";
         var row = new Grid { ColumnSpacing = 12, MinHeight = 30 };
@@ -182,7 +201,7 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         if (entry.ErrorCode is int error) text.Children.Add(PanelKit.Caption(WindowsUpdatePresentation.ErrorMessage(error), 10));
         else if (!rebootPending && entry.Status is not ("Download" or "Install" or "Commit" or "None")) text.Children.Add(PanelKit.Caption(entry.Status, 10));
         row.Children.Add(text);
-        var activity = _updates.Activity(entry.UpdateId);
+        var activity = entry.Activity;
         var side = new StackPanel { Spacing = 5, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         // Estado à direita, como nas Configurações: "Reinicialização pendente" no lugar de "Preparando…".
         if (rebootPending) side.Children.Add(PanelKit.Caption("Reinicialização pendente", 10));
@@ -194,22 +213,16 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
                 ? new ProgressBar { Minimum = 0, Maximum = 100, Value = percent, Height = 3 }
                 : LoadingBar.Create());
         }
-        else if (active) side.Children.Add(PanelKit.Caption(_updates.IsScanning ? "Verificando…" : working ? "Preparando…" : "Aguardando início…", 10));
-        else if (_available.Count == 1 && entry.CanInstall)
-        {
-            var install = new HyperlinkButton { Content = entry.ActionLabel, FontSize = 11, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(0, 6, 0, 6) };
-            install.Click += (_, _) => _ = InstallAsync(_available);
-            side.Children.Add(install);
-        }
+        else if (active) side.Children.Add(PanelKit.Caption(scanning ? "Verificando…" : working ? "Preparando…" : "Aguardando início…", 10));
         else side.Children.Add(PanelKit.Caption(entry.Downloaded ? "Instalação pendente" : "Download pendente", 10));
         Grid.SetColumn(side, 1); row.Children.Add(side);
         _details.Children.Add(Card(row, new CornerRadius(0, 0, 5, 5)));
     }
-    private async Task InstallAsync(IReadOnlyList<WindowsUpdateEntry> entries)
+    private void RequestUpdate(bool all)
     {
-        if (entries.Count == 0 || _updates.IsRequesting || _updates.IsWorking || _updates.IsScanning) return;
-        await _updates.InstallAsync();
-        if (_open && !_disposed) Render(_updates.Read());
+        _check.IsEnabled = _installAll.IsEnabled = false;
+        _renderSignature = null;
+        _ = all ? _updates.RequestAllAsync() : _updates.CheckAsync();
     }
     private async Task RestartAsync()
     {
@@ -232,10 +245,3 @@ internal sealed class SettingsDetailsPanel : IDetailsPanel
         return button;
     }
 }
-
-
-
-
-
-
-

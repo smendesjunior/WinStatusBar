@@ -18,7 +18,7 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
     private const string EngineRunningTime = @"\GPU Engine(*)\Running Time";
 
     private readonly PdhQuery _memory = new();
-    private PdhQuery? _engine;
+    private PdhQuery? _engine, _processEngine;
     /// <summary>Uso dos motores pelo kernel gráfico; o PDH "GPU Engine(*)" fica só como reserva (adaptador sem estatísticas).</summary>
     private readonly GpuKernelStats _kernel = new(ReadEngineInstanceNames);
     private List<GpuAdapterInfo> _adapters = new();
@@ -28,7 +28,7 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
     private IntPtr _factory;
     private int _refreshRequested;
 
-    /// <summary>Nome (ou parte) do adaptador escolhido nas configurações; vazio = preferir GPU dedicada.</summary>
+    /// <summary>Chave PnP ou nome legado. Vazio para preferir a GPU dedicada.</summary>
     public string? PreferredAdapter { get; set; }
     public bool MeasureUtilization { get; set; } = true;
 
@@ -60,9 +60,15 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
             _factory = IntPtr.Zero;
             CreateDXGIFactory1(IID_IDXGIFactory1, out _factory);
         }
-        _driverSizes = null;
-        var adapters = _enumerate();
-        if (!_adapters.SequenceEqual(adapters)) { _adapters = adapters; _kernel.Reset(); }
+        var adapters = MarkAmbiguity(_enumerate());
+        if (!_adapters.SequenceEqual(adapters))
+        {
+            _adapters = adapters;
+            _kernel.Reset();
+            _engine?.Dispose(); _engine = null;
+            _processEngine?.Dispose(); _processEngine = null;
+            LastEngineValues = null;
+        }
         _adaptersReadAt = DateTime.UtcNow;
     }
 
@@ -80,13 +86,40 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
     /// </summary>
     public double? ProcessUsage(HashSet<uint> pids)
     {
-        var adapters = _adapters;
-        if (adapters.Any(a => _kernel.Supports(a.Luid))) return _kernel.ProcessUtilization(adapters.Select(a => a.Luid).ToList(), pids);
-        return LastEngineValues is { } engines ? Ai.Local.LocalAiProvider.GpuForPids(engines, pids) : null;
+        return _kernel.ProcessUtilization(_adapters.Select(a => a.Luid).ToList(), pids, () => ReadPdh(ref _processEngine));
+    }
+
+    private static IReadOnlyList<KeyValuePair<string, double>> ReadPdh(ref PdhQuery? query)
+    {
+        if (query is null)
+        {
+            query = new PdhQuery();
+            if (query.AddCounter(Engine) && query.Collect()) return [];
+        }
+        else if (query.Collect()) return query.GetArray(Engine);
+        query.Dispose();
+        query = null;
+        return [];
+    }
+
+    internal static List<KeyValuePair<string, double>> MergeEngines(string luidKey,
+        List<KeyValuePair<string, double>> kernel, IReadOnlyList<KeyValuePair<string, double>> fallback)
+    {
+        var measured = new HashSet<int>();
+        foreach (var value in kernel)
+            if (GpuKernelStats.TryParseEngine(value.Key, luidKey, out int node, out _)) measured.Add(node);
+        foreach (var value in fallback)
+            if (GpuKernelStats.TryParseEngine(value.Key, luidKey, out int node, out _) && !measured.Contains(node)
+                && double.IsFinite(value.Value)) kernel.Add(value);
+        return kernel;
     }
 
     // Apenas sinaliza: DXGI/PDH continuam serializados pelo laço de amostragem.
     public void RequestAdapterRefresh() => Interlocked.Exchange(ref _refreshRequested, 1);
+
+    private static List<GpuAdapterInfo> MarkAmbiguity(List<GpuAdapterInfo> adapters) =>
+        adapters.Select(a => a with { AmbiguousName = adapters.Any(b =>
+            b.Luid != a.Luid && a.Name.Equals(b.Name, StringComparison.OrdinalIgnoreCase)) }).ToList();
 
     public static List<GpuAdapterInfo> EnumerateAdapters()
     {
@@ -106,46 +139,49 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
                     if (list.Any(a => a.Luid == luid)) continue;
                     bool integrated = (ulong)d.DedicatedVideoMemory < 1024UL * 1024 * 1024;
                     string name = d.Description.Trim();
-                    // Total físico informado pelo driver (mesma base do Gerenciador de Tarefas); DXGI desconta áreas reservadas.
-                    ulong dedicated = d.DedicatedVideoMemory;
-                    if (DriverMemorySizes.TryGetValue(name, out var physical) && physical >= dedicated && physical < dedicated * 2) dedicated = physical;
-                    list.Add(new GpuAdapterInfo(name, d.VendorId, luid, dedicated, d.SharedSystemMemory, integrated));
+                    list.Add(new GpuAdapterInfo(name, d.VendorId, luid, d.DedicatedVideoMemory, d.SharedSystemMemory, integrated)
+                        { DeviceId = GpuDetails.DeviceId(luid) });
                 }
                 finally { Release(adapter); }
             }
         }
         finally { Release(factory); }
-        return list;
+        // Sem correspondência inequívoca, o total do próprio DXGI é a referência mais segura.
+        var sizes = DriverMemorySizes();
+        return MarkAmbiguity(list).Select(a => !a.AmbiguousName && sizes.TryGetValue(a.Name, out ulong size)
+            && size >= a.DedicatedVideoMemory && size < a.DedicatedVideoMemory * 2
+            ? a with { DedicatedVideoMemory = size } : a).ToList();
     }
 
-    private static Dictionary<string, ulong>? _driverSizes;
-
-    /// <summary>HardwareInformation.qwMemorySize dos adaptadores de vídeo (classe de dispositivo Display), somente leitura.</summary>
-    private static Dictionary<string, ulong> DriverMemorySizes
+    private static Dictionary<string, ulong> DriverMemorySizes()
     {
-        get
+        var map = new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            if (_driverSizes is not null) return _driverSizes;
-            var map = new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase);
-            try
+            using var cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            foreach (var sub in cls?.GetSubKeyNames() ?? [])
             {
-                using var cls = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
-                foreach (var sub in cls?.GetSubKeyNames() ?? [])
+                try
                 {
-                    try
-                    {
-                        using var k = cls!.OpenSubKey(sub);
-                        if (k?.GetValue("DriverDesc") is not string desc) continue;
-                        object? v = k.GetValue("HardwareInformation.qwMemorySize");
-                        ulong size = v switch { long l => (ulong)l, byte[] b when b.Length >= 8 => BitConverter.ToUInt64(b, 0), _ => 0 };
-                        if (size > 0) map[desc.Trim()] = size;
-                    }
-                    catch { }
+                    using var k = cls!.OpenSubKey(sub);
+                    if (k?.GetValue("DriverDesc") is not string desc) continue;
+                    object? v = k.GetValue("HardwareInformation.qwMemorySize");
+                    ulong size = v switch { long l when l > 0 => (ulong)l, byte[] b when b.Length >= 8 => BitConverter.ToUInt64(b, 0), _ => 0 };
+                    if (!map.TryAdd(desc.Trim(), size)) map[desc.Trim()] = 0;
                 }
+                catch { }
             }
-            catch { }
-            return _driverSizes = map;
         }
+        catch { }
+        return map;
+    }
+
+    public static string ResolvePreference(IReadOnlyList<GpuAdapterInfo> adapters, string preferred)
+    {
+        if (string.IsNullOrWhiteSpace(preferred)) return "";
+        var exact = adapters.Where(a => a.Name.Equals(preferred, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exact.Count == 0) exact = adapters.Where(a => a.Name.Contains(preferred, StringComparison.OrdinalIgnoreCase)).ToList();
+        return exact.Count == 1 ? exact[0].SelectionKey : preferred;
     }
 
     public static GpuAdapterInfo? Choose(IReadOnlyList<GpuAdapterInfo> adapters, string? preferred)
@@ -153,7 +189,8 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
         if (adapters.Count == 0) return null;
         if (!string.IsNullOrWhiteSpace(preferred))
         {
-            var match = adapters.FirstOrDefault(a => a.Name.Equals(preferred, StringComparison.OrdinalIgnoreCase))
+            var match = adapters.FirstOrDefault(a => a.SelectionKey.Equals(preferred, StringComparison.OrdinalIgnoreCase))
+                        ?? adapters.FirstOrDefault(a => a.Name.Equals(preferred, StringComparison.OrdinalIgnoreCase))
                         ?? adapters.FirstOrDefault(a => a.Name.Contains(preferred, StringComparison.OrdinalIgnoreCase));
             if (match is not null) return match;
         }
@@ -182,24 +219,15 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
         }
 
         double? util = null;
+        LastEngineValues = null;
         if (MeasureUtilization)
         {
-            if (_kernel.Supports(adapter.Luid))
-            {
-                if (_engine is not null) { _engine.Dispose(); _engine = null; }
-                if (_kernel.Engines(adapter) is { } engines)
-                {
-                    LastEngineValues = engines;
-                    util = ComputeEngineUtilization(engines, adapter.LuidKey);
-                }
-            }
-            else if (_engine is null) { _engine = new PdhQuery(); _engine.AddCounter(Engine); _engine.Collect(); }
-            else if (_engine.Collect())
-            {
-                var engines = _engine.GetArray(Engine);
-                LastEngineValues = engines; // reaproveitado pelo provedor "Local" (GPU por PID)
-                util = ComputeEngineUtilization(engines, adapter.LuidKey);
-            }
+            var engines = _kernel.Engines(adapter) ?? [];
+            if (_kernel.NeedsFallback(adapter.Luid, engines.Count))
+                MergeEngines(adapter.LuidKey, engines, ReadPdh(ref _engine));
+            else if (_engine is not null) { _engine.Dispose(); _engine = null; }
+            LastEngineValues = engines;
+            util = ComputeEngineUtilization(engines, adapter.LuidKey);
         }
         else if (_engine is not null) { _engine.Dispose(); _engine = null; }
 
@@ -261,5 +289,5 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
         return result;
     }
 
-    public void Dispose() { _memory.Dispose(); _engine?.Dispose(); _kernel.Dispose(); Release(_factory); _factory = IntPtr.Zero; }
+    public void Dispose() { _memory.Dispose(); _engine?.Dispose(); _processEngine?.Dispose(); _kernel.Dispose(); Release(_factory); _factory = IntPtr.Zero; }
 }

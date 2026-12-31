@@ -1,3 +1,5 @@
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
 using WinStatusBar.Core.Ai;
 
 namespace WinStatusBar.Core.QuickActions;
@@ -29,11 +31,13 @@ public static partial class PdfImageActions
         yield return Local("pdf.rotate", "Girar páginas 90° à direita", one, (r, o) => SelectAsync(r, o, Pages.Rotate), "Páginas, ex. 2-4, ou deixe vazio para girar todas");
         yield return Local("pdf.images", "Converter PDF em imagens PNG", one, RenderAsync);
         yield return Local("pdf.ocr", "Tornar PDF digitalizado pesquisável (OCR)", one,
-            (r, o) => o.AddAsync(r.Target.Files[0], "pesquisável", ".pdf", s => PdfOcr.CreateAsync(r.Target.Files[0], s, r.Token)));
+            (r, o) => o.AddAsync(r.Target.Files[0], "pesquisável", ".pdf", async s =>
+                o.Notice(await PdfOcr.CreateAsync(r.Target.Files[0], s, r.Token))));
         yield return new("pdf.word", "Converter PDF em Word", "PDF", Agent: "Converta os PDFs selecionados para DOCX editável com o Word ou outro conversor local. Preserve a diagramação." + copies, UsesAI: true, Disabled: many);
 
-        yield return Local("image.mergepdf", "Juntar imagens em um PDF", images ?? (count > 1 ? null : "Selecione pelo menos duas imagens."), JoinImagesAsync);
-        yield return Local("image.pdf", count > 1 ? "Criar um PDF por imagem" : "Converter imagem em PDF", images, ImagesToPdfAsync);
+        const string paper = "Papel opcional. Original (DPI da imagem ou 96), A4, A3 ou largura x altura em mm";
+        yield return Local("image.mergepdf", "Juntar imagens em um PDF", images ?? (count > 1 ? null : "Selecione pelo menos duas imagens."), JoinImagesAsync, paper);
+        yield return Local("image.pdf", count > 1 ? "Criar um PDF por imagem" : "Converter imagem em PDF", images, ImagesToPdfAsync, paper);
         yield return Local("image.jpg", "Converter para JPG", images, (r, o) => ConvertAsync(r, o, ImageTask.Jpeg));
         yield return Local("image.png", "Converter para PNG", images, (r, o) => ConvertAsync(r, o, ImageTask.Png));
         yield return Local("image.resize", "Redimensionar imagens", images, (r, o) => ConvertAsync(r, o, ImageTask.Resize), "Maior lado em pixels, ex. 1600", true);
@@ -74,10 +78,11 @@ public static partial class PdfImageActions
 
     // Só entrega os arquivos após terminar a leitura e a conversão do lote inteiro.
     // O rename no diretório de destino jamais sobrescreve um arquivo preexistente.
-    private sealed class Outputs(CancellationToken ct) : IDisposable
+    internal sealed class Outputs(CancellationToken ct) : IDisposable
     {
         private readonly List<(string Temp, string Stem, string Extension)> _pending = [];
         private readonly List<string> _notices = [];
+        public void Notice(string text) => _notices.Add(text);
 
         public async Task AddAsync(string source, string suffix, string extension, Func<Stream, Task> write, bool onlySmaller = false)
         {
@@ -105,21 +110,54 @@ public static partial class PdfImageActions
             }
         }
 
+        // DELETE no handle do temporário permite desfazer o rename sem apagar um arquivo
+        // que outra aplicação possa ter colocado no mesmo caminho durante o lote.
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string name, uint access, FileShare share, nint security,
+            FileMode mode, uint flags, nint template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(SafeFileHandle handle, int info, ref int delete, int size);
+
         public string Commit()
         {
             ct.ThrowIfCancellationRequested();
             var paths = new List<string>();
-            foreach (var (temp, stem, extension) in _pending)
+            var handles = new List<SafeFileHandle>();
+            try
             {
-                for (int i = 1; ; i++)
+                foreach (var (temp, stem, extension) in _pending)
                 {
-                    string target = stem + (i == 1 ? "" : $" ({i})") + extension;
-                    try { File.Move(temp, target); }
-                    catch (IOException) when (File.Exists(target) || Directory.Exists(target)) { continue; }
-                    paths.Add(target);
-                    break;
+                    ct.ThrowIfCancellationRequested();
+                    if (_pending.Count > 1)
+                    {
+                        var handle = CreateFileW(temp, 0x10000, FileShare.Read | FileShare.Delete, 0, FileMode.Open, 0, 0);
+                        handles.Add(handle);
+                        if (handle.IsInvalid) throw new IOException("Não foi possível reservar o arquivo temporário para a entrega.");
+                    }
+                    for (int i = 1; ; i++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        string target = stem + (i == 1 ? "" : $" ({i})") + extension;
+                        try { File.Move(temp, target); }
+                        catch (IOException) when (File.Exists(target) || Directory.Exists(target)) { continue; }
+                        paths.Add(target);
+                        break;
+                    }
                 }
             }
+            catch (Exception e) when (paths.Count > 0)
+            {
+                var remaining = new List<string>();
+                int delete = 1;
+                for (int i = paths.Count - 1; i >= 0; i--)
+                    if (!SetFileInformationByHandle(handles[i], 4, ref delete, sizeof(int))) remaining.Add(paths[i]); // FileDispositionInfo
+                if (remaining.Count > 0)
+                    throw new PartialActionException($"Entrega parcial. Confira {remaining.Count} de {_pending.Count} arquivo(s) antes de repetir.\n"
+                        + string.Join('\n', remaining), e);
+                throw;
+            }
+            finally { foreach (var handle in handles) handle.Dispose(); }
             string report = paths.Count == 0 ? "" : $"Arquivos criados ({paths.Count})\n" + string.Join('\n', paths);
             if (_notices.Count > 0) report += "\n" + string.Join('\n', _notices);
             return report.Trim();

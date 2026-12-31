@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -44,13 +45,23 @@ public static class UpdateRules
     private static string? Text(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-    /// <summary>Compilação mais nova, tamanho e hash bem formados e, no GitHub, instalador deste repositório.</summary>
-    public static bool IsInstallable(UpdateManifest m, string currentBuild, UpdateSourceKind kind)
+    private static bool ValidBuild(string build) => build is { Length: 14 } && build.All(char.IsAsciiDigit)
+        && DateTime.TryParseExact(build, "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
+    /// <summary>Valide inclusive publicações anteriores antes de descartar os dados da última tentativa.</summary>
+    public static bool ValidManifest(UpdateManifest m, UpdateSourceKind kind)
     {
-        if (m.Build is not { Length: 14 } || !m.Build.All(char.IsAsciiDigit) || string.CompareOrdinal(m.Build, currentBuild) <= 0) return false;
-        if (m.Size <= 0 || m.Sha256 is not { Length: 64 } || !m.Sha256.All(char.IsAsciiHexDigit)) return false;
-        return kind == UpdateSourceKind.Local || (m.Url is not null && m.Url.StartsWith(GitHubDownloadPrefix, StringComparison.Ordinal));
+        if (!ValidBuild(m.Build) || m.Size is <= 0 or > 2_147_483_648L
+            || m.Sha256 is not { Length: 64 } || !m.Sha256.All(char.IsAsciiHexDigit)) return false;
+        if (kind == UpdateSourceKind.Local) return true;
+        if (m.Url is null || !m.Url.StartsWith(GitHubDownloadPrefix, StringComparison.Ordinal)) return false;
+        string[] path = m.Url[GitHubDownloadPrefix.Length..].Split('/');
+        return path.Length == 2 && path[1] == SetupFileName && path[0].StartsWith('v')
+            && Version.TryParse(path[0][1..], out var version) && path[0] == "v" + version.ToString();
     }
+
+    public static bool IsInstallable(UpdateManifest m, string currentBuild, UpdateSourceKind kind) =>
+        ValidManifest(m, kind) && string.CompareOrdinal(m.Build, currentBuild) > 0;
 
     /// <summary>Espera da consulta automática: 15 min; depois de 3 falhas seguidas da mesma versão, 6 h (evita baixar
     /// ~270 MB a cada 15 min quando a instalação falha sempre do mesmo jeito). O botão "Verificar atualizações" não espera.</summary>
@@ -73,7 +84,7 @@ public static class UpdateRules
     public static InstallAttempts NextInstallAttempt(InstallAttempts? attempts, string build, DateTimeOffset now) =>
         new(build, attempts is not null && attempts.Build == build ? attempts.Count + 1 : 1, now);
 
-    /// <summary>Lê o registro de tentativas; null se o texto não for um registro válido (nesse caso a instalação segue).</summary>
+    /// <summary>Lê o registro de tentativas; null se o texto não for um registro válido.</summary>
     public static InstallAttempts? ParseInstallAttempts(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
@@ -82,8 +93,8 @@ public static class UpdateRules
             using var doc = JsonDocument.Parse(json.TrimStart('﻿'));
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
-            if (Text(root, "Build") is not { Length: > 0 } build) return null;
-            if (!root.TryGetProperty("Count", out var count) || count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int tries)) return null;
+            if (Text(root, "Build") is not { } build || !ValidBuild(build)) return null;
+            if (!root.TryGetProperty("Count", out var count) || count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out int tries) || tries is < 1 or int.MaxValue) return null;
             if (!root.TryGetProperty("Last", out var last) || last.ValueKind != JsonValueKind.String || !last.TryGetDateTimeOffset(out var when)) return null;
             return new InstallAttempts(build, tries, when);
         }
@@ -104,18 +115,17 @@ public static class UpdateRules
         return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
     }
 
-    /// <summary>Registro de tentativas no disco; arquivo ausente, ilegível ou inválido conta como nenhuma tentativa.</summary>
+    /// <summary>Apenas a ausência do registro significa nenhuma tentativa. Falhas bloqueiam a instalação automática.</summary>
     public static InstallAttempts? LoadInstallAttempts(string file)
     {
-        try { return File.Exists(file) ? ParseInstallAttempts(File.ReadAllText(file)) : null; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        string? content = DurableFile.ReadIfPresent(file);
+        if (content is null) return null;
+        return ParseInstallAttempts(content) ?? throw new InvalidDataException(
+            "O registro de tentativas está incompleto. Use o botão Verificar atualizações para tentar manualmente.");
     }
 
-    public static void SaveInstallAttempts(string file, InstallAttempts attempts)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        File.WriteAllText(file, SerializeInstallAttempts(attempts));
-    }
+    public static void SaveInstallAttempts(string file, InstallAttempts attempts) =>
+        DurableFile.Write(file, SerializeInstallAttempts(attempts));
 
     /// <summary>Barra em dia: apaga o instalador já usado (~270 MB) e o registro de tentativas. O que não puder ser
     /// apagado agora (instalador ainda em execução) fica para a próxima consulta.</summary>
@@ -156,10 +166,21 @@ public static class UpdateRules
     /// <summary>Confere tamanho e SHA-256 do arquivo baixado antes de qualquer execução.</summary>
     public static void VerifyDownload(string file, UpdateManifest m)
     {
-        if (new FileInfo(file).Length != m.Size)
-            throw new InvalidDataException("O download veio incompleto; a atualização fica para a próxima consulta.");
-        using var stream = File.OpenRead(file);
-        if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(m.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("A cópia baixada não confere com a publicação; a atualização fica para a próxima consulta.");
+        using var verified = OpenVerified(file, m);
+    }
+
+    /// <summary>Mantenha a leitura aberta até iniciar o processo. Não permite troca nem gravação durante a conferência.</summary>
+    public static FileStream OpenVerified(string file, UpdateManifest m)
+    {
+        var stream = File.OpenRead(file);
+        try
+        {
+            if (stream.Length != m.Size)
+                throw new InvalidDataException("O download veio incompleto; a atualização fica para a próxima consulta.");
+            if (!Convert.ToHexString(SHA256.HashData(stream)).Equals(m.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("A cópia baixada não confere com a publicação; a atualização fica para a próxima consulta.");
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
     }
 }

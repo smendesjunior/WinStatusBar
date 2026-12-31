@@ -1,7 +1,7 @@
 ﻿using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.Text;
+using System.Buffers;
 using System.Text.Json;
 
 namespace WinStatusBar.Core.Ipc;
@@ -12,20 +12,35 @@ public sealed class EventPipeServer : IDisposable
     private CancellationTokenSource? _cts;
     public event Action<EventMessage>? MessageReceived;
     public event Action<Exception>? Error;
-    private long _received;
+    private readonly Lock _gate = new();
+    private long _received, _accepted, _rejected;
     public long Received => Interlocked.Read(ref _received);
+    public long Accepted => Interlocked.Read(ref _accepted);
+    public long Rejected => Interlocked.Read(ref _rejected);
     public string? LastError { get; private set; }
+    public string? PreviousError { get; private set; }
+    public DateTimeOffset? LastSuccessAt { get; private set; }
 
     public void Start()
     {
-        Stop();
-        _cts = new CancellationTokenSource();
-        // Capture this generation's token before Stop/Start can replace the field.
-        var token = _cts.Token;
-        for (int i = 0; i < 2; i++) _ = Task.Run(() => LoopAsync(token));
+        lock (_gate)
+        {
+            Stop();
+            _cts = new CancellationTokenSource();
+            var token = _cts.Token;
+            for (int i = 0; i < 2; i++) _ = Task.Run(() => LoopAsync(token));
+        }
     }
 
-    public void Stop() { _cts?.Cancel(); _cts = null; }
+    public void Stop()
+    {
+        lock (_gate)
+        {
+            _cts?.Cancel();
+            _cts?.Dispose();
+            _cts = null;
+        }
+    }
 
     private static NamedPipeServerStream Create()
     {
@@ -45,28 +60,62 @@ public sealed class EventPipeServer : IDisposable
             {
                 await using var server = Create();
                 await server.WaitForConnectionAsync(ct);
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(3));
-                using var ms = new MemoryStream();
-                var buffer = new byte[4096];
-                int n;
-                while ((n = await server.ReadAsync(buffer, cts.Token)) > 0)
-                {
-                    ms.Write(buffer, 0, n);
-                    if (ms.Length > 64 * 1024) break; // mensagens são pequenas; descarta excessos
-                }
-                var json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                EventMessage? msg = null;
-                try { msg = JsonSerializer.Deserialize(json, EventMessageContext.Default.EventMessage); } catch (JsonException) { }
-                if (msg is not null) { Interlocked.Increment(ref _received); MessageReceived?.Invoke(msg); }
+                await ReceiveAsync(server, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex)
             {
-                if (LastError != ex.Message) Error?.Invoke(ex);
-                LastError = ex.Message;
+                lock (_gate)
+                {
+                    if (ct.IsCancellationRequested) return;
+                    if (LastError != ex.Message) Error?.Invoke(ex);
+                    LastError = PreviousError = ex.Message;
+                }
                 try { await Task.Delay(500, ct); } catch { return; }
             }
+        }
+    }
+
+    internal async Task ReceiveAsync(Stream stream, CancellationToken ct)
+    {
+        const int limit = 64 * 1024;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(limit + 1);
+        EventMessage? message = null;
+        string reason = "Mensagem do Claude inválida ou incompatível.";
+        try
+        {
+            int length = 0;
+            while (length <= limit)
+            {
+                int n = await stream.ReadAsync(buffer.AsMemory(length, limit + 1 - length), deadline.Token);
+                if (n == 0) break;
+                length += n;
+            }
+            if (length > limit) reason = "Mensagem do Claude acima de 64 KiB.";
+            else message = JsonSerializer.Deserialize(buffer.AsSpan(0, length), EventMessageContext.Default.EventMessage);
+        }
+        catch (JsonException) { }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { reason = "Tempo esgotado ao receber mensagem do Claude."; }
+        catch (IOException) { reason = "Conexão com o coletor interrompida."; }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+
+        // Start/Stop usam a mesma trava. Uma leitura de uma geração cancelada não publica na próxima.
+        lock (_gate)
+        {
+            if (ct.IsCancellationRequested) return;
+            Interlocked.Increment(ref _received);
+            if (message is null || !message.IsValid(DateTimeOffset.UtcNow))
+            {
+                Interlocked.Increment(ref _rejected);
+                LastError = PreviousError = reason;
+                return;
+            }
+            Interlocked.Increment(ref _accepted);
+            LastError = null;
+            LastSuccessAt = DateTimeOffset.Now;
+            MessageReceived?.Invoke(message);
         }
     }
 

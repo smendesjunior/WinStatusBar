@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using PdfSharp.Pdf.IO;
 
 namespace WinStatusBar.Core.QuickActions;
 
@@ -194,10 +194,12 @@ public static class CadActions
         Dictionary<string, string>? corrected;
         try { corrected = JsonSerializer.Deserialize<Dictionary<string, string>>(result, new JsonSerializerOptions { AllowDuplicateProperties = false }); }
         catch (JsonException) { throw new InvalidOperationException("Resposta inválida da IA. Nada foi alterado."); }
-        static IEnumerable<string> Numbers(string text) => Regex.Matches(text, @"[+-]?\d+(?:[.,]\d+)*").Select(m => m.Value);
         if (corrected == null || corrected.Count != original.Count ||
-            corrected.Any(p => !original.TryGetValue(p.Key, out string? old) || !Plain(p.Value) || !Numbers(old).SequenceEqual(Numbers(p.Value))))
-            throw new InvalidOperationException("A resposta não preservou os textos ou as medidas. Nada foi alterado.");
+            corrected.Any(p => !original.ContainsKey(p.Key) || !Plain(p.Value)))
+            throw new InvalidOperationException("A resposta não preservou os textos. Nada foi alterado.");
+        foreach (var (key, text) in corrected)
+            if (!TextFacts.IsSpellingEdit(original[key], text))
+                throw new InvalidOperationException($"Revise a alteração proposta para {key} antes de aplicá-la. Nada foi alterado.\n{original[key]} → {text}");
         return corrected;
     }
 
@@ -290,35 +292,74 @@ public static class CadActions
         else layouts.Add((string)doc.ActiveLayout.Name);
         if (layouts.Count == 0) throw new InvalidOperationException("Nenhum layout do espaço de papel disponível.");
         string name = Path.GetFileNameWithoutExtension((string)doc.Name);
-        if (batch) folder = Directory.CreateDirectory(Path.Combine(folder, name + " - PDFs " + DateTime.Now.ToString("yyyyMMdd-HHmmss"))).FullName;
         dynamic plot = doc.Plot;
         object previous = doc.GetVariable("BACKGROUNDPLOT");
-        string path = "";
+        string staging = Directory.CreateDirectory(Path.Combine(folder, $".wsb-{Guid.NewGuid():N}")).FullName;
+        var pending = new List<string>();
         try
         {
-            doc.SetVariable("BACKGROUNDPLOT", (short)0);
-            foreach (string layout in layouts)
+            try
+            {
+                doc.SetVariable("BACKGROUNDPLOT", (short)0);
+                foreach (string layout in layouts)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!(bool)doc.Active) throw new InvalidOperationException(Changed);
+                    char[] invalid = Path.GetInvalidFileNameChars();
+                    string safe = string.Concat(layout.Select(c => invalid.Contains(c) ? '_' : c));
+                    string prefix = Path.Combine(staging, name + " - " + safe);
+                    string path = prefix + ".pdf";
+                    for (int n = 2; File.Exists(path); n++) path = $"{prefix} ({n}).pdf";
+                    pending.Add(path);
+                    plot.SetLayoutsToPlot(new[] { layout });
+                    token.ThrowIfCancellationRequested();
+                    if (!(bool)plot.PlotToFile(path, config) || !IsSheet(path))
+                        throw new InvalidOperationException($"Falha ao validar o PDF do layout {layout} ({pending.Count}/{layouts.Count}). Nenhum PDF publicado.");
+                }
+            }
+            finally { doc.SetVariable("BACKGROUNDPLOT", previous); }
+
+            // Todo o lote é entregue em um único rename, na mesma pasta do desenho.
+            string stem = Path.Combine(folder, batch ? name + " - PDFs " + DateTime.Now.ToString("yyyyMMdd-HHmmss")
+                : Path.GetFileNameWithoutExtension(pending[0]));
+            for (int n = 1; ; n++)
             {
                 token.ThrowIfCancellationRequested();
                 if (!(bool)doc.Active) throw new InvalidOperationException(Changed);
-                char[] invalid = Path.GetInvalidFileNameChars();
-                string safe = string.Concat(layout.Select(c => invalid.Contains(c) ? '_' : c));
-                string prefix = Path.Combine(folder, name + " - " + safe);
-                path = prefix + ".pdf";
-                for (int n = 2; File.Exists(path); n++) path = $"{prefix} ({n}).pdf";
-                plot.SetLayoutsToPlot(new[] { layout });
-                if (!(bool)plot.PlotToFile(path, config) || !File.Exists(path) || !IsPdf(path))
-                    throw new InvalidOperationException($"Confira a configuração de impressão do layout {layout}. Destino: {folder}");
+                string target = stem + (n == 1 ? "" : $" ({n})") + (batch ? "" : ".pdf");
+                try
+                {
+                    if (batch) Directory.Move(staging, target);
+                    else File.Move(pending[0], target);
+                }
+                catch (IOException) when (File.Exists(target) || Directory.Exists(target)) { continue; }
+                pending.Clear();
+                return batch ? $"{layouts.Count} PDFs criados em {target}" : "PDF criado em " + target;
             }
         }
-        finally { doc.SetVariable("BACKGROUNDPLOT", previous); }
-        return batch ? $"{layouts.Count} PDFs criados em {folder}" : "PDF criado em " + path;
-
-        static bool IsPdf(string path)
+        finally
         {
-            using var input = File.OpenRead(path);
-            Span<byte> header = stackalloc byte[5];
-            return input.Read(header) == header.Length && header.SequenceEqual("%PDF-"u8);
+            foreach (var path in pending)
+                try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try { Directory.Delete(staging); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+
+        static bool IsSheet(string path)
+        {
+            try
+            {
+                using var input = File.OpenRead(path);
+                if (input.Length < 32) return false;
+                Span<byte> tail = stackalloc byte[32];
+                input.Seek(-tail.Length, SeekOrigin.End);
+                input.ReadExactly(tail);
+                if (!System.Text.Encoding.ASCII.GetString(tail).TrimEnd().EndsWith("%%EOF", StringComparison.Ordinal)) return false;
+                input.Position = 0;
+                using var pdf = PdfReader.Open(input, PdfDocumentOpenMode.Import);
+                return pdf.PageCount == 1 && pdf.Pages[0].MediaBox is { Width: > 0, Height: > 0 };
+            }
+            catch (Exception e) when (e is IOException or PdfReaderException or InvalidOperationException or ArgumentException or FormatException)
+            { return false; }
         }
     }
 }

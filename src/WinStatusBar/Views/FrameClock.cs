@@ -30,7 +30,7 @@ internal static class FrameClock
         if (!windows.TryGetValue(root, out var window)) windows.Add(root, window = new WindowFrames(root));
         if (!window.Frames.TryAdd(frame, (owner, chart))) return;
         window.UpdateVisibility();
-        frame(Now);
+        FrameCadence.Dispatch(frame, Now);
     }
 
     public static void Remove(Action<double> frame)

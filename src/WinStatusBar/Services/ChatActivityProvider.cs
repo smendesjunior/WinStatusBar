@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using WinStatusBar.Core.Ai;
-using WinStatusBar.Core.Ai.Codex;
 
 namespace WinStatusBar.Services;
 
@@ -34,18 +33,22 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<string, AgentSession> _sessions = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? _cts;
-    private IUIAutomation? _uia;
+    [ThreadStatic] private static IUIAutomation? _uia;
+    private static readonly TimeSpan ObservationLifetime = TimeSpan.FromSeconds(20);
+    private DateTimeOffset _lastObservedAt;
+    private int _generation;
+    internal sealed record Indicator(string Identity, string Title, string Caption);
 
     public AgentKind Kind { get; }
     public event EventHandler? SessionsChanged;
-    /// <summary>Títulos das conversas do Codex (só o ChatGPT usa): uma conversa com registro é deixada para o registro.</summary>
+    /// <summary>Títulos conhecidos do Codex, apenas como contexto. Uma coincidência de título não identifica uma conversa.</summary>
     public Func<IEnumerable<string?>>? CodexThreadTitles { get; set; }
     /// <summary>Motivo curto do bloqueio do Codex, ou null quando livre (só o ChatGPT usa).</summary>
     public Func<string?>? CodexBlockedReason { get; set; }
     /// <summary>Duração da última consulta à janela (diagnóstico do custo).</summary>
     public TimeSpan LastProbeCost { get; private set; }
 
-    /// <param name="skipTitles">Títulos já acompanhados por outro provedor (ex.: tarefas Work do Codex), para não duplicar.</param>
+    /// <param name="skipTitles">Títulos que outro provedor também acompanha, para indicar possíveis coincidências.</param>
     public ChatActivityProvider(App app, Func<bool> enabled, Func<IEnumerable<string?>>? skipTitles = null)
     {
         _app = app;
@@ -62,18 +65,37 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
 
     public void Start()
     {
-        if (_cts is not null) return;
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
+        CancellationToken token;
+        lock (_gate)
+        {
+            if (_cts is not null) return;
+            _cts = new CancellationTokenSource();
+            token = _cts.Token;
+        }
         var thread = new Thread(() => Loop(token)) { IsBackground = true, Name = "ChatActivity-" + _app, Priority = ThreadPriority.BelowNormal };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
     }
 
-    public void Dispose() { _cts?.Cancel(); _cts = null; }
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _cts?.Cancel();
+            _cts = null;
+            _sessions.Clear();
+        }
+    }
 
     private void Loop(CancellationToken token)
     {
+        // A chamada COM pode ficar presa. O relógio descarta a observação sem lançar outras consultas concorrentes.
+        using var watchdog = new System.Threading.Timer(_ =>
+        {
+            try { CheckFreshness(DateTimeOffset.UtcNow, token); }
+            catch (Exception ex) { WinStatusBar.App.Log($"Chat {_app}: {ex.Message}"); }
+        }, null, IdleInterval, IdleInterval);
+        using var stopWatchdog = token.Register(watchdog.Dispose);
         while (!token.IsCancellationRequested)
         {
             // Tela apagada ou sessão bloqueada: não consulta as janelas (cada consulta também faz o app consultado
@@ -84,6 +106,7 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
             {
                 if (_enabled())
                 {
+                    int generation = Volatile.Read(ref _generation);
                     var windows = Windows();
                     open = windows.Count > 0;
                     var now = DateTime.UtcNow;
@@ -94,15 +117,17 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
                         var sw = Stopwatch.StartNew();
                         var found = open ? Probe(windows) : [];
                         LastProbeCost = sw.Elapsed;
-                        Apply(found);
+                        if (sw.Elapsed > ObservationLifetime) CheckFreshness(DateTimeOffset.UtcNow, token, failed: true);
+                        else Apply(found, DateTimeOffset.Now, token, generation: generation);
                     }
                 }
-                else Apply([]);
+                else Apply([], DateTimeOffset.Now, token);
             }
             catch (Exception ex)
             {
                 WinStatusBar.App.Log($"Chat {_app}: {ex.GetType().Name}: {ex.Message}");
                 _uia = null; // recria na próxima volta
+                CheckFreshness(DateTimeOffset.UtcNow, token, failed: true);
             }
             token.WaitHandle.WaitOne(open ? BusyInterval : IdleInterval);
         }
@@ -110,20 +135,27 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
 
     private bool HasRunning()
     {
-        lock (_gate) return _sessions.Values.Any(s => s.State == AgentState.Running);
+        lock (_gate) return _sessions.Values.Any(s => s.IsWorking);
     }
 
-    /// <summary>Conversas em andamento agora: título → legenda.</summary>
-    private List<(string Title, string Caption)> Probe(List<IntPtr> windows)
+    private static string WindowKey(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out uint pid);
+        using var process = Process.GetProcessById((int)pid);
+        return $"{pid}:{process.StartTime.ToUniversalTime().Ticks}:{hwnd}";
+    }
+
+    private List<Indicator> Probe(List<IntPtr> windows)
     {
         _uia ??= (IUIAutomation)new CUIAutomation();
-        var result = new List<(string, string)>();
+        var result = new List<Indicator>();
         foreach (var hwnd in windows)
         {
             var root = _uia.ElementFromHandle(hwnd);
             if (root is null) continue;
-            if (_app == App.ChatGpt) ProbeChatGpt(root, result);
-            else if (_app == App.Claude) ProbeClaude(root, result);
+            string window = WindowKey(hwnd);
+            if (_app == App.ChatGpt) ProbeChatGpt(root, window, result);
+            else if (_app == App.Claude) ProbeClaude(root, window, result);
             else
             {
                 // A visible stop-generation button is evidence; background Lenovo processes are not.
@@ -132,13 +164,13 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
                 if (stop is not null && QiraActivity.IsGenerating(stop.GetCurrentPropertyValue(30011) as string, NameOf(stop),
                     stop.GetCurrentPropertyValue(30022) is false, stop.GetCurrentPropertyValue(30010) is true,
                     stop.GetCurrentPropertyValue(30003) is int type && type == 50000))
-                    result.Add(("Conversa no Lenovo Qira", "Respondendo no aplicativo Lenovo · modo controlado pelo Qira"));
+                    result.Add(new(window, "Conversa no Lenovo Qira", "Respondendo no aplicativo Lenovo · modo controlado pelo Qira"));
             }
         }
         return result;
     }
 
-    private void ProbeChatGpt(IUIAutomationElement root, List<(string, string)> result)
+    private void ProbeChatGpt(IUIAutomationElement root, string window, List<Indicator> result)
     {
         var bars = root.FindAll(TreeScopeDescendants, _uia!.CreatePropertyCondition(ControlTypeProperty, StatusBarControl));
         if (bars is null) return;
@@ -149,19 +181,28 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
             string status = NameOf(bar);
             if (status.Length == 0 || !ChatGptBusy.IsMatch(status)) continue;
             // O indicador fica dentro do botão da conversa na barra lateral: o nome do botão é o título.
-            string title = NameOf(walker.GetParentElement(bar));
-            if (title.Length == 0) title = Localization.T("Conversa no ChatGPT");
-            result.Add((title, status));
+            var button = walker.GetParentElement(bar);
+            string title = NameOf(button);
+            // UIA_RuntimeIdPropertyId. Quando ausente, preservar cada indicador, mesmo com o título repetido.
+            string element = $"slot-{i}";
+            try
+            {
+                if (button?.GetCurrentPropertyValue(30000) is int[] { Length: > 0 } runtime)
+                    element = string.Join(".", runtime);
+            }
+            catch (COMException) { }
+            if (title.Length == 0) title = WinStatusBar.Core.LocalizedText.T("Conversa no ChatGPT");
+            result.Add(new(window + ":" + element, title, status));
         }
     }
 
-    private void ProbeClaude(IUIAutomationElement root, List<(string, string)> result)
+    private void ProbeClaude(IUIAutomationElement root, string window, List<Indicator> result)
     {
         var responding = root.FindFirst(TreeScopeDescendants, NameIn(ClaudeResponding));
         if (responding is null) return;
         // Tela de sessão do Code: a atividade já vem das sessões do Claude Code.
         if (root.FindFirst(TreeScopeDescendants, NameIn(ClaudeCodeView)) is not null) return;
-        result.Add((Localization.T("Conversa no Claude"), NameOf(responding)));
+        result.Add(new(window, WinStatusBar.Core.LocalizedText.T("Conversa no Claude"), NameOf(responding)));
     }
 
     private IUIAutomationCondition NameIn(string[] names)
@@ -179,62 +220,77 @@ public sealed class ChatActivityProvider : IAgentActivityProvider, IDisposable
         catch { return string.Empty; }
     }
 
-    private void Apply(List<(string Title, string Caption)> found)
+    internal void CheckFreshness(DateTimeOffset now, CancellationToken token, bool failed = false)
     {
-        var skip = _skipTitles().Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
-        var now = DateTimeOffset.Now;
+        lock (_gate)
+        {
+            if (token.IsCancellationRequested) return;
+            if (!_enabled()) Interlocked.Increment(ref _generation);
+            else if (_sessions.Count == 0 || (!failed && now - _lastObservedAt <= ObservationLifetime)) return;
+        }
+        Apply([], now, token, unavailable: true);
+    }
+
+    internal void Apply(List<Indicator> found, DateTimeOffset now, CancellationToken token, bool unavailable = false, int? generation = null)
+    {
+        if (token.IsCancellationRequested) return;
+        var known = found.Count == 0 ? [] : _skipTitles().Concat(CodexThreadTitles?.Invoke() ?? []).ToList();
         bool changed = false;
         lock (_gate)
         {
-            var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var (title, caption) in found)
+            if (token.IsCancellationRequested || (unavailable && _lastObservedAt > now)
+                || (generation is not null && generation != _generation)) return;
+            if (!_enabled())
             {
-                if (ChatProbeSchedule.MatchesThread(title, skip)) continue;
-                string id = $"{(_app == App.Qira ? "qira" : _app == App.ChatGpt ? "chatgpt" : "claude-chat")}:{title}";
+                Interlocked.Increment(ref _generation);
+                changed = _sessions.Count > 0;
+                _sessions.Clear();
+                found = [];
+            }
+            if (!unavailable) _lastObservedAt = now;
+            var live = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (identity, title, caption) in found)
+            {
+                string id = $"{(_app == App.Qira ? "qira" : _app == App.ChatGpt ? "chatgpt" : "claude-chat")}:{identity}";
                 if (!live.Add(id)) continue;
                 if (!_sessions.TryGetValue(id, out var s))
                 {
-                    s = new AgentSession { Kind = Kind, Id = id, ObservationSource = "Acessibilidade da janela (inferência)", AgentName = _app == App.Qira ? "Lenovo Qira" : _app == App.ChatGpt ? "ChatGPT" : "Claude", Title = title, StartedAt = now };
+                    s = new AgentSession { Kind = Kind, Id = id, AgentName = _app == App.Qira ? "Lenovo Qira" : _app == App.ChatGpt ? "ChatGPT" : "Claude" };
                     _sessions[id] = s;
+                }
+                if (s.State != AgentState.Running || s.Caption != caption || s.Title != title)
+                {
+                    s.LastActivity = now;
+                    s.State = AgentState.Running;
+                    s.Title = title;
+                    s.Caption = caption;
+                    s.StartedAt ??= now;
+                    s.ObservationStale = false;
+                    s.ObservationSource = ChatProbeSchedule.MatchesThread(title, known)
+                        ? "Acessibilidade da janela · possível coincidência de título com o Codex"
+                        : "Acessibilidade da janela (inferência)";
                     changed = true;
                 }
-                if (s.State != AgentState.Running)
-                    WinStatusBar.App.Log($"Chat {_app}: em andamento · {title} · {caption} (consulta {LastProbeCost.TotalMilliseconds:0} ms)");
-                if (s.State != AgentState.Running || s.Caption != caption) { s.State = AgentState.Running; s.Caption = caption; s.StartedAt ??= now; changed = true; }
-                s.LastActivity = now;
             }
             foreach (var s in _sessions.Values.Where(s => !live.Contains(s.Id)).ToList())
             {
                 if (s.State == AgentState.Running)
                 {
-                    // Só o ChatGPT consulta o Codex: com registro, o registro manda; sem registro e com o Codex sem cota, foi a cota.
-                    string? blocked = null;
-                    var action = _app == App.ChatGpt
-                        ? ChatProbeSchedule.OnIndicatorGone(ChatProbeSchedule.MatchesThread(s.Title, CodexThreadTitles?.Invoke() ?? []),
-                            blocked = CodexBlockedReason?.Invoke())
-                        : IndicatorGoneAction.Unconfirmed;
-                    double seconds = (now - (s.StartedAt ?? now)).TotalSeconds;
-                    switch (action)
-                    {
-                        case IndicatorGoneAction.Remove:
-                            WinStatusBar.App.Log($"Chat {_app}: indicador ausente · {s.Title} · a conversa está no registro do Codex, que define o estado");
-                            _sessions.Remove(s.Id);
-                            break;
-                        case IndicatorGoneAction.BlockedByQuota:
-                            WinStatusBar.App.Log($"Chat {_app}: indicador ausente · {s.Title} · Codex sem cota ({blocked}) após {seconds:0} s");
-                            s.State = AgentState.Interrupted; s.Caption = CodexQuotaText.ChatRefused(blocked!); s.LastActivity = now; s.StartedAt = null;
-                            break;
-                        default:
-                            WinStatusBar.App.Log($"Chat {_app}: indicador ausente; conclusão não confirmada · {s.Title} após {seconds:0} s");
-                            s.State = AgentState.Unknown; s.Caption = "Indicador não observado · conclusão não confirmada"; s.LastActivity = now; s.StartedAt = null;
-                            break;
-                    }
+                    // O desaparecimento do indicador não identifica o motivo, mesmo com a cota do Codex esgotada.
+                    s.State = AgentState.Unknown;
+                    s.ObservationStale = true;
+                    s.Caption = unavailable ? "Consulta à janela indisponível · conclusão não confirmada"
+                        : "Indicador não observado · conclusão não confirmada";
+                    if (_app == App.ChatGpt && !string.IsNullOrEmpty(CodexBlockedReason?.Invoke()))
+                        s.ObservationSource += " · cota do Codex esgotada, sem vínculo confirmado";
+                    s.StartedAt = null;
+                    s.LastActivity = now;
                     changed = true;
                 }
                 else if (now - s.LastActivity > KeepFinished) { _sessions.Remove(s.Id); changed = true; }
             }
         }
-        if (changed) SessionsChanged?.Invoke(this, EventArgs.Empty);
+        if (changed && !token.IsCancellationRequested) SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>

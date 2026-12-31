@@ -65,17 +65,37 @@ public static class DesktopActionCatalog
     public static bool Contains(string action) => ByName.ContainsKey(action);
     public static DesktopActionSpec? Get(string action) => ByName.GetValueOrDefault(action);
 
-    /// <summary>Precisa do auxiliar de administrador antes de tentar (o resto tenta sem e só eleva se o Windows negar).</summary>
+    /// <summary>Precisa do auxiliar de administrador antes de executar.</summary>
     public static bool NeedsElevation(DesktopActionRequest r)
         => r.Elevated == true
         || r.Action == "service" && r.Op is "start" or "stop" or "restart"
         || r.Action == "registry" && r.Op is "write" or "delete" && (r.Path ?? "").Split('\\')[0].ToUpperInvariant() is "HKLM" or "HKEY_LOCAL_MACHINE" or "HKCR" or "HKEY_CLASSES_ROOT" or "HKU" or "HKEY_USERS";
 
-    /// <summary>Falha "acesso negado" sem efeito parcial: pode ser repetida no auxiliar elevado com segurança.</summary>
-    public static bool RetryElevatedOnDenied(DesktopActionRequest r)
-        => r.Elevated != true && (r.Action is "registry" or "service" || r.Action == "process" && r.Op == "kill"
-            || r.Action == "file" && r.Op is "write" or "append" or "move" or "rename" or "delete" or "mkdir" && r.Scope != "verified");
+    /// <summary>Um erro genérico de permissão não prova que a operação ficou sem efeito.</summary>
+    public static bool RetryElevatedOnDenied(DesktopActionRequest r) => false;
+
+    /// <summary>Consultas do executor e das receitas. A leitura não comprova uma alteração.</summary>
+    public static bool IsRead(DesktopActionRequest r) => r.Action switch
+    {
+        "context" or "list_windows" or "observe" or "observe_foreground" or "find" or "clipboard_get"
+            or "wait" or "wait_window" or "screen" or "copy_selection" => true,
+        "file" => r.Op is null or "list" or "read" or "exists" or "info" or "search",
+        "office" => r.Op is "state" or "read",
+        "registry" => r.Op is null or "read",
+        "service" => r.Op is null or "status",
+        "process" => r.Op is null or "list",
+        "install" => r.Op is null or "search",
+        "system" => r.Op is "apps_discover" or "network_list" or "network_diagnose" or "network_access" or
+            "windows_query" or "windows_query_catalog" or "revit_discover" or "dynamo_inspect" or
+            "setting_read" or "settings_catalog" or "capabilities" or "info" or "battery" or "ip" or "wifi" or
+            "printers" or "apps" or "services" or "startup",
+        _ => false
+    };
 }
+
+/// <summary>Correlação de uma entrega no canal local, separada do JSON da IA e da identidade das receitas.</summary>
+public sealed record DesktopDelivery(Guid Id, DesktopActionRequest Request);
+public sealed record DesktopReceipt(Guid Id, DesktopActionResult Result);
 
 /// <summary>Resultados possíveis de uma operação.</summary>
 public static class DesktopStatus
@@ -83,4 +103,8 @@ public static class DesktopStatus
     public const string Done = "concluída", Partial = "parcial", Failed = "falhou", Blocked = "bloqueada", Cancelled = "cancelada";
     /// <summary>Marca de "o Windows negou por falta de administrador".</summary>
     public const string NeedsAdmin = "[requer administrador]";
+    public const string UncertainMethod = "broker/uncertain";
+    public static DesktopActionResult Unconfirmed(string reason) =>
+        new(reason + " Resultado não confirmado. Confira o estado antes de repetir.",
+            Success: false, Status: Partial, Method: UncertainMethod);
 }

@@ -2,6 +2,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
+using WinStatusBar.Core.Metrics;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Views.Panels;
@@ -16,6 +17,9 @@ internal sealed class FolderPopupWindow
     private bool _disposed;
     public bool IsOpen { get; private set; }
     public bool IsDragging { get; set; }
+    public bool Receiving { get; set; }
+    public bool Busy { get; set; }
+    public IntPtr Handle => WinRT.Interop.WindowNative.GetWindowHandle(_window);
 
     public FolderPopupWindow(string title, FrameworkElement content, Action opening, Action hidden)
     {
@@ -29,7 +33,7 @@ internal sealed class FolderPopupWindow
         _window.AppWindow.Closing += (_, e) => { if (!_disposed) { e.Cancel = true; Hide(); } };
         _window.Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.Deactivated && !IsDragging) Hide();
+            if (e.WindowActivationState == WindowActivationState.Deactivated && RecentFolderSession.CanDismiss(IsDragging, Receiving, Busy)) Hide();
         };
     }
 
@@ -64,9 +68,9 @@ internal sealed class FolderPopupWindow
         x = Math.Clamp(x, work.X, Math.Max(work.X, work.X + work.Width - outer.Width));
         y = Math.Clamp(y, work.Y, Math.Max(work.Y, work.Y + work.Height - outer.Height));
         _window.AppWindow.Move(new PointInt32(x, y));
-        IsOpen = true; _window.Activate(); _opening();
+        IsOpen = true; _window.Activate(); if (IsOpen) _opening();
     }
 
-    public void Hide() { if (!IsOpen) return; IsOpen = false; _window.AppWindow.Hide(); _hidden(); }
+    public void Hide() { if (!IsOpen) return; IsOpen = false; _hidden(); _window.AppWindow.Hide(); }
     public void Dispose() { if (_disposed) return; Hide(); _disposed = true; _window.Close(); }
 }

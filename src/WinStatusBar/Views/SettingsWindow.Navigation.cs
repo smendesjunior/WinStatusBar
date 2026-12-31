@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using WinStatusBar.Core.Settings;
@@ -42,7 +43,7 @@ public sealed partial class SettingsWindow
         SettingsPages.Children.Add(overlay);
         AutomationProperties.SetName(SettingsSearch, Localization.T("Pesquisar configurações"));
         var find = new KeyboardAccelerator { Key = VirtualKey.F, Modifiers = VirtualKeyModifiers.Control };
-        find.Invoked += (_, args) => { SettingsSearch.Focus(FocusState.Keyboard); args.Handled = true; };
+        find.Invoked += (_, args) => { _navigationRevision++; _locationMarker.Visibility = Visibility.Collapsed; SettingsSearch.Focus(FocusState.Keyboard); args.Handled = true; };
         Root.KeyboardAccelerators.Add(find);
         string category = Localization.T("Aplicativo");
         foreach (var page in NavItems().ToArray())
@@ -183,6 +184,8 @@ public sealed partial class SettingsWindow
     private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+        _navigationRevision++;
+        _locationMarker.Visibility = Visibility.Collapsed;
         var matches = FindSettings(sender.Text);
         if (matches.Length == 0 && !string.IsNullOrWhiteSpace(sender.Text))
             matches = [new(Localization.T("Nenhuma configuração encontrada"), Localization.T("Tente outro termo"), null, null, [])];
@@ -192,7 +195,11 @@ public sealed partial class SettingsWindow
     private void OnSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
         var link = args.ChosenSuggestion as SettingLink ?? FindSettings(args.QueryText).FirstOrDefault();
-        if (link?.Page is null || link.Target is null) return;
+        if (link?.Page is null || link.Target is null)
+        {
+            Announce(SettingsSearch, Localization.T("Nenhuma configuração encontrada"));
+            return;
+        }
         sender.Text = "";
         sender.ItemsSource = null;
         Nav.SelectedItem = link.Page;
@@ -208,15 +215,44 @@ public sealed partial class SettingsWindow
         int revision = ++_navigationRevision;
         _locationMarker.Visibility = Visibility.Collapsed;
         if (link.Target is not { } target) return;
-        bool opening = link.Parents.Any(parent => !parent.IsExpanded);
         foreach (var parent in link.Parents) parent.IsExpanded = true;
-        if (opening) await Task.Delay(330);
-        else await Task.Yield();
-        if (revision != _navigationRevision || _closingForExit) return;
+        bool Active() => revision == _navigationRevision && !_closingForExit &&
+            Interop.Win32.GetForegroundWindow() == WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var module = target == ModulesList ? _modules.FirstOrDefault(m => m.Title == link.Label) : null;
+        // A aba pode estar recém-aberta e a linha do ListView, ainda virtualizada.
+        await Task.Yield();
+        if (!Active()) return;
         PageScroll.UpdateLayout();
-        if (target == ModulesList && _modules.FirstOrDefault(m => m.Title == link.Label) is { } module &&
-            ModulesList.ContainerFromItem(module) is FrameworkElement container) target = container;
-        if (!target.IsLoaded || target.ActualHeight == 0) return;
+        if (module is not null) ModulesList.ScrollIntoView(module);
+        for (int attempt = 0; attempt < 12; attempt++)
+        {
+            if (module is not null && ModulesList.ContainerFromItem(module) is FrameworkElement row) target = row;
+            if (target.IsLoaded && target.ActualHeight > 0 && (module is null || target != ModulesList)) break;
+            await Task.Delay(32);
+            if (!Active()) return;
+            PageScroll.UpdateLayout();
+        }
+        string path = link.Location + " › " + link.Label;
+        if (!target.IsLoaded || target.ActualHeight == 0 || module is not null && target == ModulesList)
+        {
+            SettingsSearch.Focus(FocusState.Keyboard);
+            Announce(SettingsSearch, path + ". " + Localization.T("Controle indisponível."));
+            return;
+        }
+
+        var control = FindSettingControl(target);
+        if (control is not null && control.Focus(FocusState.Keyboard))
+        {
+            control.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            Announce(control, path);
+        }
+        else
+        {
+            // Seções apenas informativas ainda têm destino de teclado e anúncio do caminho.
+            if (link.Page?.Focus(FocusState.Keyboard) == true) Announce(link.Page, path);
+            else { SettingsSearch.Focus(FocusState.Keyboard); Announce(SettingsSearch, path); }
+            target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        }
         var point = target.TransformToVisual(SettingsPages).TransformPoint(default);
         // Preserve o título e as abas quando o resultado já cabe na primeira tela.
         bool pageOrTab = target == SettingsPage(_visiblePage) || _panelTitles.ContainsKey(target);
@@ -232,5 +268,34 @@ public sealed partial class SettingsWindow
         _locationMarker.Visibility = Visibility.Visible;
         await Task.Delay(1800);
         if (revision == _navigationRevision) _locationMarker.Visibility = Visibility.Collapsed;
+    }
+
+    private Control? FindSettingControl(FrameworkElement target)
+    {
+        static Control? First(FrameworkElement root)
+        {
+            if (root.Visibility != Visibility.Visible) return null;
+            if (root is Control { IsEnabled: true, IsTabStop: true } c && c is not ListViewItem) return c;
+            if (root is ListViewItem { ContentTemplateRoot: FrameworkElement template }) root = template;
+            return FocusManager.FindFirstFocusableElement(root) as Control;
+        }
+        if (First(target) is { } hit) return hit;
+        // Um cabeçalho de grupo é seguido pelo cartão com os controles.
+        if (target is TextBlock && target.Parent is Panel group)
+        {
+            foreach (var next in group.Children.Skip(group.Children.IndexOf(target) + 1).OfType<FrameworkElement>())
+            {
+                if (next is TextBlock text && ReferenceEquals(text.Style, Root.Resources["GroupTitle"])) break;
+                if (First(next) is { } control) return control;
+            }
+        }
+        return null;
+    }
+
+    private static void Announce(FrameworkElement element, string text)
+    {
+        var peer = FrameworkElementAutomationPeer.FromElement(element) ?? FrameworkElementAutomationPeer.CreatePeerForElement(element);
+        peer?.RaiseNotificationEvent(AutomationNotificationKind.ActionCompleted,
+            AutomationNotificationProcessing.MostRecent, text, "SettingsNavigation");
     }
 }

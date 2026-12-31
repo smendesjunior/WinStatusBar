@@ -9,8 +9,8 @@ public static partial class PowerPointActions
 {
     internal sealed record Style(string Background, string Accent, string Ink, string Font, string Layout);
     internal sealed record Page(string Title, string Body);
-    private sealed record Box(int Id, string Text, bool Title, float X, float Y, float Width, float Height);
-    private sealed record SlideData(int Id, int Index, int ShapeCount, Box[] Boxes);
+    private sealed record Box(int Id, string Text, bool Title, float X, float Y, float Width, float Height, string Style);
+    private sealed record SlideData(int Id, int Index, int ShapeCount, Box[] Boxes, string Style);
     private static readonly Style DefaultStyle = new("#F7F9FC", "#1556A4", "#172B44", "Aptos", "linhas");
 
     // PowerPoint usa o inteiro OLE_COLOR, com o canal vermelho no byte menos significativo.
@@ -38,7 +38,21 @@ public static partial class PowerPointActions
             style.Layout is not ("colunas" or "linhas")) throw BadAnswer();
     }
 
-    private static SlideData ReadSlide(dynamic slide, CancellationToken ct)
+    internal static string FontDigest(dynamic text, CancellationToken ct)
+    {
+        // Uma caixa pode conter trechos com fontes diferentes. A fonte agregada retorna "misto".
+        var runs = new List<object>();
+        foreach (dynamic run in text.Runs())
+        {
+            ct.ThrowIfCancellationRequested();
+            dynamic font = run.Font;
+            runs.Add(new { Start = (int)run.Start, Length = (int)run.Length, Name = (string?)font.Name,
+                Size = (float)font.Size, Bold = (int)font.Bold, Color = (int)font.Color.RGB });
+        }
+        return Digest(runs);
+    }
+
+    private static SlideData ReadSlide(dynamic slide, CancellationToken ct, bool design = false)
     {
         int count = slide.Shapes.Count;
         var boxes = new List<Box>();
@@ -52,20 +66,34 @@ public static partial class PowerPointActions
             int placeholder = kind == 14 ? (int)shape.PlaceholderFormat.Type : 0;
             if (placeholder is not (0 or 1 or 2 or 3 or 4 or 7)) continue;
             string text = shape.TextFrame.TextRange.Text;
-            if (!string.IsNullOrWhiteSpace(text))
-                boxes.Add(new((int)shape.Id, text, placeholder is 1 or 3, (float)shape.Left, (float)shape.Top,
-                    (float)shape.Width, (float)shape.Height));
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            string style = design ? Digest(new
+            {
+                Font = FontDigest((object)shape.TextFrame.TextRange, ct), Rotation = (float)shape.Rotation,
+                Visible = (int)shape.Fill.Visible, Fill = (int)shape.Fill.Type,
+                Color = (int)shape.Fill.ForeColor.RGB, Wrap = (int)shape.TextFrame.WordWrap,
+                AutoSize = (int)shape.TextFrame2.AutoSize
+            }) : "";
+            boxes.Add(new((int)shape.Id, text, placeholder is 1 or 3, (float)shape.Left, (float)shape.Top,
+                (float)shape.Width, (float)shape.Height, style));
         }
-        return new((int)slide.SlideID, (int)slide.SlideIndex, count, boxes.ToArray());
+        string background = design ? Digest(new
+        {
+            Master = (string)slide.Master.Name, Layout = (string)slide.CustomLayout.Name,
+            FollowMaster = (int)slide.FollowMasterBackground, Fill = (int)slide.Background.Fill.Type,
+            Color = (int)slide.Background.Fill.ForeColor.RGB,
+            Width = (float)slide.Parent.PageSetup.SlideWidth, Height = (float)slide.Parent.PageSetup.SlideHeight
+        }) : "";
+        return new((int)slide.SlideID, (int)slide.SlideIndex, count, boxes.ToArray(), background);
     }
 
     private static SlideData[] Read(dynamic win, bool all, CancellationToken token)
     {
-        if (!all) return [ReadSlide(win.View.Slide, token)];
+        if (!all) return [ReadSlide(win.View.Slide, token, true)];
         dynamic slides = win.Presentation.Slides;
         int count = slides.Count;
         var result = new SlideData[count];
-        for (int i = 1; i <= count; i++) result[i - 1] = ReadSlide(slides[i], token);
+        for (int i = 1; i <= count; i++) result[i - 1] = ReadSlide(slides[i], token, true);
         return result;
     }
 
@@ -99,7 +127,8 @@ public static partial class PowerPointActions
                 run.Token.ThrowIfCancellationRequested();
                 if (slide.Boxes.Length == 0) continue;
                 dynamic live = doc.Slides.FindBySlideID(slide.Id);
-                if (!ai && Digest(slide) != Digest(ReadSlide(live, run.Token))) throw new InvalidOperationException(Changed);
+                if (Digest(slide) != Digest(ReadSlide(live, run.Token, true))) throw new InvalidOperationException(Changed);
+                run.Token.ThrowIfCancellationRequested();
                 Restyle(live, slide, width, height, style);
                 changed++;
             }
@@ -157,15 +186,32 @@ public static partial class PowerPointActions
         }
     }
 
+    internal static string[] Reduce(string[] boxes, string[] proposals)
+    {
+        Check(proposals, boxes.Length);
+        var result = new string[boxes.Length];
+        bool shorter = false;
+        for (int i = 0; i < boxes.Length; i++)
+        {
+            string next = Revision(boxes[i], proposals[i]);
+            if (next.Length > boxes[i].Length) throw BadAnswer();
+            shorter |= next.Length < boxes[i].Length;
+            result[i] = next;
+        }
+        if (!shorter) throw new InvalidOperationException("A proposta não reduziu o texto. O slide foi mantido.");
+        return result;
+    }
+
     private static async Task<string> ReviseSlide(ActionRun run, bool notes)
     {
         var source = await Access<SlideData>(run, w => ReadSlide(w.View.Slide, run.Token));
         if (source.Boxes.Length == 0) throw new InvalidOperationException("Este slide não contém texto editável.");
         var result = await Ask<string[]>(run, notes
             ? "Escreva notas breves do apresentador para o slide. Responda com um array com uma única string."
-            : "Encurte cada texto, mantendo os fatos. Retorne um array de strings com a mesma quantidade e ordem, uma por caixa.",
+            : "Encurte os textos, sem aumentar nenhuma caixa. Preserve na mesma caixa fatos, medidas, unidades, siglas e datas. Repita o texto já conciso. Retorne um array de strings com a mesma quantidade e ordem, uma por caixa.",
             source.Boxes.Select(b => b.Text));
-        Check(result, notes ? 1 : source.Boxes.Length);
+        if (notes) Check(result, 1);
+        else result = Reduce(source.Boxes.Select(b => b.Text).ToArray(), result);
         return await Access<string>(run, w =>
         {
             dynamic slide = w.View.Slide;
@@ -181,7 +227,8 @@ public static partial class PowerPointActions
                 }
                 throw new InvalidOperationException("O slide não possui campo de notas.");
             }
-            var revisions = source.Boxes.Select((b, i) => (b.Id, text: result[i])).ToDictionary(x => x.Id, x => x.text);
+            var revisions = source.Boxes.Select((b, i) => (b.Id, old: b.Text, text: result[i]))
+                .Where(x => x.old != x.text).ToDictionary(x => x.Id, x => x.text);
             foreach (dynamic box in slide.Shapes)
                 if (revisions.TryGetValue((int)box.Id, out var text)) box.TextFrame.TextRange.Text = text;
             return Done;

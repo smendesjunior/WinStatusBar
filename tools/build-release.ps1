@@ -1,7 +1,8 @@
 ﻿# Build de release completo: testes → publish (self-contained, x64) → payload.zip → instalador → entrega e publicação.
-# Uso: powershell -File tools\build-release.ps1 [-KeepIntermediates] [-SandboxTest]
+# Uso: powershell -File tools\build-release.ps1 [-KeepIntermediates] [-SandboxTest | -OutputDirectory <pasta>]
 #   (sem opções)     entrega em Instalador (este PC se atualiza por lá) e publica no GitHub (código + Release).
 #   -SandboxTest     só gera tools\sandbox\teste\WinStatusBar-Setup.exe para testar no Windows Sandbox (sem Instalador e sem GitHub).
+#   -OutputDirectory grava somente o EXE versionado no destino especificado.
 #   -KeepIntermediates mantém artifacts, bin e obj.
 param([switch]$KeepIntermediates, [switch]$SandboxTest, [string]$OutputDirectory)
 if ($SandboxTest -and $OutputDirectory) { throw 'Use -SandboxTest ou -OutputDirectory.' }
@@ -9,10 +10,37 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $dotnet = 'C:\Program Files\dotnet\dotnet.exe'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'; $env:DOTNET_NOLOGO = '1'
+if ($OutputDirectory) { $OutputDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory) }
+$publishing = -not $SandboxTest -and -not $OutputDirectory
+. (Join-Path $PSScriptRoot 'entrega.ps1')
+$lock = Enter-BuildLock $root
+Push-Location $root
+try {
 $updateBuild = [DateTime]::UtcNow.ToString('yyyyMMddHHmmss')
 $version = (Select-Xml -Path (Join-Path $root 'Directory.Build.props') -XPath '//Version').Node.InnerText
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Versão inválida em Directory.Build.props: '$version'" }
-$art = Join-Path $root ('artifacts\build-' + $updateBuild)
+$final = Join-Path $root 'Instalador'
+$target = Join-Path $final 'WinStatusBar-Setup.exe'
+$manifestPath = Join-Path $final 'WinStatusBar-update.json'
+$receipt = Join-Path $root "docs\instalador\publicacao-v$version.json"
+$resume = $publishing -and (Test-Path -LiteralPath $receipt)
+if ($publishing) {
+    . (Join-Path $PSScriptRoot 'github\comum.ps1')
+    $head = Get-MainHead
+    Restore-LocalDelivery $final
+    if ($resume) {
+        $updateBuild = ([IO.File]::ReadAllText($receipt) | ConvertFrom-Json).Build
+        Assert-CleanMain $head
+        Assert-ReleaseIdentity $receipt $version $updateBuild $head $target $manifestPath
+        Write-Host "Retomando a entrega conferida de v$version (compilação $updateBuild)."
+    } else {
+        $remoteTag = Invoke-Native git @('ls-remote','--tags','origin',"refs/tags/v$version") 'Consulta das versões publicadas'
+        $localTag = Invoke-Native git @('tag','--list',"v$version") 'Consulta das etiquetas locais'
+        if ($remoteTag -or $localTag) { throw "A etiqueta v$version já existe e não há recibo para retomada. Confira a Release antes de gerar outra versão." }
+    }
+}
+if (-not $resume) {
+$art = Join-Path $root ('artifacts\build-' + $updateBuild + '-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $app = Join-Path $art 'publish\WinStatusBar'
 $col = Join-Path $art 'publish\collector'
 $sensors = Join-Path $art 'publish\sensors'
@@ -22,17 +50,6 @@ $inst = Join-Path $art 'installer'
 New-Item -ItemType Directory -Force $app, $col, $inst | Out-Null
 Write-Host "== WinStatusBar $version (compilação $updateBuild)"
 $utf8 = New-Object Text.UTF8Encoding $false
-
-if (-not $SandboxTest -and -not $OutputDirectory) {
-    # Versão já publicada? Confere ANTES de mexer nos CHANGELOGs e de entregar em Instalador (que este PC instala).
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $remoteTag = @(& git -C $root ls-remote --tags origin "refs/tags/v$version" 2>&1); $lsCode = $LASTEXITCODE
-    $localTag = @(& git -C $root tag --list "v$version")
-    $ErrorActionPreference = $old
-    if ($lsCode -ne 0) { throw "Não foi possível consultar as versões publicadas no GitHub (git ls-remote): $($remoteTag -join ' ')" }
-    if ($remoteTag) { throw "A versão $version já foi publicada. Suba a versão em Directory.Build.props e registre-a nos dois CHANGELOGs." }
-    if ($localTag) { throw "A etiqueta v$version existe só neste PC: a versão $version não chegou ao GitHub (uma publicação anterior parou no meio). Apague a etiqueta com 'git tag -d v$version' e gere o instalador de novo, ou suba a versão em Directory.Build.props." }
-}
 
 # A compilação entra no CHANGELOG antes do publish (o app leva o CHANGELOG.md para Configurações › Atualizações).
 # Só na publicação real (a versão acabou de ser conferida como nova); aceita o marcador BUILD ou o número de um build
@@ -45,23 +62,42 @@ foreach ($name in $(if ($SandboxTest -or $OutputDirectory) { @() } else { 'CHANG
     if ($updated -ne $text) { [IO.File]::WriteAllText($file, $updated, $utf8) }
 }
 
+$source = $root
+if ($publishing) {
+    Invoke-Native git @('add','-A') 'Preparação da revisão' | Out-Null
+    $tree = Invoke-Native git @('write-tree') 'Identificação da revisão'
+    & (Join-Path $PSScriptRoot 'github\verificar-segredos.ps1')
+    Assert-ReleaseTree $tree $head
+    $source = Join-Path $art 'source'
+    Export-ReleaseTree $tree $source
+    if ((Select-Xml -Path (Join-Path $source 'Directory.Build.props') -XPath '//Version').Node.InnerText -ne $version) {
+        throw 'A versão mudou durante a preparação.'
+    }
+    foreach ($name in 'CHANGELOG.md','CHANGELOG.en.md') {
+        if ([IO.File]::ReadAllText((Join-Path $source $name)) -notmatch "(?m)^## \[$([regex]::Escape($version))\][^\r\n]* (?:compilação|build) $updateBuild\r?$") {
+            throw "O arquivo $name não identifica esta compilação."
+        }
+    }
+}
+
+$testArtifacts = if ($publishing) { Join-Path $source 'artifacts\tests' } else { Join-Path $art 'tests' }
 Write-Host '== Testes'
 # Um testhost anterior ainda pode manter DLLs em uso no Windows. Isole cada compilação.
-& $dotnet test (Join-Path $root 'tests\WinStatusBar.Tests\WinStatusBar.Tests.csproj') -c Release --artifacts-path (Join-Path $art 'tests') -nologo -v q
+& $dotnet test (Join-Path $source 'tests\WinStatusBar.Tests\WinStatusBar.Tests.csproj') -c Release --artifacts-path $testArtifacts -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'Testes falharam' }
 
 Write-Host '== Publish WinStatusBar'
-& $dotnet publish (Join-Path $root 'src\WinStatusBar\WinStatusBar.csproj') -c Release -r win-x64 --self-contained true -o $app -nologo -v q -p:PublishReadyToRun=true "-p:NetworkUpdateBuild=$updateBuild"
+& $dotnet publish (Join-Path $source 'src\WinStatusBar\WinStatusBar.csproj') -c Release -r win-x64 --self-contained true -o $app -nologo -v q -p:PublishReadyToRun=true "-p:NetworkUpdateBuild=$updateBuild"
 if ($LASTEXITCODE -ne 0) { throw 'Publish do app falhou' }
 
 Write-Host '== Publish Collector'
-& $dotnet publish (Join-Path $root 'src\WinStatusBar.Collector\WinStatusBar.Collector.csproj') -c Release -r win-x64 --self-contained true -o $col -nologo -v q
+& $dotnet publish (Join-Path $source 'src\WinStatusBar.Collector\WinStatusBar.Collector.csproj') -c Release -r win-x64 --self-contained true -o $col -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'Publish do coletor falhou' }
 # O coletor compartilha o runtime self-contained do app; copia apenas os arquivos próprios.
 Get-ChildItem $col -Filter 'WinStatusBar.Collector*' | Copy-Item -Destination $app -Force
 
 Write-Host '== Publish Sensors'
-& $dotnet publish (Join-Path $root 'src\WinStatusBar.Sensors\WinStatusBar.Sensors.csproj') -c Release -r win-x64 --self-contained true -o $sensors -nologo -v q
+& $dotnet publish (Join-Path $source 'src\WinStatusBar.Sensors\WinStatusBar.Sensors.csproj') -c Release -r win-x64 --self-contained true -o $sensors -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'Publish do leitor de sensores falhou' }
 New-Item -ItemType Directory -Force (Join-Path $app 'Sensors') | Out-Null
 Copy-Item (Join-Path $sensors '*') (Join-Path $app 'Sensors') -Recurse -Force
@@ -70,11 +106,11 @@ Remove-Item (Join-Path $app 'Sensors\*.pdb') -Force -ErrorAction SilentlyContinu
 Remove-Item (Join-Path $app '*.pdb') -Force -ErrorAction SilentlyContinue
 Write-Host '== Publish Automation'
 $automation = Join-Path $art 'publish\automation'
-& $dotnet publish (Join-Path $root 'src\WinStatusBar.Automation\WinStatusBar.Automation.csproj') -c Release -r win-x64 --self-contained true -o $automation -nologo -v q
+& $dotnet publish (Join-Path $source 'src\WinStatusBar.Automation\WinStatusBar.Automation.csproj') -c Release -r win-x64 --self-contained true -o $automation -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'Publish do auxiliar de controle falhou' }
 # IAs da barra no Codex (encaminhador da porta 11435): mesma pasta do auxiliar de controle, aproveitando o .NET de lá.
 Write-Host '== Publish IAs no Codex'
-& $dotnet publish (Join-Path $root 'src\WinStatusBar.CodexIAs\WinStatusBar.CodexIAs.csproj') -c Release -r win-x64 --self-contained true -o $automation -nologo -v q
+& $dotnet publish (Join-Path $source 'src\WinStatusBar.CodexIAs\WinStatusBar.CodexIAs.csproj') -c Release -r win-x64 --self-contained true -o $automation -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw 'Publish das IAs no Codex falhou' }
 if (-not (Test-Path (Join-Path $automation 'WinStatusBar.CodexIAs.exe'))) { throw 'WinStatusBar.CodexIAs.exe ausente no publish' }
 Remove-Item (Join-Path $automation '*.pdb') -Force -ErrorAction SilentlyContinue
@@ -82,11 +118,11 @@ New-Item -ItemType Directory -Force (Join-Path $app 'Automation') | Out-Null
 Copy-Item (Join-Path $automation '*') (Join-Path $app 'Automation') -Recurse -Force
 Write-Host '== Payload'
 # Compactação máxima do .NET (Deflate SmallestSize), melhor que Compress-Archive Optimal.
-& $dotnet run (Join-Path $root 'tools\make-payload.cs') -- $app $payload
+& $dotnet run (Join-Path $source 'tools\make-payload.cs') -- $app $payload
 if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar o payload' }
 
 Write-Host '== Instalador'
-& $dotnet publish (Join-Path $root 'src\WinStatusBar.Setup\WinStatusBar.Setup.csproj') -c Release -r win-x64 -o $inst -nologo -v q "-p:PayloadZip=$payload"
+& $dotnet publish (Join-Path $source 'src\WinStatusBar.Setup\WinStatusBar.Setup.csproj') -c Release -r win-x64 -o $inst -nologo -v q "-p:PayloadZip=$payload"
 if ($LASTEXITCODE -ne 0) { throw 'Publish do instalador falhou' }
 Remove-Item (Join-Path $inst '*.pdb') -Force -ErrorAction SilentlyContinue
 
@@ -98,11 +134,8 @@ if ($setup.Length -lt 50MB) { throw "Instalador pequeno demais ($($setup.Length)
 if ($OutputDirectory) {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
     $target = Join-Path $OutputDirectory "WinStatusBar-$version-Setup.exe"
-    Copy-Item -LiteralPath $setup.FullName -Destination $target
-    $sourceHash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sourceHash) {
-        throw 'A cópia do instalador não passou na verificação SHA-256.'
-    }
+    $sourceHash = Copy-CheckedSetup $setup.FullName $target
+    [IO.File]::Delete("$target.previous")
     Write-Host "Instalador: $target"
     Write-Host "SHA-256: $sourceHash"
 } elseif ($SandboxTest) {
@@ -123,51 +156,61 @@ if ($OutputDirectory) {
     [IO.File]::WriteAllText((Join-Path $testDir 'teste-instalador.wsb'), $wsb, $utf8)
     Write-Host "Instalador de teste (compilação $updateBuild): $testDir\WinStatusBar-Setup.exe — abra teste-instalador.wsb nessa pasta"
 } else {
-    # Entrega local: este PC se atualiza por Instalador (update-source.json com Mode Local).
-    $final = Join-Path $root 'Instalador'
-    New-Item -ItemType Directory -Force $final | Out-Null
-    $target = Join-Path $final 'WinStatusBar-Setup.exe'
-    Copy-Item $setup.FullName $target -Force
-    Write-Host ("Instalador: {0} ({1:N1} MB)" -f $target, ((Get-Item $target).Length / 1MB))
-    $manifestPath = Join-Path $final 'WinStatusBar-update.json'
-    $manifest = [ordered]@{
-        Version = $version
-        Build   = $updateBuild
-        Sha256  = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
-        Size    = (Get-Item -LiteralPath $target).Length
-        Url     = "https://github.com/smendesjunior/WinStatusBar/releases/download/v$version/WinStatusBar-Setup.exe"
+    Assert-ReleaseTree $tree $head
+    $original = Invoke-Native git @('rev-parse','HEAD^{tree}') 'Consulta da árvore inicial'
+    if ($original -ne $tree) {
+        Invoke-Native git @('commit','-q','-m',"Release v$version (build $updateBuild)") 'git commit' | Out-Null
     }
-    # Manifesto por último: nunca anuncia um instalador ainda em cópia.
-    [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json), $utf8)
+    $commit = Get-MainHead
+    if ((Invoke-Native git @('rev-parse',"$commit^{tree}") 'Conferência do commit') -cne $tree) {
+        throw 'O commit não corresponde à revisão testada. Entrega cancelada.'
+    }
+    Assert-CleanMain $commit
+    Set-LocalDelivery $setup.FullName $final $version $updateBuild
+    Save-ReleaseReceipt $receipt $version $updateBuild $commit $target $manifestPath
+    Write-Host "Instalador: $target"
+}
+}
 
-    # Publicação: GitHub (código + Release). Falha não apaga a entrega local; fica como pendência no log.
-    $published = $false
+if ($publishing) {
     try {
         & (Join-Path $PSScriptRoot 'publicar-github.ps1') -Version $version -Build $updateBuild -Setup $target -Manifest $manifestPath
-        $published = $true
     } catch {
-        Write-Warning "Instalador gerado em Instalador, mas a publicação no GitHub ficou pendente: $($_.Exception.Message)"
+        throw "Entrega local preservada. GitHub sem nova publicação confirmada: $($_.Exception.Message)"
     }
 
     # winget (WinStatusBar.WinStatusBar): só em versão MINOR ou MAJOR. PATCH fica no GitHub (os PCs se atualizam sozinhos).
-    if ($published) {
-        $previous = @(git -C $root tag --list 'v*' --sort=-v:refname | Where-Object { $_ -ne "v$version" })[0]
-        $minorChanged = -not $previous -or ([version]$previous.TrimStart('v')).ToString(2) -ne ([version]$version).ToString(2)
-        if ($minorChanged) {
-            try { & (Join-Path $PSScriptRoot 'winget\publicar-winget.ps1') -Version $version }
-            catch { Write-Warning "Release publicada no GitHub, mas o pedido do winget ficou pendente: $($_.Exception.Message)" }
-        } else { Write-Host "winget: versão PATCH ($previous → v$version), pacote não atualizado." }
-    }
+    $previous = @(git -C $root tag --list 'v*' --sort=-v:refname | Where-Object { $_ -ne "v$version" })[0]
+    $minorChanged = -not $previous -or ([version]$previous.TrimStart('v')).ToString(2) -ne ([version]$version).ToString(2)
+    if ($minorChanged) {
+        try { & (Join-Path $PSScriptRoot 'winget\publicar-winget.ps1') -Version $version }
+        catch { Write-Warning "Release publicada no GitHub, mas o pedido do winget ficou pendente: $($_.Exception.Message)" }
+    } else { Write-Host "winget: versão PATCH ($previous → v$version), pacote não atualizado." }
 }
 
-# Limpeza (determinação de 07/11/2026): a pasta fica só com os arquivos finais. Remove este build e os anteriores
-# (artifacts inteiro), bin/obj e saídas de diagnóstico; o instalador final já está em Instalador.
+# Todos os fluxos EXE e a limpeza manual usam a mesma trava. Preserve destinos indicados
+# pelo chamador e diretórios de outros trabalhos em artifacts.
 if (-not $KeepIntermediates) {
-    & $dotnet build-server shutdown 2>&1 | Out-Null
-    Remove-Item (Join-Path $root 'artifacts') -Recurse -Force -ErrorAction SilentlyContinue
-    Get-ChildItem (Join-Path $root 'src'), (Join-Path $root 'tests') -Directory -Recurse -Force |
-        Where-Object { $_.Name -in 'bin', 'obj' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    $artifacts = Join-Path $root 'artifacts'
+    $temporary = @(Get-ChildItem -LiteralPath $artifacts -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^build-\d{14}(-[a-f0-9]{8})?$' })
+    if (-not (Test-Path -LiteralPath (Join-Path $artifacts 'msix'))) {
+        $temporary += @(Get-ChildItem (Join-Path $root 'src'), (Join-Path $root 'tests') -Directory -Recurse -Force |
+            Where-Object { $_.Name -in 'bin', 'obj' })
+    }
+    foreach ($item in $temporary) {
+        $path = [IO.Path]::GetFullPath($item.FullName)
+        if (-not $path.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase) -or $item.LinkType) { continue }
+        if ($OutputDirectory -and $target.StartsWith("$path\", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Get-ChildItem (Join-Path $root 'tools\diag') -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -in '.txt', '.log', '.png' } | Remove-Item -Force -ErrorAction SilentlyContinue
-    Write-Host 'Temporários e builds anteriores removidos (artifacts, bin, obj, saídas de diagnóstico).'
+    if (-not (Get-ChildItem -LiteralPath $artifacts -Force -ErrorAction SilentlyContinue)) {
+        Remove-Item -LiteralPath $artifacts -Force -ErrorAction SilentlyContinue
+    }
+}
+} finally {
+    Pop-Location
+    $lock.Dispose()
 }

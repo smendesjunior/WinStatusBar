@@ -93,12 +93,15 @@ public sealed class ClaudeProvider : IProvider
 
     /// <summary>Roda o claude -p. O texto vai por <paramref name="onText"/>; com a opção de comandos ligada, cada uso de
     /// ferramenta (e cada recusa) vira uma linha de andamento por <paramref name="onStatus"/>, nunca no texto.</summary>
-    public async Task<Answer> RunAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText, Action<string> onStatus, CancellationToken ct)
+    public Task<Answer> RunAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText, Action<string> onStatus, CancellationToken ct)
+        => RunTrackedAsync(model, effort, conversation, onText, onStatus, BarSettings.ClaudeCommands, () => { }, ct);
+
+    internal async Task<Answer> RunTrackedAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText,
+        Action<string> onStatus, bool commands, Action submitted, CancellationToken ct)
     {
         string? exe = FindExecutable();
         if (exe is null) return new("", "Claude Code não encontrado neste PC.");
         string workDir = conversation.Cwd is { } wd && Directory.Exists(wd) ? wd : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        bool commands = BarSettings.ClaudeCommands;
         var args = Arguments(model, effort, commands);
         string prompt = ConversationReader.WithTranscript(conversation, TranscriptChars, workDir);
 
@@ -106,6 +109,7 @@ public sealed class ClaudeProvider : IProvider
         Process? proc = null;
         try
         {
+            ct.ThrowIfCancellationRequested();
             proc = Process.Start(StartInfo(exe, args, workDir, commands));
             if (proc is null) return new("", "Não foi possível iniciar o Claude Code.");
             // No grupo que encerra tudo junto com o componente (fechado ou atualizado no meio: o claude e os comandos param).
@@ -115,21 +119,19 @@ public sealed class ClaudeProvider : IProvider
             // senão ficaria rodando com meio pedido.
             using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { } });
             // O pedido vai pela entrada padrão: sem limite de tamanho da linha de comando.
+            if (commands && !BarSettings.ClaudeCommands) return new("", "A execução de comandos foi desligada antes do envio.");
+            ct.ThrowIfCancellationRequested();
+            if (commands) submitted();
             await proc.StandardInput.WriteAsync(prompt.AsMemory(), ct);
             proc.StandardInput.Close();
-            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+            var stderrTask = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
             while (await proc.StandardOutput.ReadLineAsync(ct) is { } line) output.Line(line);
             await proc.WaitForExitAsync(ct);
-            string stderr = await stderrTask;
-            string? error = output.Error;
-            string answer = commands ? FinalText(output.Streamed, output.Result)
-                : !string.IsNullOrWhiteSpace(output.Result) ? output.Result!.Trim() : output.Streamed.Trim();
-            if (error is null && answer.Length == 0 && proc.ExitCode != 0)
-                error = stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault() ?? "O Claude terminou sem resposta.";
-            return new(error is null ? answer : output.Streamed.Trim(), error);
+            await stderrTask;
+            return output.Finish(proc.ExitCode);
         }
-        catch (OperationCanceledException) { return new(output.Streamed.Trim(), "Interrompido"); }
-        catch (Exception ex) { return new(output.Streamed.Trim(), ex.Message); }
+        catch (OperationCanceledException) { return new(output.Streamed.TrimEnd(), "Interrompido"); }
+        catch (Exception ex) { return new(output.Streamed.TrimEnd(), ex.Message); }
         finally
         {
             // Saída por erro ou cancelamento com o claude ainda aberto: nunca fica um processo sem dono.
@@ -167,6 +169,15 @@ internal sealed class ClaudeOutput(bool commands, Action<string> onText, Action<
     public string? Result { get; private set; }
     public string? Error { get; private set; }
 
+    public Answer Finish(int exitCode)
+    {
+        string? error = Error;
+        if (exitCode != 0) error ??= $"O Claude terminou com erro (código {exitCode}).";
+        if (string.IsNullOrWhiteSpace(Result)) error ??= "O Claude terminou sem confirmar o resultado.";
+        if (error is not null) return new(Streamed.TrimEnd(), error);
+        return new(commands ? ClaudeProvider.FinalText(Streamed, Result) : Result!.Trim(), null);
+    }
+
     public void Line(string line)
     {
         if (line.Length == 0 || line[0] != '{') return;
@@ -194,8 +205,9 @@ internal sealed class ClaudeOutput(bool commands, Action<string> onText, Action<
             else if (type == "result")
             {
                 Result = Str(root, "result");
-                if (root.TryGetProperty("is_error", out var isErr) && isErr.ValueKind == JsonValueKind.True)
-                    Error = Result ?? "O Claude retornou um erro.";
+                if (root.TryGetProperty("is_error", out var isErr) && isErr.ValueKind == JsonValueKind.True
+                    || Str(root, "subtype") is { } subtype && subtype != "success")
+                    Error = string.IsNullOrWhiteSpace(Result) ? "O Claude retornou um erro." : Result;
                 if (commands && root.TryGetProperty("permission_denials", out var denials) && denials.ValueKind == JsonValueKind.Array)
                     foreach (var tool in denials.EnumerateArray().Select(x => Str(x, "tool_name")).Where(t => t is not null).Distinct())
                         onStatus(ClaudeToolStatus.Denied(tool!));

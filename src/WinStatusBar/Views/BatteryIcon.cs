@@ -70,21 +70,21 @@ public sealed class BatteryIcon : Grid
     /// carregando F8DB + F8DC–F8E3 (8); na tomada F8E4 + F8E5–F8EC (8); desconhecido F849.</summary>
     public static (char Outline, char? Fill) SysBattGlyphs(BatteryVisualState state, int percent)
     {
-        int p = Math.Clamp(percent, 0, 100);
-        int Level(int steps) => Math.Clamp((int)Math.Ceiling(p * steps / 100.0), 1, steps) - 1;
+        char? Fill(int start, int steps) => BatteryVisualStates.FillLevel(percent, steps) is int level
+            ? (char)(start + level) : null;
         return state switch
         {
             BatteryVisualState.Unknown => ('', null),
-            BatteryVisualState.Charging or BatteryVisualState.SmartCharging or BatteryVisualState.SlowCharging => ('', (char)(0xF8DC + Level(8))),
-            BatteryVisualState.Plugged or BatteryVisualState.SmartPaused => ('', (char)(0xF8E5 + Level(8))),
-            _ => ('', (char)(0xF8D1 + Level(10))),
+            BatteryVisualState.Charging or BatteryVisualState.SmartCharging or BatteryVisualState.SlowCharging => ('', Fill(0xF8DC, 8)),
+            BatteryVisualState.Plugged or BatteryVisualState.SmartPaused => ('', Fill(0xF8E5, 8)),
+            _ => ('', Fill(0xF8D1, 10)),
         };
     }
 
     /// <summary>Glifo único da Segoe Fluent Icons (Windows 10): Battery0–10 E850, BatteryCharging0–10 E85B, BatterySaver0–10 E867.</summary>
     public static char FallbackGlyph(BatteryVisualState state, int percent)
     {
-        int level = Math.Clamp((int)Math.Round(Math.Clamp(percent, 0, 100) / 10.0), 0, 10);
+        int level = percent > 0 ? Math.Clamp((int)Math.Round(percent / 10.0), 1, 10) : 0;
         return state switch
         {
             BatteryVisualState.Unknown => '',

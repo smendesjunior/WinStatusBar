@@ -14,13 +14,13 @@ public class FolderShellOperationsTests
         try
         {
             string file = Path.Combine(source, "example.txt"); File.WriteAllText(file, "native transfer");
-            Assert.True(await FolderShellOperations.TransferAsync([file], destination, false));
+            Assert.True((await FolderShellOperations.TransferAsync([file], destination, false)).Completed);
             Assert.True(File.Exists(file));
             Assert.Equal("native transfer", File.ReadAllText(Path.Combine(destination, "example.txt")));
             string renamed = Path.Combine(source, "renamed.txt");
-            Assert.True(await FolderShellOperations.RenameAsync(file, renamed));
+            Assert.True((await FolderShellOperations.RenameAsync(file, renamed)).Completed);
             Assert.False(File.Exists(file));
-            Assert.True(await FolderShellOperations.TransferAsync([renamed], destination, true));
+            Assert.True((await FolderShellOperations.TransferAsync([renamed], destination, true)).Completed);
             Assert.False(File.Exists(renamed));
             Assert.Equal("native transfer", File.ReadAllText(Path.Combine(destination, "renamed.txt")));
         }

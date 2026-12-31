@@ -1,4 +1,6 @@
 ﻿using System.Net;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
 using static WinStatusBar.Core.Interop.NativeMethods;
@@ -94,11 +96,31 @@ public sealed class SystemSnapshot
     internal static int Port(int raw) => ((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF);
 
     /// <summary>Tempo de CPU acumulado (kernel + usuário, em segundos) de um processo; null se inacessível.</summary>
-    public static double? CpuSeconds(uint pid)
+    public static double? CpuSeconds(uint pid) => ProcessTimes(pid)?.Cpu;
+    internal static (ulong Created, double Cpu)? ProcessTimes(uint pid)
     {
         IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         if (h == IntPtr.Zero) return null;
-        try { return GetProcessTimes(h, out _, out _, out var k, out var u) ? (k.Value + u.Value) / 1e7 : null; }
+        try { return GetProcessTimes(h, out var started, out _, out var k, out var u) ? (started.Value, (k.Value + u.Value) / 1e7) : null; }
+        finally { CloseHandle(h); }
+    }
+
+    [DllImport("advapi32.dll")]
+    private static extern bool OpenProcessToken(IntPtr process, uint access, out SafeAccessTokenHandle token);
+
+    public static bool OwnedByCurrentUser(uint pid)
+    {
+        const uint TokenQuery = 0x0008;
+        IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            if (!OpenProcessToken(h, TokenQuery, out var token)) return false;
+            using (token)
+            using (var owner = new WindowsIdentity(token.DangerousGetHandle()))
+            using (var self = WindowsIdentity.GetCurrent())
+                return self.User is { } user && owner.User is { } sid && user.Equals(sid);
+        }
         finally { CloseHandle(h); }
     }
 

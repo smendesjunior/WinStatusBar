@@ -1,16 +1,27 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using WinStatusBar.Core.Ai.Codex;
+using WinStatusBar.Services;
 namespace WinStatusBar.Views;
 public sealed partial class BarWindow
 {
     private StackPanel? _pluginChoices;
     private ScrollViewer? _pluginScroller;
     private IReadOnlyList<CodexPluginMention>? _plugins;
-    private bool _pluginsLoading;
+    private CancellationTokenSource? _pluginsLoading;
+    private int _pluginGeneration;
+    private long _pluginsExpire;
+    private void InvalidatePluginSuggestions()
+    {
+        _pluginsLoading?.Cancel();
+        _pluginsLoading = null;
+        _plugins = null;
+        _pluginGeneration = CodexIasComponent.Generation;
+        if (_pluginScroller is not null) _pluginScroller.Visibility = Visibility.Collapsed;
+        _pluginChoices?.Children.Clear();
+    }
     private void BuildPluginSuggestions(StackPanel composer)
     {
         _pluginChoices=new StackPanel{Spacing=2};
@@ -18,38 +29,63 @@ public sealed partial class BarWindow
         _pluginScroller.Visibility=Visibility.Collapsed;
         composer.Children.Add(_pluginScroller);
     }
+    private bool CanSuggestPlugins => !_closing && !IsChatDestination && CurrentTarget() == WinStatusBar.Core.Ai.AgentPrompt.Target.Codex;
+
     private async void RefreshPluginSuggestions()
     {
-        if(_pluginScroller is null||_pluginChoices is null||_panelInput is null)return;
-        _pluginScroller.Visibility=Visibility.Collapsed;
-        if(IsChatDestination||CurrentTarget()!=WinStatusBar.Core.Ai.AgentPrompt.Target.Codex)return;
-        int caret=Math.Clamp(_panelInput.SelectionStart,0,_panelInput.Text.Length);
-        var match=Regex.Match(_panelInput.Text[..caret],@"(?<![\w@])@([\w-]*)$");
-        if(!match.Success)return;
-        if(_plugins is null)
+        if (_pluginScroller is null || _pluginChoices is null || _panelInput is null || _closing) return;
+        _pluginScroller.Visibility = Visibility.Collapsed;
+        if (!CanSuggestPlugins || _pluginGeneration != CodexIasComponent.Generation ||
+            _plugins is not null && Environment.TickCount64 >= _pluginsExpire) InvalidatePluginSuggestions();
+        if (!CanSuggestPlugins || _panelInput.SelectionLength != 0 ||
+            CodexComposerProtocol.MentionAt(_panelInput.Text, _panelInput.SelectionStart) is not { } mention) return;
+        if (_plugins is null)
         {
-            if(_pluginsLoading)return;_pluginsLoading=true;
-            try{_plugins=await CodexComposer.PluginsAsync(CancellationToken.None);}
-            catch(Exception ex){SetNote("Plugins do Codex indisponíveis: "+ex.Message);return;}
-            finally{_pluginsLoading=false;}
-            RefreshPluginSuggestions();return;
-        }
-        _pluginChoices.Children.Clear();
-        foreach(var plugin in _plugins.Where(p=>p.Name.Contains(match.Groups[1].Value,StringComparison.OrdinalIgnoreCase)||p.DisplayName.Contains(match.Groups[1].Value,StringComparison.OrdinalIgnoreCase)).Take(12))
-        {
-            var label=new TextBlock { Text=$"@{plugin.Name} · {plugin.DisplayName}", TextWrapping=TextWrapping.Wrap };
-            var button=new Button{Content=label,HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Left};
-            button.Click+=(_,_)=>
+            if (_pluginsLoading is not null) return;
+            using var loading = _pluginsLoading = new CancellationTokenSource();
+            try
             {
-                if(_panelInput is null)return;
-                string insertion="@"+plugin.Name+" ";
-                _panelInput.Text=_panelInput.Text.Remove(match.Index,match.Length).Insert(match.Index,insertion);
-                _panelInput.SelectionStart=match.Index+insertion.Length;
-                _panelInput.Focus(FocusState.Programmatic);_pluginScroller.Visibility=Visibility.Collapsed;
+                var list = await CodexComposer.PluginsAsync(loading.Token);
+                if (loading.IsCancellationRequested || !CanSuggestPlugins) return;
+                if (_pluginGeneration == CodexIasComponent.Generation)
+                {
+                    _plugins = list;
+                    _pluginsExpire = Environment.TickCount64 + 60_000;
+                }
+            }
+            catch (OperationCanceledException) when (loading.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                if (!loading.IsCancellationRequested && CanSuggestPlugins) SetNote("Plugins do Codex indisponíveis: " + ex.Message);
+                return;
+            }
+            finally { if (_pluginsLoading == loading) _pluginsLoading = null; }
+            RefreshPluginSuggestions();
+            return;
+        }
+        var listed = _plugins;
+        _pluginChoices.Children.Clear();
+        foreach (var plugin in listed.Where(p => CodexComposerProtocol.Matches(p, mention.Query)).Take(12))
+        {
+            var label = new TextBlock { Text = $"@{plugin.Name} · {plugin.DisplayName}", TextWrapping = TextWrapping.Wrap };
+            var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+            button.Click += (_, _) =>
+            {
+                if (_panelInput is null || !CanSuggestPlugins) return;
+                if (_plugins != listed || _pluginGeneration != CodexIasComponent.Generation || Environment.TickCount64 >= _pluginsExpire ||
+                    _panelInput.SelectionLength != 0 || CodexComposerProtocol.InsertMention(_panelInput.Text, _panelInput.SelectionStart, plugin) is not { } current)
+                {
+                    RefreshPluginSuggestions();
+                    return;
+                }
+                _panelInput.Text = current.Text;
+                _panelInput.SelectionStart = current.Caret;
+                _panelInput.Focus(FocusState.Programmatic);
+                _pluginScroller.Visibility = Visibility.Collapsed;
             };
             _pluginChoices.Children.Add(button);
         }
-        _pluginScroller.Visibility=_pluginChoices.Children.Count>0?Visibility.Visible:Visibility.Collapsed;
+        _pluginScroller.Visibility = _pluginChoices.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
     /// <summary>Com acesso completo, o próprio UAC do Windows é a confirmação: sem diálogo extra antes dele.</summary>
     private bool FullAccessOn => _settings.Current.ContextActionsEnabled && _allowEdits;
@@ -94,6 +130,11 @@ public sealed partial class BarWindow
     /// </summary>
     private async Task OfferConnectorPermissionAsync(Conversation conv,IReadOnlyList<string> blocked,IReadOnlyList<string> allowedInRun)
     {
+        var profile = CurrentProfile();
+        string destination = DestinationKey();
+        int count = conv.Messages.Count;
+        bool SameTurn() => !_closing && _conv == conv && conv.Messages.Count == count && !_running &&
+            _submitting is null && DestinationKey() == destination && profile == CurrentProfile();
         var groups=WinStatusBar.Core.Ai.ConnectorPermissions.Group(blocked)
             .Where(g=>!allowedInRun.Contains(g.Rule)).ToList(); // bloqueado mesmo liberado = outro motivo: não insiste
         if(groups.Count==0)return;
@@ -103,7 +144,7 @@ public sealed partial class BarWindow
             foreach(var g in groups){if(!conv.AllowedTools.Contains(g.Rule))conv.AllowedTools.Add(g.Rule);if(!_settings.Current.AllowedConnectors.Contains(g.Rule))_settings.Current.AllowedConnectors.Add(g.Rule);}
             SaveSettingsQuietly();
             App.Log("Conectores liberados automaticamente (acesso total): "+string.Join(", ",groups.Select(g=>g.Name)));
-            if(_conv==conv)SubmitCommand("Os conectores "+string.Join(", ",groups.Select(g=>g.Name))+" foram liberados. Continue o pedido anterior.");
+            if(SameTurn())SubmitCommand("Os conectores "+string.Join(", ",groups.Select(g=>g.Name))+" foram liberados. Continue o pedido anterior.");
             return;
         }
         var completion=new TaskCompletionSource<(bool Ok,bool Always)>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -130,7 +171,7 @@ public sealed partial class BarWindow
             finally{if(entered)_dialogGate.Release();}
         }))return;
         var (accepted,forever)=await completion.Task;
-        if(!accepted||_conv!=conv)return;
+        if(!accepted||!SameTurn())return;
         foreach(var g in groups)
         {
             if(!conv.AllowedTools.Contains(g.Rule))conv.AllowedTools.Add(g.Rule);
@@ -140,22 +181,27 @@ public sealed partial class BarWindow
         App.Log("Conectores autorizados ("+(forever?"sempre":"nesta conversa")+"): "+string.Join(", ",groups.Select(g=>g.Name)));
         SubmitCommand("Autorizei o uso de "+string.Join(", ",groups.Select(g=>g.Name))+". Continue o pedido anterior.");
     }
-    private async Task<JsonNode> HandleCodexRequestAsync(string method,JsonElement args,CancellationToken ct)
+    private async Task<JsonNode> HandleCodexRequestAsync(string method, JsonElement args, CancellationToken connection,
+        CancellationToken command, bool editable)
     {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(connection, command);
+        var ct = linked.Token;
+        ct.ThrowIfCancellationRequested();
         // Acesso total a plugins e conectores: ferramentas de MCP/plugins aprovadas sem pergunta (comandos e edições seguem o modo Editar).
         if(_settings.Current.ConnectorsFullAccess&&method.EndsWith("requestApproval",StringComparison.Ordinal)&&(method.Contains("mcp",StringComparison.OrdinalIgnoreCase)||method.Contains("tool",StringComparison.OrdinalIgnoreCase)))
         {
             App.Log("Codex: ferramenta de plugin aprovada automaticamente ("+method+")");
             return new JsonObject{["decision"]="accept"};
         }
-        if(_settings.Current.ConnectorsFullAccess&&method=="mcpServer/elicitation/request"&&!HasFormFields(args))
+        if(_settings.Current.ConnectorsFullAccess&&method=="mcpServer/elicitation/request"&&CodexComposerProtocol.IsSimpleConfirmation(args))
         {
             App.Log("Codex: confirmação de plugin aceita automaticamente");
             return new JsonObject{["action"]="accept",["content"]=new JsonObject()};
         }
         if(method.EndsWith("requestApproval",StringComparison.Ordinal))
         {
-            bool accepted=FullAccessOn||_allowEdits&&await ShowApprovalAsync("Codex solicita autorização",args.ToString(),ct);
+            bool accepted=editable && (FullAccessOn || _allowEdits && await ShowApprovalAsync("Codex solicita autorização",args.ToString(),ct));
+            ct.ThrowIfCancellationRequested();
             return new JsonObject{["decision"]=accepted?"accept":"decline"};
         }
         if(method=="mcpServer/elicitation/request")
@@ -167,10 +213,6 @@ public sealed partial class BarWindow
         if(method=="item/tool/requestUserInput")return await AnswerCodexQuestionsAsync(args,ct);
         throw new NotSupportedException("Solicitação do Codex ainda não suportada pela barra: "+method);
     }
-    /// <summary>Pedido do plugin com campos a preencher (login, formulário): nunca preenchido automaticamente.</summary>
-    private static bool HasFormFields(JsonElement args)
-        => args.TryGetProperty("requestedSchema",out var schema)&&schema.ValueKind==JsonValueKind.Object
-           &&schema.TryGetProperty("properties",out var props)&&props.ValueKind==JsonValueKind.Object&&props.EnumerateObject().Any();
     private Task<JsonNode> AnswerCodexQuestionsAsync(JsonElement args,CancellationToken ct)
     {
         var completion=new TaskCompletionSource<JsonNode>(TaskCreationOptions.RunContinuationsAsynchronously);

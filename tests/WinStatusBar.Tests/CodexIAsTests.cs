@@ -741,9 +741,16 @@ public class CodexIAsRobustnessTests
     public async Task Programa_que_nao_termina_e_encerrado_no_fim_do_prazo()
     {
         int pid = 0;
+        // Um ping pode encerrar imediatamente quando a rede ou o PATH não estão disponíveis.
+        var sleeper = new System.Diagnostics.ProcessStartInfo(
+            Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
+            ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30" }
+        };
         using var limit = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            CodexModelLevels.OutputAsync(Cmd("ping", "-n", "60", "127.0.0.1"), limit.Token, id => pid = id));
+            CodexModelLevels.OutputAsync(sleeper, limit.Token, id => pid = id));
         Assert.NotEqual(0, pid);
         bool gone = false;
         for (int i = 0; i < 50 && !gone; i++)

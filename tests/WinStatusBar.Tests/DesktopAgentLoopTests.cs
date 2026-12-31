@@ -208,8 +208,8 @@ public class DesktopAgentLoopTests
         Assert.True(DesktopActionCatalog.NeedsElevation(new("registry", Op: "write", Path: @"HKLM\Software\X")));
         Assert.False(DesktopActionCatalog.NeedsElevation(new("registry", Op: "write", Path: @"HKCU\Software\X")));
         Assert.True(DesktopActionCatalog.NeedsElevation(new("powershell", Text: "x", Elevated: true)));
-        // Só operações atômicas são repetidas sozinhas como administrador; comandos e cópias exigem conferência.
-        Assert.True(DesktopActionCatalog.RetryElevatedOnDenied(new("file", Op: "rename", Path: "a", To: "b")));
+        // Acesso negado pode ocorrer depois da alteração, inclusive na verificação de uma renomeação.
+        Assert.False(DesktopActionCatalog.RetryElevatedOnDenied(new("file", Op: "rename", Path: "a", To: "b")));
         Assert.False(DesktopActionCatalog.RetryElevatedOnDenied(new("file", Op: "copy", Path: "a", To: "b")));
         Assert.False(DesktopActionCatalog.RetryElevatedOnDenied(new("powershell", Text: "x")));
     }

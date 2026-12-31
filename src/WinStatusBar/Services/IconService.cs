@@ -1,9 +1,14 @@
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics.Imaging;
 using Windows.Management.Deployment;
 using Windows.Storage;
+using WinStatusBar.Core.Metrics;
+using WinStatusBar.Core.QuickActions;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Services;
@@ -17,43 +22,133 @@ namespace WinStatusBar.Services;
 /// </summary>
 public static class IconService
 {
-    private static readonly Dictionary<string, ImageSource?> Cache = new();
+    private static readonly IconCache<ImageSource> Cache = new(256, 16 * 1024 * 1024);
+    private static readonly SemaphoreSlim ShellSlots = new(2);
+    private sealed record Pixels(int Width, int Height, byte[] Bytes);
+
+    private static void Remember(string key, ImageSource? image, string? version = null)
+    {
+        long bytes = image switch
+        {
+            WriteableBitmap bitmap => 4L * bitmap.PixelWidth * bitmap.PixelHeight,
+            BitmapImage bitmap => 4L * bitmap.DecodePixelWidth * bitmap.DecodePixelWidth,
+            SvgImageSource svg => (long)(4 * svg.RasterizePixelWidth * svg.RasterizePixelHeight),
+            _ => 0,
+        };
+        Cache.Set(key, image, bytes, version);
+    }
+
+    private static string? FileIdentity(string path)
+    {
+        // Os nomes virtuais do Shell e os caminhos da rede são revalidados pelo prazo do cache.
+        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        try
+        {
+            var file = new FileInfo(path);
+            return file.Exists ? $"{file.CreationTimeUtc.Ticks}|{file.LastWriteTimeUtc.Ticks}|{file.Length}" : null;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (ArgumentException) { return null; }
+        catch (NotSupportedException) { return null; }
+    }
 
     public static ImageSource? ShellIcon(string parsingName, int sizePx = 48)
     {
         string key = $"shell|{parsingName}|{sizePx}";
-        if (Cache.TryGetValue(key, out var cached)) return cached;
-        ImageSource? result = null;
-        IntPtr hbm = IntPtr.Zero;
-        try
-        {
-            SHCreateItemFromParsingName(parsingName, IntPtr.Zero, typeof(IShellItemImageFactory).GUID, out var factory);
-            const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_ICONONLY = 0x4;
-            if (factory.GetImage(new SIZE { cx = sizePx, cy = sizePx }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, out hbm) == 0 && hbm != IntPtr.Zero)
-                result = FromHBitmap(hbm);
-        }
-        catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.F("Ícone do Shell indisponível ({0}): {1}", new object?[] {parsingName,ex.Message})); }
-        finally { if (hbm != IntPtr.Zero) DeleteObject(hbm); }
-        Cache[key] = result;
+        var version = FileIdentity(parsingName);
+        if (Cache.TryGet(key, out var cached, version)) return cached;
+        WriteableBitmap? result = null;
+        try { result = ToBitmap(ReadShell(parsingName, sizePx)); }
+        catch (Exception ex) { App.Log("Ícone do Shell indisponível: " + ex.Message); }
+        Remember(key, result, version);
         return result;
     }
 
-    private static WriteableBitmap? FromHBitmap(IntPtr hbm)
+    // Listas podem mostrar dezenas de executáveis de uma vez. O COM e o HBITMAP ficam na STA;
+    // só os pixels chegam à thread da interface, onde são criados os objetos WinUI.
+    public static async Task<ImageSource?> ShellIconAsync(string parsingName, int sizePx = 48, CancellationToken token = default)
     {
-        if (GetObjectW(hbm, System.Runtime.InteropServices.Marshal.SizeOf<BITMAP>(), out var bmp) == 0) return null;
-        int w = bmp.bmWidth, h = Math.Abs(bmp.bmHeight);
-        var bmi = new BITMAPINFOHEADER
+        string key = $"shell|{parsingName}|{sizePx}";
+        int generation = Cache.Generation;
+        try
         {
-            biSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<BITMAPINFOHEADER>(),
-            biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32, biCompression = 0,
+            await ShellSlots.WaitAsync(token);
+            try
+            {
+                var version = await Task.Run(() => FileIdentity(parsingName), token);
+                if (token.IsCancellationRequested || generation != Cache.Generation) return null;
+                if (Cache.TryGet(key, out var cached, version)) return cached;
+                var pixels = await ActionSta.Run(() => ReadShell(parsingName, sizePx), token);
+                if (token.IsCancellationRequested || generation != Cache.Generation) return null;
+                var result = ToBitmap(pixels);
+                Remember(key, result, version);
+                return result;
+            }
+            finally { ShellSlots.Release(); }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
+        catch (Exception ex) { App.Log("Ícone do Shell indisponível: " + ex.Message); return null; }
+    }
+
+    public static FrameworkElement ShellGlyph(string? path, string fallback)
+    {
+        var glyph = new FontIcon { Glyph = fallback, FontSize = 15 };
+        if (path is null) return glyph;
+        var host = new Grid { Width = 18, Height = 18 };
+        host.Children.Add(glyph);
+        CancellationTokenSource? loading = null;
+        host.Loaded += async (_, _) =>
+        {
+            if (loading is not null) return;
+            loading = new CancellationTokenSource();
+            var token = loading.Token;
+            var source = await ShellIconAsync(path, 32, token);
+            if (token.IsCancellationRequested || source is null) return;
+            host.Children.Clear();
+            host.Children.Add(new Image { Source = source, Width = 18, Height = 18 });
         };
-        var pixels = new byte[w * h * 4];
-        IntPtr hdc = GetDC(IntPtr.Zero);
-        try { if (GetDIBits(hdc, hbm, 0, (uint)h, pixels, ref bmi, 0) == 0) return null; }
-        finally { ReleaseDC(IntPtr.Zero, hdc); }
-        // Bitmaps de ícone do Shell já vêm com alfa pré-multiplicado (formato esperado pelo WriteableBitmap).
-        var wb = new WriteableBitmap(w, h);
-        using (var s = wb.PixelBuffer.AsStream()) s.Write(pixels, 0, pixels.Length);
+        host.Unloaded += (_, _) => { loading?.Cancel(); loading?.Dispose(); loading = null; };
+        return host;
+    }
+
+    private static Pixels? ReadShell(string parsingName, int sizePx)
+    {
+        IntPtr hbm = IntPtr.Zero;
+        IShellItemImageFactory? factory = null;
+        try
+        {
+            SHCreateItemFromParsingName(parsingName, IntPtr.Zero, typeof(IShellItemImageFactory).GUID, out factory);
+            const int SIIGBF_BIGGERSIZEOK = 0x1, SIIGBF_ICONONLY = 0x4;
+            if (factory.GetImage(new SIZE { cx = sizePx, cy = sizePx }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, out hbm) != 0 || hbm == IntPtr.Zero)
+                return null;
+            if (GetObjectW(hbm, Marshal.SizeOf<BITMAP>(), out var bmp) == 0) return null;
+            int w = bmp.bmWidth, h = Math.Abs(bmp.bmHeight);
+            if (w is <= 0 or > 1024 || h is <= 0 or > 1024) return null;
+            var bmi = new BITMAPINFOHEADER
+            {
+                biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32, biCompression = 0,
+            };
+            var pixels = new byte[w * h * 4];
+            IntPtr hdc = GetDC(IntPtr.Zero);
+            try { if (GetDIBits(hdc, hbm, 0, (uint)h, pixels, ref bmi, 0) != h) return null; }
+            finally { ReleaseDC(IntPtr.Zero, hdc); }
+            return new(w, h, pixels);
+        }
+        catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.F("Ícone do Shell indisponível ({0}): {1}", new object?[] {parsingName,ex.Message})); return null; }
+        finally
+        {
+            if (hbm != IntPtr.Zero) DeleteObject(hbm);
+            if (factory is not null && Marshal.IsComObject(factory)) Marshal.ReleaseComObject(factory);
+        }
+    }
+
+    private static WriteableBitmap? ToBitmap(Pixels? pixels)
+    {
+        if (pixels is null) return null;
+        var wb = new WriteableBitmap(pixels.Width, pixels.Height);
+        using (var s = wb.PixelBuffer.AsStream()) s.Write(pixels.Bytes);
         wb.Invalidate();
         return wb;
     }
@@ -70,8 +165,9 @@ public static class IconService
 
     public static ImageSource? CodexIcon(bool dark)
     {
+        int generation = Cache.Generation;
         string key = "codex|" + dark;
-        if (Cache.TryGetValue(key, out var c)) return c;
+        if (Cache.TryGet(key, out var c)) return c;
         ImageSource? result = null;
         var root = PackagePath("OpenAI.Codex_2p2nqsd0c76g0");
         if (root is not null)
@@ -80,7 +176,8 @@ public static class IconService
             string file = Path.Combine(root, "assets", dark ? "Square44x44Logo.targetsize-256_altform-unplated.png" : "Square44x44Logo.targetsize-256_altform-lightunplated.png");
             if (File.Exists(file)) result = new BitmapImage(new Uri(file)) { DecodePixelWidth = LogoPixels(MonoLogoSize), DecodePixelType = DecodePixelType.Physical }; // reduzido pelo decodificador (alta qualidade), não pela GPU
         }
-        Cache[key] = result;
+        if (generation != Cache.Generation) return null;
+        Remember(key, result);
         return result;
     }
 
@@ -91,9 +188,10 @@ public static class IconService
     public static ImageSource? AntigravityIcon()
     {
         const string key = "antigravity";
-        if (Cache.TryGetValue(key, out var cached)) return cached;
         string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Programs", "antigravity", "Antigravity.exe");
+        var version = FileIdentity(exe);
+        if (Cache.TryGet(key, out var cached, version)) return cached;
         string fallback = Path.Combine(AppContext.BaseDirectory, "Assets", "AgentLogos", "antigravity.svg");
         if (File.Exists(exe) && ShellIcon(exe) is WriteableBitmap bitmap)
         {
@@ -104,15 +202,20 @@ public static class IconService
                 AntigravityBaseline = (i / (4 * bitmap.PixelWidth) + 1f) / bitmap.PixelHeight;
                 break;
             }
-            return Cache[key] = bitmap;
+            Remember(key, bitmap, version);
+            return bitmap;
         }
-        return Cache[key] = File.Exists(fallback) ? LogoSvg(24, new Uri(fallback)) : null;
+        AntigravityBaseline = 20f / 24;
+        var logo = File.Exists(fallback) ? LogoSvg(24, new Uri(fallback)) : null;
+        if (version is null) Remember(key, logo);
+        return logo;
     }
 
     public static async Task<ImageSource?> ClaudeIconAsync()
     {
+        int generation = Cache.Generation;
         const string key = "claude";
-        if (Cache.TryGetValue(key, out var c)) return c;
+        if (Cache.TryGet(key, out var c)) return c;
         ImageSource? result = null;
         try
         {
@@ -122,7 +225,8 @@ public static class IconService
             if (file is not null) result = await TintAsync(file, 0xD9, 0x77, 0x57); // laranja da marca Claude
         }
         catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.F("Ícone do Claude indisponível: {0}", new object?[] {ex.Message})); }
-        Cache[key] = result;
+        if (generation != Cache.Generation) return null;
+        Remember(key, result);
         return result;
     }
 
@@ -133,8 +237,9 @@ public static class IconService
     public static async Task<ImageSource?> MonoLogoAsync(string name, bool dark)
     {
         // Pixels no cache: com um monitor de escala maior, o logotipo é refeito nítido em vez de ampliado.
+        int generation = Cache.Generation;
         string key = $"mono|{name}|{dark}|{LogoPixels(MonoLogoSize)}";
-        if (Cache.TryGetValue(key, out var c)) return c;
+        if (Cache.TryGet(key, out var c)) return c;
         ImageSource? result = null;
         byte v = dark ? (byte)0xFF : (byte)0x1B;
         try
@@ -167,7 +272,8 @@ public static class IconService
             }
         }
         catch (Exception ex) { App.Log($"Ícone monocromático ({name}) indisponível: {ex.Message}"); }
-        Cache[key] = result;
+        if (generation != Cache.Generation) return null;
+        Remember(key, result);
         return result;
     }
 
@@ -268,6 +374,6 @@ public static class IconService
 
     public static void ClearThemeCache()
     {
-        foreach (var k in Cache.Keys.Where(k => k.StartsWith("codex|", StringComparison.Ordinal)).ToList()) Cache.Remove(k);
+        Cache.Clear();
     }
 }

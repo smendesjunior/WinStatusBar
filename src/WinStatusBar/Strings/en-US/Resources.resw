@@ -4929,4 +4929,355 @@ Source: {0} · {1:HH:mm}</value>
   <data name="SC52D7BF2CD2F4C3B" xml:space="preserve">
     <value>Checking results</value>
   </data>
+  <data name="S78871F793AB76BCA" xml:space="preserve">
+    <value>settings unavailable</value>
+  </data>
+  <data name="S505B0B0107B01429" xml:space="preserve">
+    <value>Could not check the Codex config.toml file. Check file access and environment rules before continuing.</value>
+  </data>
+  <data name="S388FB3D0729EA2BB" xml:space="preserve">
+    <value>Search incomplete. Some conversations may be missing.</value>
+  </data>
+  <data name="S3C9C2B6E0659CA01" xml:space="preserve">
+    <value>Queue paused. Enable Continue via API to start another conversation.</value>
+  </data>
+  <data name="S5ABBDB5DA5767FE3" xml:space="preserve">
+    <value>Organization total for the period, including other usage and adjustments up to 3 hours after completion · US$ {0}</value>
+  </data>
+  <data name="SDCA78046A203FF5A" xml:space="preserve">
+    <value>Cost unavailable. The dashboard needs to confirm the organization and amounts within 3 hours of completion.</value>
+  </data>
+  <data name="S276C5469671FCBFA" xml:space="preserve">
+    <value>Could not identify the process. The queue is waiting for confirmation.</value>
+  </data>
+  <data name="S971B6D4927A96A8F" xml:space="preserve">
+    <value>Move up</value>
+  </data>
+  <data name="SB063A2B49F639A40" xml:space="preserve">
+    <value>Move down</value>
+  </data>
+  <data name="S368B8C6839B1EF3E" xml:space="preserve">
+    <value>Quotas on the bar</value>
+  </data>
+  <data name="SE127CC18C4171CDF" xml:space="preserve">
+    <value>Press Alt+↑ or Alt+↓ to move an AI using the keyboard.</value>
+  </data>
+  <data name="S9914AD2706FB5C42" xml:space="preserve">
+    <value>Control unavailable.</value>
+  </data>
+  <data name="SF85156E5B5896F2D" xml:space="preserve">
+    <value>Show the full report only on this PC</value>
+  </data>
+  <data name="S66604080361ACA5C" xml:space="preserve">
+    <value>Reserved or invalid shortcut. Try F9 or Ctrl+Space.</value>
+  </data>
+  <data name="S766FC0ACE8185EAD" xml:space="preserve">
+    <value>Use the same voice shortcut as in the official app. The bar sends it only after verifying the foreground app. If unsure, leave this field blank and use the waveform button in the app.</value>
+  </data>
+  <data name="SEEBD2EFEAF4EFEBB" xml:space="preserve">
+    <value>Start voice mode with the waveform button in the official app.</value>
+  </data>
+  <data name="S0B3137977AF8CE82" xml:space="preserve">
+    <value>Could not verify the app or send the shortcut. Start voice mode with the waveform button in the official app.</value>
+  </data>
+  <data name="SCA666F2139F54FD4" xml:space="preserve">
+    <value>Loading history…</value>
+  </data>
+  <data name="S8C9AAB70D2A26BB6" xml:space="preserve">
+    <value>Items will appear here shortly.</value>
+  </data>
+  <data name="SA2B3758E4F081EDA" xml:space="preserve">
+    <value>Couldn’t save the pin. Try again.</value>
+  </data>
+  <data name="SC5EF306DA76BA1FB" xml:space="preserve">
+    <value>{0:N0} deletions pending. History will retry when reopened.</value>
+  </data>
+  <data name="S5DDF469626F683FE" xml:space="preserve">
+    <value>Couldn’t delete {0:N0} items.</value>
+  </data>
+  <data name="SF3A1764A909D8972" xml:space="preserve">
+    <value>Windows didn’t confirm the entire emoji was sent.</value>
+  </data>
+  <data name="S0FE327B51E100BD7" xml:space="preserve">
+    <value>paused due to unknown network cost</value>
+  </data>
+  <data name="SCD96FBDA5E00D191" xml:space="preserve">
+    <value>No models were listed for this key.</value>
+  </data>
+  <data name="S31D98C98D7C970BC" xml:space="preserve">
+    <value>Admin key</value>
+  </data>
+  <data name="SA3EE57894D72A602" xml:space="preserve">
+    <value>Save and check</value>
+  </data>
+  <data name="S169F24C7215E05F0" xml:space="preserve">
+    <value>The optional admin key enables usage and cost charts. Your balance comes from your OpenAI sign-in.</value>
+  </data>
+  <data name="SCEE2760D58317C39" xml:space="preserve">
+    <value>Charts…</value>
+  </data>
+  <data name="S93B5196E5ACCE2EF" xml:space="preserve">
+    <value>Charts using an admin key</value>
+  </data>
+  <data name="S4AB53332E16A8875" xml:space="preserve">
+    <value>Set up direct queries with an admin key</value>
+  </data>
+  <data name="S93AC580461ECCC5D" xml:space="preserve">
+    <value>Available balance</value>
+  </data>
+  <data name="S60D0C40DE98B82C2" xml:space="preserve">
+    <value>Next expiration: {0:d}</value>
+  </data>
+  <data name="S906C3C0E12CC2322" xml:space="preserve">
+    <value>Spending</value>
+  </data>
+  <data name="SA039DFB9628B53DD" xml:space="preserve">
+    <value>Tokens</value>
+  </data>
+  <data name="S54C5A92630EA425E" xml:space="preserve">
+    <value>Requests</value>
+  </data>
+  <data name="SC1BD315E1C0279A1" xml:space="preserve">
+    <value>{0:d} to {1:d} · updated {2:g}</value>
+  </data>
+  <data name="SBC06A8F8A9868B0A" xml:space="preserve">
+    <value> · admin key</value>
+  </data>
+  <data name="SEA46F7994DAB7AC9" xml:space="preserve">
+    <value>connected account</value>
+  </data>
+  <data name="SBD8B8EA562C3AC1C" xml:space="preserve">
+    <value> · OpenAI dashboard filters</value>
+  </data>
+  <data name="S35C11F6F3F016A50" xml:space="preserve">
+    <value> · partial period, reported days only</value>
+  </data>
+  <data name="S4940C2D2A0ED7654" xml:space="preserve">
+    <value>Querying the API…</value>
+  </data>
+  <data name="S84D7FDF4EEE97B48" xml:space="preserve">
+    <value>{0} is out of quota. Choose another destination or start a new conversation.</value>
+  </data>
+  <data name="S653FAE0635842FBB" xml:space="preserve">
+    <value>Ask a question or choose an action…</value>
+  </data>
+  <data name="SF39951382419BE7D" xml:space="preserve">
+    <value>Up to four helper AIs may receive the start of your question, without the window or files. Adjust this in Settings › Chat.</value>
+  </data>
+  <data name="S3ED32261D3611539" xml:space="preserve">
+    <value>Choose by availability without consulting helper AIs.</value>
+  </data>
+  <data name="S45EBE4E70057BA11" xml:space="preserve">
+    <value>Local AI selected for Windows actions. Check the request and send it from the panel.</value>
+  </data>
+  <data name="S7D3E4D6DC900B59B" xml:space="preserve">
+    <value>Actions</value>
+  </data>
+  <data name="SC41BA08782E1F861" xml:space="preserve">
+    <value>Showing the last available catalog.</value>
+  </data>
+  <data name="S12489F3DB5633AAC" xml:space="preserve">
+    <value>Couldn’t send. Check the destination and try again.</value>
+  </data>
+  <data name="SB7B55D6A96234D26" xml:space="preserve">
+    <value>No destinations available for Choose for me. Check quotas, enable local AI or choose a destination manually.</value>
+  </data>
+  <data name="S0CA8618B1A910F19" xml:space="preserve">
+    <value>Conversation deleted on another device. Start a new one to continue.</value>
+  </data>
+  <data name="SCB3F1324A4216C9E" xml:space="preserve">
+    <value>Two versions of this conversation were found. Both were kept in history.</value>
+  </data>
+  <data name="S472A292612C75B03" xml:space="preserve">
+    <value>Conflicting copies. Continuing will create a new conversation.</value>
+  </data>
+  <data name="SD5EBA0C2DB380252" xml:space="preserve">
+    <value>Conversation changed or unavailable. Reopen history.</value>
+  </data>
+  <data name="S47E3D2F9AED9E9DE" xml:space="preserve">
+    <value>Delete {0} conversation(s) and executor step templates</value>
+  </data>
+  <data name="S5D3015B63D8AF4F4" xml:space="preserve">
+    <value>Table</value>
+  </data>
+  <data name="S510DADB4553D9653" xml:space="preserve">
+    <value>End {0}</value>
+  </data>
+  <data name="S15F8A79EF577512D" xml:space="preserve">
+    <value>Protected process or identity could not be verified.</value>
+  </data>
+  <data name="S26C704147EEC9C98" xml:space="preserve">
+    <value>Combined CPU usage of all processes (100% = all cores).</value>
+  </data>
+  <data name="SB28FF03E7410FECD" xml:space="preserve">
+    <value>Session {0}</value>
+  </data>
+  <data name="S2A8FF800C5A814CD" xml:space="preserve">
+    <value>Select all</value>
+  </data>
+  <data name="SDE59EBD32A7025A0" xml:space="preserve">
+    <value>The process identity changed or Windows refused to end it.</value>
+  </data>
+  <data name="SA8EA10882BFF4FE8" xml:space="preserve">
+    <value>Details unavailable</value>
+  </data>
+  <data name="S791E7C6B20051890" xml:space="preserve">
+    <value>Top apps by network usage</value>
+  </data>
+  <data name="SB7FD6A0C2EE72F0D" xml:space="preserve">
+    <value>Reading…</value>
+  </data>
+  <data name="SDA49AEBB199DACBB" xml:space="preserve">
+    <value>Sensor component missing from this installation.</value>
+  </data>
+  <data name="SDA37CF8490406E31" xml:space="preserve">
+    <value>Windows didn’t complete authorization.</value>
+  </data>
+  <data name="SA6E1E71CC5E98868" xml:space="preserve">
+    <value>Authorization canceled.</value>
+  </data>
+  <data name="S6E65A6D44DEEC8CB" xml:space="preserve">
+    <value>Couldn’t authorize: </value>
+  </data>
+  <data name="S9B1EC36B83F96CF4" xml:space="preserve">
+    <value>Windows requires administrator permission to show network usage by app. Authorize the bar’s sensor helper once. It also reads CPU temperature.</value>
+  </data>
+  <data name="SB3317A1C9D736946" xml:space="preserve">
+    <value>The helper doesn’t report collection status. Renew authorization to update it.</value>
+  </data>
+  <data name="SB2D3CC9BD91C7EE9" xml:space="preserve">
+    <value>No recent response from the network helper.</value>
+  </data>
+  <data name="S95446EF1C0527616" xml:space="preserve">
+    <value>Network data collection by app was interrupted.</value>
+  </data>
+  <data name="S6C55F662338C7F11" xml:space="preserve">
+    <value>Renew authorization…</value>
+  </data>
+  <data name="SCA3CFA1DBD251030" xml:space="preserve">
+    <value>Authorize…</value>
+  </data>
+  <data name="SE117BAD441C6F5F3" xml:space="preserve">
+    <value>All adapters · last 3 s · {0}</value>
+  </data>
+  <data name="S0664C95D33A7DB48" xml:space="preserve">
+    <value>Partial reading</value>
+  </data>
+  <data name="SC0086429438B162D" xml:space="preserve">
+    <value>No apps are using the network right now.</value>
+  </data>
+  <data name="SF150AFD3C5994D18" xml:space="preserve">
+    <value>System</value>
+  </data>
+  <data name="S19FA6D1F8F3A0D4F" xml:space="preserve">
+    <value>Process {0}</value>
+  </data>
+  <data name="SFF65C2F9960537C8" xml:space="preserve">
+    <value>Receiving (average over last 3 s)</value>
+  </data>
+  <data name="S7296DA4058C4A750" xml:space="preserve">
+    <value>Sending (average over last 3 s)</value>
+  </data>
+  <data name="SAD9BEB2E3813C89B" xml:space="preserve">
+    <value>{0} plan</value>
+  </data>
+  <data name="S4F8D8E39CB2D928A" xml:space="preserve">
+    <value>Open Codex</value>
+  </data>
+  <data name="S55F7B9BB10574328" xml:space="preserve">
+    <value>Open Claude</value>
+  </data>
+  <data name="S1105E0790EA4AAFA" xml:space="preserve">
+    <value>Choose the credit to use. Each button applies the reset described above it.</value>
+  </data>
+  <data name="S9E06AA3EA4E56C8A" xml:space="preserve">
+    <value>Valid until {0:g}</value>
+  </data>
+  <data name="S18DED667289FF900" xml:space="preserve">
+    <value>Expiration not provided</value>
+  </data>
+  <data name="S40AB353A6B48DA19" xml:space="preserve">
+    <value>Use this reset</value>
+  </data>
+  <data name="SB4775F6DA1C9ABA5" xml:space="preserve">
+    <value>The account didn’t provide an ID for this credit. Open the official dashboard to use it.</value>
+  </data>
+  <data name="S5A332D2EBA1E0B3A" xml:space="preserve">
+    <value>Use this Codex reset?</value>
+  </data>
+  <data name="S720F58BE16A04317" xml:space="preserve">
+    <value>Only this credit will be used. It won’t add API balance.</value>
+  </data>
+  <data name="S518E7C06981533E1" xml:space="preserve">
+    <value>Codex wasn’t found on this PC.</value>
+  </data>
+  <data name="S5F106577D4BC0528" xml:space="preserve">
+    <value>Requesting the selected reset…</value>
+  </data>
+  <data name="SC61F9FDFA2EAAE7B" xml:space="preserve">
+    <value>Reset applied. Quotas updated.</value>
+  </data>
+  <data name="S2EF646822F4AE8BA" xml:space="preserve">
+    <value>Couldn’t complete: </value>
+  </data>
+  <data name="S686C5AD2A3D1155A" xml:space="preserve">
+    <value>The account lists credits without IDs. Open Codex to choose a reset.</value>
+  </data>
+  <data name="S0F0C6198C8A0E551" xml:space="preserve">
+    <value>Claude doesn’t tell the bar whether a one-time reset is available. If there is one, the official dashboard shows its expiration date. The periods above renew automatically at the times shown.</value>
+  </data>
+  <data name="S744AD2BC095A75AD" xml:space="preserve">
+    <value>Check in Claude ↗</value>
+  </data>
+  <data name="S8BEC6D99077C015F" xml:space="preserve">
+    <value>Only opens the official dashboard. No resets are used or paid extra usage enabled.</value>
+  </data>
+  <data name="S942EF3828F438070" xml:space="preserve">
+    <value>{0}% used · {1}</value>
+  </data>
+  <data name="SA9DE573E29535606" xml:space="preserve">
+    <value>A clean install restores the shared file from personal OneDrive (WinStatusBar\configuracoes.json). Each PC also keeps the last two versions in Preferencias. API keys stay on this PC.</value>
+  </data>
+  <data name="S04D222B975ADDA22" xml:space="preserve">
+    <value>The clock opens history. The executor also saves step templates without parameters for each destination and folder. Turning this off pauses learning. Deleting all conversations clears these templates too.</value>
+  </data>
+  <data name="SF55AB60CC391F753" xml:space="preserve">
+    <value>Session selected in the bar</value>
+  </data>
+  <data name="SB8ECB1704D4123AB" xml:space="preserve">
+    <value>Codex returned an unrecognized error. The bar keeps the model and level. Check the technical details and click Retry.</value>
+  </data>
+  <data name="SB0A9DB58586A9BE1" xml:space="preserve">
+    <value>Sign in to Antigravity again in Settings › AI and accounts › Google Antigravity › Sign in.</value>
+  </data>
+  <data name="SCCC2065A061C661F" xml:space="preserve">
+    <value>This query requires an Anthropic admin key (sk-ant-admin…) created in console.anthropic.com › Settings › Admin keys.</value>
+  </data>
+  <data name="SBE38AC1368B86933" xml:space="preserve">
+    <value>Anthropic query unavailable (HTTP {0}).</value>
+  </data>
+  <data name="S6BB93D3B004C80B9" xml:space="preserve">
+    <value>Antigravity (agy) is missing. Install it in Settings › AI and accounts › Google Antigravity.</value>
+  </data>
+  <data name="S998016795056498A" xml:space="preserve">
+    <value>Antigravity (agy) didn’t respond. Try again shortly.</value>
+  </data>
+  <data name="S56149BB443FF1EC4" xml:space="preserve">
+    <value>You’re signed out of Antigravity. Sign in under Settings › AI and accounts › Google Antigravity.</value>
+  </data>
+  <data name="SE9C2091D5E7509FC" xml:space="preserve">
+    <value>Google rejected this model ({0}). It was removed from the list. Choose another.</value>
+  </data>
+  <data name="S0A0FAFDD73A380D3" xml:space="preserve">
+    <value>Incomplete response. The model reached its output limit.</value>
+  </data>
+  <data name="S0823BF4FD8677C9E" xml:space="preserve">
+    <value>Incomplete response. The provider stopped generation.</value>
+  </data>
+  <data name="S241C7CE8DED93888" xml:space="preserve">
+    <value>Incomplete response. The connection ended before the provider confirmed completion.</value>
+  </data>
+  <data name="S17BF6859DF2B9066" xml:space="preserve">
+    <value>Incomplete response. The provider sent invalid data.</value>
+  </data>
 </root>

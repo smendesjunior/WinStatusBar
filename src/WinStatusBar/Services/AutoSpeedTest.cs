@@ -51,6 +51,7 @@ internal static class AutoSpeedTest
         _next = DateTimeOffset.Now + Interval;
         if (_settings?.Current.SpeedTestEnabled != true || ManualRunning || WinStatusBar.Core.Presence.Away) return;
         string? limited = await Task.Run(LimitedReason);
+        if (_settings?.Current.SpeedTestEnabled != true || ManualRunning || WinStatusBar.Core.Presence.Away) return;
         if (limited is not null)
         {
             if (Paused != limited) { Paused = limited; Changed?.Invoke(); }
@@ -82,7 +83,7 @@ internal static class AutoSpeedTest
             if (profile is null || profile.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.InternetAccess)
                 return Localization.T("pausado: sem internet");
             var cost = profile.GetConnectionCost();
-            if (cost.NetworkCostType is NetworkCostType.Fixed or NetworkCostType.Variable || cost.Roaming || cost.OverDataLimit || cost.ApproachingDataLimit)
+            if (cost.NetworkCostType != NetworkCostType.Unrestricted || cost.Roaming || cost.OverDataLimit || cost.ApproachingDataLimit)
                 return Localization.T("pausado: rede limitada");
             // Celular roteado por USB (RNDIS) costuma não ser marcado como limitado pelo Windows; conta só se for o adaptador da internet.
             var adapter = profile.NetworkAdapter?.NetworkAdapterId;
@@ -92,6 +93,6 @@ internal static class AutoSpeedTest
             if (tethered) return Localization.T("pausado: rede limitada");
             return null;
         }
-        catch (Exception ex) { App.Log("Teste automático (custo da rede): " + ex.Message); return null; }
+        catch (Exception ex) { App.Log("Teste automático (custo da rede): " + ex.Message); return Localization.T("pausado: custo da rede desconhecido"); }
     }
 }

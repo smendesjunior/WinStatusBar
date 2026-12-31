@@ -79,6 +79,39 @@ public class GemLatchActivityTests
     public void UnreadableStateShowsNothing(string json) => Assert.Null(GemLatchActivity.Parse(json, Now, _ => true));
 
     [Fact]
+    public void TransientStateCannotEndWorkAndCompletedEventFiresOnce()
+    {
+        var provider = new GemLatchActivity();
+        int events = 0;
+        provider.TaskEnded += () => events++;
+        void Observe(string? json) => provider.Observe(json, Now, (_, _) => true);
+        Observe(State("executando", true));
+        Observe("{");
+        Observe(null);
+        Assert.True(Assert.Single(provider.Sessions).ObservationStale);
+        Observe(State("executando", true));
+        Assert.True(Assert.Single(provider.Sessions).IsWorking);
+        Assert.Equal(0, events);
+        Observe(State("concluido", false));
+        Observe(State("concluido", false));
+        Assert.Equal(1, events);
+    }
+
+    [Fact]
+    public void UnrecognizedOrInconsistentStateCannotProveDelivery()
+    {
+        foreach (string json in new[]
+        {
+            State("executando", false), State("concluido", true), State("novo", false),
+            State("executando", true, secondsAgo: -3600),
+            State("executando", true, secondsAgo: 7200).Replace("\"pid\":4321,", "").Replace("\"prazo\"", "\"outro\""),
+            State("executando", true).Replace("\"versao\":1", "\"versao\":2")
+        }) Assert.Null(GemLatchActivity.Parse(json, Now, _ => true));
+        Assert.False(GemLatchActivity.SameProcess("GemLatch Switch", Now, Now.AddMinutes(-2)));
+        Assert.True(GemLatchActivity.SameProcess("GemLatch Switch", Now.AddHours(-1), Now.AddMinutes(-2)));
+    }
+
+    [Fact]
     public void StepsAreDescribedInPlainWords()
     {
         Assert.Equal("Enviando o pedido ao Gemini", GemLatchActivity.StepText("", "web-auto"));

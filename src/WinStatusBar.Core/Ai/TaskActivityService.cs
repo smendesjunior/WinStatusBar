@@ -44,7 +44,9 @@ public sealed class TaskActivityService
             else if (sessions.FirstOrDefault(s => s.Id == pinned) is { } byId) return byId;
         }
         return sessions
-            .OrderBy(s => Rank(s.State))
+            // Uma espera antiga não deve ocultar trabalho confirmado. A fixação por sessão acima continua absoluta.
+            .OrderBy(s => s.State.IsActive() && !s.ObservationStale ? 0 : 1)
+            .ThenBy(s => Rank(s.State))
             .ThenBy(s => s.ObservationStale)
             // Inferência local em andamento é o que está de fato processando na máquina: vence empates entre "Executando".
             .ThenByDescending(s => s.Kind == AgentKind.Local && s.State == AgentState.Running)
@@ -71,10 +73,17 @@ public sealed class TaskActivityService
 /// <summary>Cotas exibidas na barra (com tratamento de janelas expiradas).</summary>
 public static class QuotaService
 {
+    internal static string DurationLabel(int minutes)
+    {
+        int days = minutes / 1440, hours = minutes / 60 % 24, rest = minutes % 60;
+        return (days > 0 ? $"{days}d" : "") + (hours > 0 ? $"{hours}h" : "") + (rest > 0 ? $"{rest}min" : "");
+    }
+
     public static string Summary(QuotaSnapshot? quota, bool showRemaining, DateTimeOffset now)
     {
-        string weekly = $"7d {Text(quota?.Secondary, showRemaining, now)}";
-        return quota?.HasFiveHourWindow == true ? $"5h {Text(quota.Primary, showRemaining, now)} · {weekly}" : weekly;
+        if (quota?.HasWindows != true) return Text(null, showRemaining, now);
+        return string.Join(" · ", new[] { quota.Primary, quota.Secondary }.OfType<QuotaWindow>()
+            .Select(w => $"{w.Label} {Text(w, showRemaining, now)}"));
     }
 
     public static string Text(QuotaWindow? w, bool showRemaining, DateTimeOffset now)

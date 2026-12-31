@@ -5,6 +5,9 @@ namespace WinStatusBar.Core.Metrics;
 
 public sealed record PowerPreferences(Guid? AcMode, Guid? DcMode, uint? Threshold, uint? Brightness);
 
+public sealed class PartialPowerChangeException(Exception error) : InvalidOperationException(
+    "A preferência foi gravada, mas não foi possível confirmar sua aplicação no plano ativo. Confira as configurações de energia.", error);
+
 public static class WindowsPowerPreferences
 {
     public static readonly Guid[] Modes = [new("961cc777-2547-4f9d-8174-7d86181b8a7a"), Guid.Empty, new("ded574b5-45a0-4f42-8737-46345c09c238")];
@@ -45,16 +48,38 @@ public static class WindowsPowerPreferences
 
     public static void SetThreshold(uint value) { if (value > 100) throw new ArgumentOutOfRangeException(nameof(value)); Write(Threshold, value); }
     public static void SetDim(bool enabled, uint dimmedBrightness = 70) => Write(Brightness, enabled ? Math.Clamp(dimmedBrightness, 1u, 99u) : 100);
-    private static void Write(Guid setting, uint value)
+    private static Guid ActiveScheme()
     {
         Check(PowerGetActiveScheme(0, out var pointer));
+        try { return Marshal.PtrToStructure<Guid>(pointer); }
+        finally { LocalFree(pointer); }
+    }
+
+    private static void Write(Guid setting, uint value) => WriteChecked(value, ActiveScheme,
+        id => { Check(PowerReadDCValueIndex(0, id, Group, setting, out uint current)); return current; },
+        (id, desired) => Check(PowerWriteDCValueIndex(0, id, Group, setting, desired)),
+        id => Check(PowerSetActiveScheme(0, id)));
+
+    internal static void WriteChecked(uint value, Func<Guid> active, Func<Guid, uint> read,
+        Action<Guid, uint> write, Action<Guid> activate)
+    {
+        Guid scheme = active();
+        uint previous = read(scheme);
+        if (active() != scheme) throw new InvalidOperationException("O plano ativo mudou.");
+        if (previous == value) return;
+        write(scheme, value);
         try
         {
-            var scheme = Marshal.PtrToStructure<Guid>(pointer);
-            Check(PowerWriteDCValueIndex(0, scheme, Group, setting, value));
-            Check(PowerSetActiveScheme(0, scheme));
+            // Windows has no compare-and-set for a power plan. Never reactivate one known to be stale.
+            void Verify()
+            {
+                if (read(scheme) != value || active() != scheme) throw new InvalidOperationException("O plano ou o valor mudou.");
+            }
+            Verify();
+            activate(scheme);
+            Verify();
         }
-        finally { LocalFree(pointer); }
+        catch (Exception error) { throw new PartialPowerChangeException(error); }
     }
     private static void Check(uint code) { if (code != 0) throw new Win32Exception((int)code); }
 }

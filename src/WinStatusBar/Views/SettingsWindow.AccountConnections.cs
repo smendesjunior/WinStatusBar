@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
+using WinStatusBar.Core.Integration;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -230,6 +230,20 @@ public sealed partial class SettingsWindow
             box.Password = stored ?? "";
             save.Content = has ? "Atualizar" : "Salvar";
             save.IsEnabled = false; remove.IsEnabled = has;
+            if (!has)
+            {
+                var state = admin ? Core.Ai.ApiCredentials.Status(p.AdminResource)
+                    : ProviderApiKeys.Entry(S, p) is { } entry ? Core.Ai.ApiCredentials.Status(entry.Resource, entry.Kind, entry.BaseUrl)
+                    : Core.Ai.ApiCredentials.State.Absent;
+                if (state is Core.Ai.ApiCredentials.State.Unavailable or Core.Ai.ApiCredentials.State.NeedsBinding)
+                {
+                    bool unavailable = state == Core.Ai.ApiCredentials.State.Unavailable;
+                    setBadge(false, unavailable ? "Cofre indisponível" : "Vínculo pendente");
+                    help.Text = unavailable ? "Não foi possível consultar o cofre. Tente novamente." : "Salve a chave de novo para autorizar o endereço oficial deste serviço.";
+                    remove.IsEnabled = !unavailable;
+                    return;
+                }
+            }
             bool env = !admin && Environment.GetEnvironmentVariable(envKey) is { Length: > 0 };
             setBadge(has || env, has ? "Configurada" : env ? "Pela variável" : "Não configurada");
             help.Text = admin
@@ -264,7 +278,6 @@ public sealed partial class SettingsWindow
             }
             catch (Exception ex) { error = ex.Message; }
             busy = false; box.IsEnabled = true;
-            if (p.Id == "anthropic") ClaudeApiUsageView.KeysChanged();
             Refresh();
             if (error is not null) { box.Password = key; save.IsEnabled = true; help.Text = "Chave não salva: " + error; }
             else help.Text = "Chave conferida e salva neste PC (Cofre do Windows). " + help.Text;
@@ -278,7 +291,6 @@ public sealed partial class SettingsWindow
             {
                 if (admin) ProviderApiKeys.RemoveAdminKey(p);
                 else { ProviderApiKeys.RemoveChatKey(S, p); _app.Settings.Save(); _app.ApplySettings(); }
-                if (p.Id == "anthropic") ClaudeApiUsageView.KeysChanged();
                 Refresh(); help.Text = "Chave removida deste PC. " + help.Text;
             }
             catch (Exception ex) { help.Text = "Não foi possível remover: " + ex.Message; }
@@ -327,7 +339,8 @@ public sealed partial class SettingsWindow
             plan.Text = signedIn ? state.Plan ?? "Plano não informado" : "—";
             card.Action.Content = signedIn ? "Sair" : "Entrar";
             chatRow.Refresh(); adminRow.Refresh();
-            card.SetNote(signedIn ? "" : "Nenhuma sessão encontrada neste PC. Clique em Entrar para fazer login pelo CLI oficial.");
+            card.SetNote(signedIn ? "Sessão gravada neste PC. A disponibilidade do CLI e a validade do login não foram verificadas."
+                : "Nenhuma sessão encontrada neste PC. Clique em Entrar para fazer login pelo CLI oficial.");
         }
         card.Action.Click += async (_, _) =>
         {
@@ -439,7 +452,15 @@ public sealed partial class SettingsWindow
         {
             if (!GeminiWebSession.SignedIn) { GoogleUsageSession.ShowSignIn(); card.SetNote("Entre na conta Google na janela aberta e feche-a ao terminar."); return; }
             if (!await ConfirmAsync("Sair da conta Google na barra?", "Apaga a sessão Google guardada pela barra neste PC (conversa e cotas). Sua conta Google, o navegador e a chave de API não são alterados.", "Sair")) return;
-            GoogleUsageSession.SignOut(); await GeminiWebSession.SignOutAsync(); Refresh(); card.SetNote("Sessão Google da barra encerrada.");
+            card.Action.IsEnabled = false;
+            try
+            {
+                await GeminiWebSession.SignOutAsync();
+                Refresh();
+                card.SetNote("Sessão Google da barra encerrada.");
+            }
+            catch { Refresh(); card.SetNote("Não foi possível confirmar a saída. Feche o login ou aguarde o fim da resposta e tente novamente."); }
+            finally { card.Action.IsEnabled = true; }
         };
         Refresh(); _accountRefreshers.Add(Refresh);
         // Evento estático: sem cancelar a inscrição ao fechar, a janela ficava presa na memória e continuava se atualizando a
@@ -457,18 +478,21 @@ public sealed partial class SettingsWindow
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
-    private static void OpenAccountTool(string provider, string action, TextBlock feedback, [CallerFilePath] string source = "")
+    private static async void OpenAccountTool(string provider, string action, TextBlock feedback)
     {
         try
         {
-            string name = provider + "-" + action + ".cmd";
-            string? project = Directory.GetParent(Path.GetDirectoryName(source)!)?.Parent?.Parent?.FullName;
-            string file = Path.Combine(project ?? "", "tools", "accounts", name);
-            if (!File.Exists(file)) file = Path.Combine(AppContext.BaseDirectory, "AccountTools", name);
-            if (!File.Exists(file)) { feedback.Text = "Script de conexão ausente. Repare a instalação da barra."; return; }
-            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + file + "\"") { UseShellExecute = true })?.Dispose();
-            feedback.Text = "Janela do CLI aberta. Conclua lá; o cartão se atualiza quando você voltar a esta janela.";
+            feedback.Text = "Localizando o CLI usado pela barra…";
+            var launch = await Task.Run(() => AccountTools.Prepare(provider, action));
+            if (launch is null)
+            {
+                feedback.Text = "A barra não encontrou o CLI deste serviço. Uma sessão gravada ou o aplicativo da Store não confirmam que o CLI está disponível.";
+                return;
+            }
+            using var process = Process.Start(launch);
+            feedback.Text = "Conclua a operação na janela do CLI. Origem do auxiliar: " + launch.WorkingDirectory;
         }
+        catch (FileNotFoundException) { feedback.Text = "Script de conexão ausente. Repare a instalação da barra."; }
         catch { feedback.Text = "Não foi possível abrir o script de autenticação."; }
     }
 }

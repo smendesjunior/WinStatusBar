@@ -1,5 +1,6 @@
 ﻿#nullable disable
 using Microsoft.UI.Dispatching;
+using WinStatusBar.Core.Clip;
 
 namespace WinStatusBar.Clip;
 
@@ -110,7 +111,7 @@ public static class ClipHost
                 int pruned = Prune();
                 clip.FlushPending();
                 window.Invalidate();
-                Log.Write($"Histórico carregado: {store.LoadReport}; {pruned} removidos pelos limites; interface {clock.ElapsedMilliseconds} ms.");
+                Log.Write($"Histórico carregado: {store.LoadReport}; {pruned} exclusões solicitadas pelos limites; interface {clock.ElapsedMilliseconds} ms.");
             }
             catch (Exception ex)
             {
@@ -131,8 +132,8 @@ public static class ClipHost
         Core.Ai.ClipNameAgent.ActiveApiKey = Services.AdditionalAiAccounts.ActiveKey;
         ClipVM.Store = store;
         window = new ClipWindow(store, clip);
-        hook = new KeyboardHook();
-        hook.Pressed += tab =>
+        hook = KeyboardHook.Shared;
+        hook.Pressed = tab =>
         {
             long t0 = Environment.TickCount64;
             // Prioridade alta: passa na frente de qualquer outro trabalho já enfileirado na interface da barra.
@@ -185,7 +186,7 @@ public static class ClipHost
     // ------------------------------------------------------------------ configurações e limites
     /// <summary>Configurações atuais da barra (atualizadas por <see cref="ApplySettings"/>).</summary>
     public static Core.Settings.AppSettings Options { get; private set; } = new();
-    static string[] ignored = [];
+    static volatile string[] ignored = [];
 
     /// <summary>
     /// Ligada nas opções e sem falha ao ligar. Vale também no primeiro segundo da abertura, antes de o histórico ser
@@ -195,8 +196,7 @@ public static class ClipHost
     public static bool HandlesWinV => Active && Options.ClipboardWinV;
     public static bool HandlesEmojiKeys => Active && Options.ClipboardEmojiKeys;
 
-    public static bool IsIgnored(string process)
-        => ignored.Any(n => process.Equals(n, StringComparison.OrdinalIgnoreCase) || process.Equals(Path.GetFileNameWithoutExtension(n), StringComparison.OrdinalIgnoreCase));
+    internal static bool AllowsSource(string process) => ClipCapture.Allowed(process, ignored);
 
     /// <summary>Aplica as configurações: liga/desliga, atalhos, pausa e limites do histórico.</summary>
     /// <param name="start">false só na abertura da barra: guarda as opções agora e deixa o carregamento do histórico,
@@ -204,7 +204,13 @@ public static class ClipHost
     public static void ApplySettings(Core.Settings.AppSettings s, bool start = true)
     {
         Options = s;
-        ignored = (s.ClipboardIgnoredApps ?? "").Split([',', ';', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var names = (s.ClipboardIgnoredApps ?? "").Split([',', ';', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (!ignored.SequenceEqual(names, StringComparer.OrdinalIgnoreCase))
+        {
+            ignored = names;
+            clip?.InvalidateCaptures();
+            window?.StopNaming();
+        }
         if (!start) return;
         if (s.ClipboardEnabled && !Started && !_loading) Start();
         if (clip is not null) clip.Paused = s.ClipboardPaused || !s.ClipboardEnabled;
@@ -241,9 +247,11 @@ public static class ClipHost
             foreach (var i in ClipStorageLimit.SelectVictims(unpinned.Where(i => !victims.Contains(i)), i => i.Pinned, store.MediaBytes, limit))
                 victims.Add(i);
         }
+        int before = store.Items.Count;
         foreach (var i in victims) store.Delete(i);
-        if (victims.Count > 0) { Log.Write($"Limites aplicados: {victims.Count} itens removidos."); window?.Invalidate(); }
-        return victims.Count;
+        int scheduled = before - store.Items.Count;
+        if (scheduled > 0) { Log.Write($"Limites aplicados: {scheduled} exclusões solicitadas."); window?.Invalidate(); }
+        return scheduled;
     }
 
     /// <summary>Espaço em disco do histórico (imagens + cópias de arquivos + itens), sem contar <paramref name="except"/>.</summary>
@@ -266,14 +274,14 @@ public static class ClipHost
     public static (int Items, int Pinned, long Bytes) Stats()
         => store is null ? (0, 0, 0) : (store.Items.Count, store.Items.Count(i => i.Pinned), StorageBytes());
 
-    /// <summary>Apaga todos os itens não fixados (pedido explícito nas configurações).</summary>
-    public static int ClearUnpinned()
+    internal static ClipClearEntry[] PlanClear() => store?.PlanClear() ?? [];
+
+    internal static async Task<ClipClearResult> ClearUnpinnedAsync(ClipClearEntry[] plan)
     {
-        if (store is null) return 0;
-        var list = store.Items.Where(i => !i.Pinned).ToList();
-        foreach (var i in list) store.Delete(i);
+        if (store is null) return default;
+        var result = await store.ClearUnpinnedAsync(plan);
         window?.Invalidate();
-        return list.Count;
+        return result;
     }
 
     public static void OpenDataFolder()

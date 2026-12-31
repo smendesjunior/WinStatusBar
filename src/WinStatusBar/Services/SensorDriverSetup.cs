@@ -3,13 +3,14 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using WinStatusBar.Core.Metrics;
 
 namespace WinStatusBar.Services;
 
 /// <summary>Explicit per-machine driver operations. No driver is installed during startup or updates.</summary>
 internal static class SensorDriverSetup
 {
-    internal sealed record Candidate(string Id, string Title, string DeviceClass, string Manufacturer);
+    internal sealed record Candidate(string Id, int Revision, string Title, string DeviceClass, string Manufacturer);
     private static string Folder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinStatusBar", "SensorSetup");
     public static string LastReport => Path.Combine(Folder, "last-result.txt");
     private static void Release(object? value) { if (value is not null && Marshal.IsComObject(value)) Marshal.FinalReleaseComObject(value); }
@@ -35,7 +36,7 @@ internal static class SensorDriverSetup
                     string kind = driver.DriverClass;
                     if (kind is not ("System" or "Processor" or "Display" or "SoftwareComponent" or "Sensor")) continue;
                     string id = driver.Identity.UpdateID;
-                    if (Guid.TryParse(id, out _)) list.Add(new(id, (string)driver.Title, kind, (string)driver.DriverManufacturer));
+                    if (Guid.TryParse(id, out _)) list.Add(new(id, (int)driver.Identity.RevisionNumber, (string)driver.Title, kind, (string)driver.DriverManufacturer));
                 }
                 finally { Release(item); }
             }
@@ -61,20 +62,23 @@ internal static class SensorDriverSetup
     }
     public static Task<string> InstallUpdatesAsync(IEnumerable<Candidate> selected)
     {
-        var ids = selected.Select(c => Guid.Parse(c.Id).ToString()).Distinct().ToArray();
+        var ids = selected.Select(c => WindowsUpdateIdentity.DriverKey(c.Id, c.Revision)).Distinct().ToArray();
         if (ids.Length == 0) throw new InvalidOperationException("Selecione pelo menos um componente.");
         return RunElevatedAsync("$ids = ConvertFrom-Json (" + Data(JsonSerializer.Serialize(ids)) + ")\n" + """
             $session = New-Object -ComObject Microsoft.Update.Session
             $search = $session.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Driver'")
             if ($search.ResultCode -ne 2) { throw 'A pesquisa não foi concluída pelo Windows.' }
             $items = New-Object -ComObject Microsoft.Update.UpdateColl
+            $remaining = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($key in $ids) { [void]$remaining.Add($key) }
             foreach ($update in $search.Updates) {
-                if ($ids -contains $update.Identity.UpdateID -and $update.DriverClass -in @('System','Processor','Display','SoftwareComponent','Sensor')) {
+                $key = ([guid]$update.Identity.UpdateID).ToString('D') + ':' + [int]$update.Identity.RevisionNumber
+                if ($remaining.Remove($key) -and $update.DriverClass -in @('System','Processor','Display','SoftwareComponent','Sensor')) {
                     if (-not $update.EulaAccepted) { throw "O componente exige aceite de licença no Windows Update: $($update.Title)" }
                     [void]$items.Add($update)
                 }
             }
-            if ($items.Count -ne $ids.Count) { throw 'A lista de componentes mudou. Faça uma nova pesquisa antes de instalar.' }
+            if ($remaining.Count -ne 0 -or $items.Count -ne @($ids).Count) { throw 'A lista de componentes mudou. Faça uma nova pesquisa antes de instalar.' }
             $download = $session.CreateUpdateDownloader(); $download.Updates = $items
             $downloadResult = $download.Download()
             if ($downloadResult.ResultCode -ne 2) { throw "Download não concluído. Código: $($downloadResult.ResultCode). Nenhuma instalação iniciada." }

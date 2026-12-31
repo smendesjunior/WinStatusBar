@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using WinStatusBar.Core.Clip;
 
 namespace WinStatusBar.Clip;
 
@@ -90,14 +91,14 @@ internal static class Native
 
     static INPUT Key(ushort vk, bool up) => new() { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? KEYEVENTF_KEYUP : 0 } } };
 
-    /// <summary>Envia Ctrl+V; devolve quantas teclas o Windows aceitou (0 = recusado).</summary>
-    public static uint SendCtrlV()
+    /// <summary>Prepara as teclas antes da última conferência de foco e da área de transferência.</summary>
+    public static bool SendCtrlV(Func<bool> current)
     {
         var list = new List<INPUT>();
         foreach (int mod in new[] { 0x10, 0x12, 0x5B, 0x5C }) // solta Shift/Alt/Win se ainda estiverem pressionadas
             if (GetAsyncKeyState(mod) < 0) list.Add(Key((ushort)mod, true));
         list.Add(Key(0x11, false)); list.Add(Key(0x56, false)); list.Add(Key(0x56, true)); list.Add(Key(0x11, true));
-        return SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf<INPUT>());
+        return SendChecked(list.ToArray(), current);
     }
 
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
@@ -150,7 +151,7 @@ internal static class Native
     }
 
     /// <summary>Digita o texto no app em foco (como o painel de emojis nativo, sem usar a area de transferencia).</summary>
-    public static void SendText(string s)
+    public static bool SendText(string s, Func<bool> current)
     {
         var list = new List<INPUT>();
         foreach (char ch in s)
@@ -158,33 +159,67 @@ internal static class Native
             list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE } } });
             list.Add(new INPUT { type = 1, u = new INPUTUNION { ki = new KEYBDINPUT { wScan = ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } } });
         }
-        SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf<INPUT>());
+        return SendChecked(list.ToArray(), current);
+    }
+
+    static bool SendChecked(INPUT[] keys, Func<bool> current)
+    {
+        if (!current()) return false;
+        uint sent = SendInput((uint)keys.Length, keys, Marshal.SizeOf<INPUT>());
+        if (ClipSend.Complete(sent, keys.Length)) return true;
+        int error = Marshal.GetLastWin32Error();
+        Log.Write($"Envio incompleto: o Windows aceitou {sent} de {keys.Length} eventos (erro {error}).");
+        return false;
     }
 
     // ------------------------------------------------------------------ area de transferencia
     [DllImport("user32.dll", SetLastError = true)] public static extern bool AddClipboardFormatListener(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
     public delegate IntPtr SUBCLASSPROC(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr refData);
     [DllImport("comctl32.dll")] public static extern bool SetWindowSubclass(IntPtr h, SUBCLASSPROC proc, UIntPtr id, UIntPtr refData);
     [DllImport("comctl32.dll")] public static extern IntPtr DefSubclassProc(IntPtr h, uint msg, IntPtr w, IntPtr l);
 
-    /// <summary>Nome amigavel do app que copiou (ou null). isSelf = foi este proprio app.</summary>
-    public static string ClipboardSourceApp(out bool isSelf) => ClipboardSourceApp(out isSelf, out _);
-
-    /// <summary>Também devolve o nome do processo (ex.: "KeePass"), usado na lista de apps ignorados.</summary>
-    public static string ClipboardSourceApp(out bool isSelf, out string processName)
+    public static ClipWindowId Identify(IntPtr h)
     {
-        isSelf = false; processName = null;
-        IntPtr h = GetClipboardOwner();
-        if (h == IntPtr.Zero) h = GetForegroundWindow();
-        if (h == IntPtr.Zero) return null;
-        GetWindowThreadProcessId(h, out uint pid);
-        if (pid == (uint)Environment.ProcessId) { isSelf = true; return null; }
+        if (h == IntPtr.Zero || GetWindowThreadProcessId(h, out uint pid) == 0 || pid == 0) return default;
+        IntPtr process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (process == IntPtr.Zero) return new(h, pid, 0);
         try
         {
-            using var p = Process.GetProcessById((int)pid);
-            processName = p.ProcessName;
-            return ClipSourceIcons.Register(pid, processName);
+            if (!GetProcessTimes(process, out long created, out _, out _, out _) ||
+                GetWindowThreadProcessId(h, out uint current) == 0 || current != pid) return new(h, pid, 0);
+            return new(h, pid, created);
+        }
+        finally { CloseHandle(process); }
+    }
+
+    public static ClipWindowId ForegroundIdentity()
+    {
+        var fg = GetForegroundWindow();
+        var identity = Identify(fg);
+        return fg == GetForegroundWindow() ? identity : default;
+    }
+
+    public static ClipStamp ReadClipboardStamp()
+    {
+        uint sequence = GetClipboardSequenceNumber();
+        var owner = GetClipboardOwner();
+        var identity = Identify(owner);
+        return sequence == GetClipboardSequenceNumber() && owner == GetClipboardOwner()
+            ? new(sequence, identity) : default;
+    }
+
+    // A janela em foco não é prova da origem da cópia.
+    public static string ClipboardProcess(ClipWindowId owner)
+    {
+        if (!owner.Known) return null;
+        if (owner.Pid == (uint)Environment.ProcessId) return "WinStatusBar";
+        try
+        {
+            using var process = Process.GetProcessById((int)owner.Pid);
+            return process.ProcessName;
         }
         catch { return null; }
     }

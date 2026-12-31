@@ -24,12 +24,14 @@ public sealed class MonitoringHub : IDisposable
     private string? _lastProgressDiagnostic;
     private readonly DispatcherQueue _ui;
     private readonly SettingsService _settings;
-    private CancellationTokenSource? _cts;
+    private readonly MonitoringWorkers _workers = new();
+    private readonly LatestDispatch _metrics, _gpuUpdates, _batteryUpdates, _temperatureUpdates, _agents;
+    private int _disposed;
+    private bool Closed => Volatile.Read(ref _disposed) != 0;
     private readonly Lock _sampleGate = new();
     private readonly SemaphoreSlim _temperatureGate = new(1, 1);
     private int _temperatureVersion;
     private (bool Show, bool Hardware) _temperatureOptions;
-    private int _agentRefreshQueued;
     private int _hardwareChanged;
 
     public BarViewModel ViewModel { get; } = new();
@@ -38,6 +40,8 @@ public sealed class MonitoringHub : IDisposable
     public BatteryMetricsProvider Battery { get; } = new();
     public BatterySample? LastBattery { get; private set; }
     public event Action? BatterySampled;
+    internal event Action? PrivacyChanged;
+    private bool _privacyMode;
     public GpuMetricsProvider Gpu { get; } = new();
     public NetworkMetricsProvider Network { get; } = new();
     public CodexProvider Codex { get; } = new();
@@ -73,7 +77,8 @@ public sealed class MonitoringHub : IDisposable
     /// <summary>Utilização por tipo de motor (3D, Copy, VideoDecode…) do adaptador exibido na barra.</summary>
     public IReadOnlyDictionary<string, RingHistory> GpuEngineHistory => _gpuEngines;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RingHistory> _gpuEngines = new(StringComparer.OrdinalIgnoreCase);
-    private long _historyLuid;
+    private long? _historyLuid;
+    public long? GpuHistoryLuid => _historyLuid;
     public RamSample? LastRam { get; private set; }
     public GpuSample? LastGpu { get; private set; }
     public NetworkSample? LastNetwork { get; private set; }
@@ -89,6 +94,14 @@ public sealed class MonitoringHub : IDisposable
     {
         _ui = ui;
         _settings = settings;
+        bool Low(Action action) => _ui.TryEnqueue(DispatcherQueuePriority.Low, () => action());
+        bool Normal(Action action) => _ui.TryEnqueue(() => action());
+        _metrics = new(Low, _workers.Token);
+        _gpuUpdates = new(Low, _workers.Token);
+        _batteryUpdates = new(Normal, _workers.Token);
+        _temperatureUpdates = new(Normal, _workers.Token);
+        _agents = new(Low, _workers.Token);
+        ApiKeyStore.Changed += OnCredentialChanged;
         Activity.Add(Codex);
         Codex.Diagnostic += App.Log;
         Activity.Add(Claude);
@@ -105,15 +118,15 @@ public sealed class MonitoringHub : IDisposable
         Activity.Add(ClaudeChat);
         QiraChat = new ChatActivityProvider(ChatActivityProvider.App.Qira, () => _settings.Current.QiraEnabled);
         Activity.Add(QiraChat);
-        Activity.Changed += (_, _) => QueueAgentRefresh();
+        Activity.Changed += OnActivityChanged;
         ActiveDocumentContext.ForegroundChanged += QueueAgentRefresh;
-        GoogleUsageSession.Changed += () => QueueAgentRefresh();
-        MicrosoftCreditsSession.Changed += () => QueueAgentRefresh();
-        AntigravityQuotaSession.Changed += () => QueueAgentRefresh();
-        QiraBridge.QuotaChanged += () => QueueAgentRefresh();
-        Codex.QuotaChanged += (_, _) => QueueAgentRefresh();
-        Claude.QuotaChanged += (_, _) => QueueAgentRefresh();
-        Pipe.MessageReceived += m => Claude.Apply(m);
+        GoogleUsageSession.Changed += QueueAgentRefresh;
+        MicrosoftCreditsSession.Changed += QueueAgentRefresh;
+        AntigravityQuotaSession.Changed += QueueAgentRefresh;
+        QiraBridge.QuotaChanged += QueueAgentRefresh;
+        Codex.QuotaChanged += OnActivityChanged;
+        Claude.QuotaChanged += OnActivityChanged;
+        Pipe.MessageReceived += OnPipeMessage;
         AgentState? lastLocal = null;
         Local.SessionsChanged += (_, _) =>
         {
@@ -122,6 +135,11 @@ public sealed class MonitoringHub : IDisposable
         };
         Pipe.Error += ex => App.Log("Named Pipe: " + ex.GetType().Name + ": " + ex.Message);
     }
+
+    private void OnActivityChanged(object? sender, EventArgs e) => QueueAgentRefresh();
+
+    private void OnPipeMessage(EventMessage message) =>
+        _workers.Track(_ => { Claude.Apply(message); return Task.CompletedTask; }).GetAwaiter().GetResult();
 
     /// <summary>Leituras ligadas (Start já rodou): antes disso, ApplySettings só guarda as opções.</summary>
     private bool _started;
@@ -132,32 +150,39 @@ public sealed class MonitoringHub : IDisposable
     /// </summary>
     public void Start()
     {
+        if (Closed) return;
         if (_started) return;
         _started = true;
         ApplySettings();
         // Tarefas do Claude Code já em andamento quando a barra abre: lidas na hora, sem esperar o próximo evento.
-        _ = Task.Run(() => { try { if (Claude.Bootstrap(TimeSpan.FromMinutes(10)) > 0) QueueAgentRefresh(); } catch (Exception ex) { App.Log("Claude (retomada): " + ex.Message); } });
+        _ = _workers.Run(ct =>
+        {
+            try { if (!ct.IsCancellationRequested && Claude.Bootstrap(TimeSpan.FromMinutes(10)) > 0) QueueAgentRefresh(); }
+            catch (Exception ex) { App.Log("Claude (retomada): " + ex.Message); }
+            return Task.CompletedTask;
+        });
         Pipe.Start();
-        _cts = new CancellationTokenSource();
-        var token = _cts.Token;
-        _ = Task.Run(() => LoopAsync(token));
-        _ = Task.Run(() => ClaudeQuotaLoopAsync(token));
+        _ = _workers.Run(LoopAsync);
+        _ = _workers.Run(ClaudeQuotaLoopAsync);
         ChatGptChat.Start();
         ClaudeChat.Start();
         QiraChat.Start();
         QueueAgentRefresh();
-        Briefing.Changed += (_, _) => QueueAgentRefresh();
+        Briefing.Changed += OnActivityChanged;
         Briefing.Start();
     }
 
     public void ApplySettings()
     {
+        if (Closed) return;
         var s = _settings.Current;
         Gpu.PreferredAdapter = s.GpuAdapter;
         // A detecção de inferência local usa os contadores de GPU por processo.
         Gpu.MeasureUtilization = s.GpuUtilization || s.GpuPercent == GpuPercentMode.Utilization || s.LocalEnabled;
         Local.ExtraProcessNames = s.LocalServerProcesses;
         Network.ManualInterface = s.NetworkInterface;
+        _metrics.Invalidate();
+        _gpuUpdates.Invalidate();
         Codex.QuotaInterval = AppSettings.QuotaPoll(s.CodexQuotaIntervalMin);
         AntigravityQuotaSession.SetInterval(Codex.QuotaInterval);
         // Uma escolha só para todas as IAs (Configurações › Cotas e tarefas).
@@ -182,24 +207,36 @@ public sealed class MonitoringHub : IDisposable
             if (!s.ShowTemperatures) LastTemperature = null;
         }
         ViewModel.UpdateTemperatures(LastTemperature ?? new TemperatureSample(null, null), s.ShowTemperatures);
+        if (_privacyMode != s.PrivacyMode)
+        {
+            _privacyMode = s.PrivacyMode;
+            PrivacyChanged?.Invoke();
+            ViewModel.AgentOptions.Clear();
+            if (_privacyMode)
+            {
+                // Não deixe os textos anteriores na tela até a próxima entrega de baixa prioridade.
+                ViewModel.AgentName = ViewModel.AgentTooltip = ViewModel.TaskTitle = ViewModel.TaskCaption = ViewModel.TaskTooltip = "";
+            }
+        }
         QueueAgentRefresh();
     }
 
     public void RestartIntegrations()
     {
+        if (Closed) return;
         Pipe.Stop(); Pipe.Start();
         if (_settings.Current.CodexEnabled) Codex.Start();
         QueueAgentRefresh();
     }
 
-    public async Task RefreshNowAsync()
+    public Task RefreshNowAsync() => _workers.Track(async ct =>
     {
         HardwareChanged();
         await Task.WhenAll(_settings.Current.CodexEnabled ? Codex.RefreshQuotaNowAsync() : Task.CompletedTask,
             AntigravityQuotaSession.RefreshAsync(),
-            _settings.Current.ClaudeEnabled ? Claude.RefreshUsageAsync(force: true) : Task.CompletedTask);
+            _settings.Current.ClaudeEnabled ? Claude.RefreshUsageAsync(force: true, ct: ct) : Task.CompletedTask).ConfigureAwait(false);
         QueueAgentRefresh();
-    }
+    });
 
     private async Task ClaudeQuotaLoopAsync(CancellationToken ct)
     {
@@ -231,7 +268,9 @@ public sealed class MonitoringHub : IDisposable
         var expireClock = Stopwatch.StartNew();
         var localClock = Stopwatch.StartNew();
         Task localPoll = Task.CompletedTask;
-        Task<HardwareReading?>? hardwareRead = null;
+        Task? hardwareRead = null;
+        HardwareReading? pendingHardware = null;
+        int hardwareVersion = -1;
         var antigravityClock = Stopwatch.StartNew();
         bool firstAntigravity = true;
         var gemLatchClock = Stopwatch.StartNew();
@@ -246,6 +285,8 @@ public sealed class MonitoringHub : IDisposable
                 Interlocked.Increment(ref _temperatureVersion);
                 firstGpu = firstBattery = firstTemperature = true;
             }
+            if (ct.IsCancellationRequested) return;
+            int metricsVersion = _metrics.Version, gpuVersion = _gpuUpdates.Version;
             var s = _settings.Current;
             var sw = Stopwatch.StartNew();
             try
@@ -257,7 +298,8 @@ public sealed class MonitoringHub : IDisposable
                     // A leitura do sensor pode esperar o serviço por segundos. Não acumule pedidos.
                     if (hardwareRead is null)
                     {
-                        hardwareRead = ReadHardwareAsync(ct);
+                        hardwareVersion = metricsVersion;
+                        hardwareRead = _workers.Track(async token => { pendingHardware = await ReadHardwareAsync(token); });
                         if (!hardwareRead.IsCompleted)
                             await Task.WhenAny(hardwareRead, Task.Delay(75, ct));
                     }
@@ -265,44 +307,58 @@ public sealed class MonitoringHub : IDisposable
                     {
                         var completed = hardwareRead;
                         hardwareRead = null;
-                        hw = await completed;
+                        await completed;
+                        hw = hardwareVersion == metricsVersion ? pendingHardware : null;
                     }
                     else hw = LastHardware;
                     if (hw is not null && !hw.IsFresh(DateTimeOffset.UtcNow)) hw = null;
                 }
-                LastHardware = hw;
+                if (ct.IsCancellationRequested) return;
+                if (metricsVersion == _metrics.Version) LastHardware = hw;
                 CpuSample cpu; RamSample ram; NetworkSample net; GpuSample? gpu = null;
                 lock (_sampleGate)
                 {
+                    if (Closed || ct.IsCancellationRequested) return;
                     cpu = Cpu.Sample();
+                    if (ct.IsCancellationRequested) return;
                     ram = Ram.Sample();
+                    if (ct.IsCancellationRequested) return;
                     net = Network.Sample();
+                    if (ct.IsCancellationRequested) return;
                     bool hardwareChanged = Interlocked.Exchange(ref _hardwareChanged, 0) != 0;
                     if (firstGpu || hardwareChanged || gpuClock.ElapsedMilliseconds >= s.GpuIntervalMs) { gpu = Gpu.Sample(); gpuClock.Restart(); firstGpu = false; }
+                    if (ct.IsCancellationRequested) return;
                     if (hardwareChanged) { firstTemperature = true; LastTemperature = null; }
+                    if (hw is not null)
+                    {
+                        cpu = HardwareSensors.Apply(cpu, hw);
+                        ram = HardwareSensors.Apply(ram, hw);
+                        if (gpu is not null) gpu = HardwareSensors.Apply(gpu, hw);
+                    }
+                    // O histórico recebe todas as amostras válidas, mesmo quando a interface está ocupada.
+                    if (gpuVersion != _gpuUpdates.Version) { gpu = null; firstGpu = true; }
+                    if (metricsVersion == _metrics.Version)
+                    {
+                        CoreHistory.SampleTotal(cpu.UsagePercent, Environment.TickCount64);
+                        LastCpu = cpu; LastRam = ram; LastNetwork = net;
+                        RecordHistories(ram, net, gpu);
+                    }
+                    if (gpu is not null) PublishGpu(gpuVersion, gpu);
                 }
-                if (hw is not null)
-                {
-                    cpu = HardwareSensors.Apply(cpu, hw);
-                    ram = HardwareSensors.Apply(ram, hw);
-                    if (gpu is not null) gpu = HardwareSensors.Apply(gpu, hw);
-                }
-                CoreHistory.SampleTotal(cpu.UsagePercent, Environment.TickCount64);
-                LastCpu = cpu; LastRam = ram; LastNetwork = net; if (gpu is not null) LastGpu = gpu;
-                RecordHistories(ram, net, gpu);
-                _ui.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                _metrics.Post(metricsVersion, () =>
                 {
                     ViewModel.UpdateCpu(cpu);
                     CpuSampled?.Invoke();
                     ViewModel.UpdateRam(ram);
                     ViewModel.UpdateNetwork(net);
-                    if (gpu is not null) ViewModel.UpdateGpu(gpu, s);
                 });
                 if (firstBattery || batteryClock.Elapsed.TotalSeconds >= 5)
                 {
+                    if (ct.IsCancellationRequested) return;
                     var battery = Battery.Sample();
+                    if (ct.IsCancellationRequested) return;
                     LastBattery = battery;
-                    _ui.TryEnqueue(() => { ViewModel.UpdateBattery(battery); BatterySampled?.Invoke(); });
+                    _batteryUpdates.Post(_batteryUpdates.Version, () => { ViewModel.UpdateBattery(battery); BatterySampled?.Invoke(); });
                     firstBattery = false;
                     batteryClock.Restart();
                 }
@@ -316,8 +372,8 @@ public sealed class MonitoringHub : IDisposable
                     sampledVersion = version;
                     temperatureClock.Restart();
                     var adapter = LastGpu?.Adapter;
-                    // O próprio trabalho libera a vaga, inclusive se o encerramento ocorrer antes de começar.
-                    _ = Task.Run(async () =>
+                    // A vaga é liberada após a leitura. Se o trabalho nem iniciar na saída, o hub descartará o semáforo.
+                    _ = _workers.Run(async ct =>
                     {
                         try
                         {
@@ -326,7 +382,7 @@ public sealed class MonitoringHub : IDisposable
                             var sample = await temperatures.SampleAsync(adapter, ct);
                             if (ct.IsCancellationRequested) return;
                             var t = ApplyTemperatureSensors(sample, adapter);
-                            _ui.TryEnqueue(() =>
+                            _temperatureUpdates.Post(_temperatureUpdates.Version, () =>
                             {
                                 if (ct.IsCancellationRequested || version != Volatile.Read(ref _temperatureVersion)
                                     || !_settings.Current.ShowTemperatures || adapter?.Luid != LastGpu?.Adapter?.Luid
@@ -343,9 +399,9 @@ public sealed class MonitoringHub : IDisposable
                 if (s.LocalEnabled && localPoll.IsCompleted && localClock.ElapsedMilliseconds >= 2000)
                 {
                     localClock.Restart();
-                    localPoll = Task.Run(() =>
+                    localPoll = _workers.Run(ct =>
                     {
-                        if (ct.IsCancellationRequested) return;
+                        if (ct.IsCancellationRequested) return Task.CompletedTask;
                         try
                         {
                             Local.Poll(pids =>
@@ -354,8 +410,10 @@ public sealed class MonitoringHub : IDisposable
                             });
                         }
                         catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Local: ") + ex.Message); }
-                    }, ct);
+                        return Task.CompletedTask;
+                    });
                 }
+                if (ct.IsCancellationRequested) return;
                 if (s.ApiActivityEnabled && !s.DisabledApiActivityProviders.Contains("antigravity")
                     && (firstAntigravity || antigravityClock.Elapsed >= TimeSpan.FromSeconds(3)))
                 {
@@ -394,7 +452,7 @@ public sealed class MonitoringHub : IDisposable
         if (_hardwareFailures >= 3 && _hardwareRetry.Elapsed < TimeSpan.FromSeconds(10)) return previous;
         _hardwareRetry.Restart();
         var hw = await HardwareSensorPipe.ReadAsync(ct);
-        _hardwareFailures = hw is null ? _hardwareFailures + 1 : 0;
+        _hardwareFailures = hw is null or { Degraded: true } ? _hardwareFailures + 1 : 0;
         return hw ?? previous;
     }
 
@@ -408,39 +466,60 @@ public sealed class MonitoringHub : IDisposable
     public async Task RefreshTemperaturesAsync()
     {
         // Ao mudar a autorização, aguarde a leitura anterior e consulte o sensor já com a nova permissão.
-        var ct = _cts?.Token ?? CancellationToken.None;
-        await _temperatureGate.WaitAsync(ct);
-        try
+        await _workers.Track(async ct =>
         {
-            int version = Volatile.Read(ref _temperatureVersion);
-            var adapter = LastGpu?.Adapter;
-            using var temperatures = new TemperatureProvider();
-            var sample = await Task.Run(() => temperatures.SampleAsync(adapter, ct), ct);
-            if (ct.IsCancellationRequested || version != Volatile.Read(ref _temperatureVersion) || adapter?.Luid != LastGpu?.Adapter?.Luid) return;
-            sample = ApplyTemperatureSensors(sample, adapter);
-            LastTemperature = sample;
-            _ui.TryEnqueue(() =>
+            await _temperatureGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                if (!ct.IsCancellationRequested && ReferenceEquals(LastTemperature, sample))
-                    ViewModel.UpdateTemperatures(sample, _settings.Current.ShowTemperatures);
-            });
-        }
-        finally { _temperatureGate.Release(); }
+                if (ct.IsCancellationRequested) return;
+                int version = Volatile.Read(ref _temperatureVersion);
+                var adapter = LastGpu?.Adapter;
+                using var temperatures = new TemperatureProvider();
+                var sample = await Task.Run(() => temperatures.SampleAsync(adapter, ct), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || version != Volatile.Read(ref _temperatureVersion) || adapter?.Luid != LastGpu?.Adapter?.Luid) return;
+                sample = ApplyTemperatureSensors(sample, adapter);
+                LastTemperature = sample;
+                _temperatureUpdates.Post(_temperatureUpdates.Version, () =>
+                {
+                    if (!ct.IsCancellationRequested && adapter?.Luid == LastGpu?.Adapter?.Luid && version == Volatile.Read(ref _temperatureVersion) && ReferenceEquals(LastTemperature, sample))
+                        ViewModel.UpdateTemperatures(sample, _settings.Current.ShowTemperatures);
+                });
+            }
+            finally { _temperatureGate.Release(); }
+        });
+    }
+
+    // Publicações da coleta periódica e da troca manual de placa seguem a mesma ordem, sob _sampleGate.
+    private void PublishGpu(int version, GpuSample sample)
+    {
+        if (Closed || version != _gpuUpdates.Version) return;
+        LastGpu = sample;
+        _gpuUpdates.Post(version, () => ViewModel.UpdateGpu(sample, _settings.Current));
     }
 
     public void ResampleGpuNow()
     {
-        Task.Run(() =>
+        if (Closed) return;
+        _gpuUpdates.Invalidate();
+        int version = _gpuUpdates.Version;
+        _ = _workers.Run(ct =>
         {
-            GpuSample g;
-            lock (_sampleGate) g = Gpu.Sample();
-            LastGpu = g;
-            _ui.TryEnqueue(() => ViewModel.UpdateGpu(g, _settings.Current));
+            lock (_sampleGate)
+            {
+                if (Closed || ct.IsCancellationRequested || version != _gpuUpdates.Version) return Task.CompletedTask;
+                var gpu = Gpu.Sample();
+                if (!ct.IsCancellationRequested) PublishGpu(version, gpu);
+            }
+            return Task.CompletedTask;
         });
     }
 
     public void HardwareChanged()
     {
+        if (Closed) return;
+        _metrics.Invalidate();
+        _gpuUpdates.Invalidate();
+        HardwareCache.Invalidate();
         Gpu.RequestAdapterRefresh();
         Interlocked.Increment(ref _temperatureVersion);
         Interlocked.Exchange(ref _hardwareChanged, 1);
@@ -449,10 +528,9 @@ public sealed class MonitoringHub : IDisposable
     /// <summary>Coalesce eventos de agentes/cotas em uma única atualização da UI.</summary>
     public void QueueAgentRefresh()
     {
-        if (Interlocked.Exchange(ref _agentRefreshQueued, 1) == 1) return;
-        _ui.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        if (Closed) return;
+        _agents.Post(_agents.Version, () =>
         {
-            Interlocked.Exchange(ref _agentRefreshQueued, 0);
             try { RefreshAgents(); } catch (Exception ex) { App.Log("Falha ao atualizar agentes: " + ex.Message); }
         });
     }
@@ -470,6 +548,8 @@ public sealed class MonitoringHub : IDisposable
         return null;
     }
 
+    private string? _localIconPath;
+
     private void RefreshAgents()
     {
         var s = _settings.Current;
@@ -479,7 +559,12 @@ public sealed class MonitoringHub : IDisposable
         vm.CodexIcon = IconService.CodexIcon(dark) ?? (Codex.Executable is { } cx && cx.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? IconService.ShellIcon(cx) : null);
         if (vm.ClaudeIcon is null) _ = LoadClaudeIconAsync();
 
-        if (Local.ServerImagePath is { } localExe && vm.LocalIcon is null)
+        if (_localIconPath != Local.ServerImagePath)
+        {
+            _localIconPath = Local.ServerImagePath;
+            vm.LocalIcon = null;
+        }
+        if (_localIconPath is { } localExe && vm.LocalIcon is null)
         {
             // Executáveis de servidores locais muitas vezes não têm ícone embutido (ex.: Ollama usa app.ico na pasta de instalação).
             string dir = Path.GetDirectoryName(localExe) ?? string.Empty;
@@ -557,36 +642,39 @@ public sealed class MonitoringHub : IDisposable
             // O donut segue as mesmas etapas do acompanhamento (plano lido do transcript, ou roteiro deduzido),
             // que sobrevivem a um reinício da barra; o plano vindo dos hooks se perde e caía na estimativa por fase.
             var brief = Briefing.Current;
-            bool nativePlan = !brief.Inferred && brief.Steps.Count > 0 && brief.Session == priority.Kind + ":" + priority.Id;
+            bool sameTurn = brief.Matches(priority);
+            bool nativePlan = sameTurn && !brief.Inferred && brief.Steps.Count > 0;
             int ceiling = nativePlan || priority.ExecutionEnded ? 100 : 99;
-            if (brief.Session == priority.Kind + ":" + priority.Id && ActivityProgress.From(brief.Steps).Percent is { } planPercent)
+            if (sameTurn && ActivityProgress.From(brief.Steps, brief.Inferred, priority.State.IsActive()).Percent is { } planPercent)
                 shownProgress = planPercent;
-            vm.AgentName = priority.DisplayAgent;
+            var display = ActivityPrivacy.Session(priority, privacy);
+            vm.AgentName = display.Agent;
             // Conversas da barra com outras IAs (Gemini, Copilot, DeepSeek, Grok): logo do serviço, não o glifo genérico.
             vm.AgentIcon = priority.Kind == AgentKind.Api ? ExtraLogo(priority.ProviderId ?? "") : IconOf(priority.Kind);
             vm.AgentOpenAi = priority.Kind == AgentKind.Codex;
-            vm.AgentState = priority.State.ToPt();
-            vm.AgentDot = DotBrush(priority.State);
-            vm.AgentTooltip = $"{vm.AgentName} · {priority.State.ToPt()}" + $"\nFonte: {priority.ObservationSource}" + (priority.ObservationStale ? "\nObservação antiga · conclusão não confirmada" : "") + (priority.Model is null || privacy ? string.Empty : $"\nModelo: {priority.Model}")
+            vm.AgentState = priority.ObservationStale ? "Sem confirmação recente" : priority.State.ToPt();
+            vm.AgentDot = DotBrush(priority.ObservationStale ? AgentState.Unknown : priority.State);
+            vm.AgentTooltip = $"{vm.AgentName} · {vm.AgentState}" + (display.Source is null ? "" : $"\nFonte: {display.Source}") + (priority.ObservationStale ? "\nObservação antiga · conclusão não confirmada" : "") + (priority.Model is null || privacy ? string.Empty : $"\nModelo: {priority.Model}")
                               + (priority.ContextUsedPercent is null ? string.Empty : global::WinStatusBar.Services.Localization.F("\nContexto da sessão: {0}% (não é cota)", new object?[] {Math.Round(priority.ContextUsedPercent.Value)}))
                               + global::WinStatusBar.Services.Localization.F("\nÚltima atividade: {0}", new object?[] {Relative(priority.LastActivity)}) + (all.Count > 1 ? global::WinStatusBar.Services.Localization.F("\n{0} sessões conhecidas — clique para ver", new object?[] {all.Count}) : string.Empty);
             if (!s.ShowTask || privacy)
             {
-                vm.TaskTitle = privacy ? $"Tarefa do {vm.AgentName}" : vm.AgentName;
-                vm.TaskCaption = priority.State.ToPt();
+                vm.TaskTitle = privacy ? display.Title : vm.AgentName;
+                vm.TaskCaption = vm.AgentState;
             }
             else
             {
-                vm.TaskTitle = Formatters.Truncate(priority.DisplayTitle, 90);
-                vm.TaskCaption = Formatters.Truncate(priority.Caption ?? (priority.State.IsActive() ? global::WinStatusBar.Services.Localization.T("Executando tarefa") : priority.State.ToPt()), 110)
+                vm.TaskTitle = Formatters.Truncate(display.Title, 90);
+                vm.TaskCaption = Formatters.Truncate(display.Caption ?? (priority.State.IsActive() ? global::WinStatusBar.Services.Localization.T("Executando tarefa") : priority.State.ToPt()), 110)
                                  + (priority.ActiveSubagents > 0 ? $" · {priority.ActiveSubagents} subagente(s)" : string.Empty);
             }
-            vm.TaskTooltip = privacy ? global::WinStatusBar.Services.Localization.T("Modo de privacidade ativo") : $"{priority.DisplayTitle}\n{priority.Caption}\nProjeto: {(string.IsNullOrEmpty(priority.ProjectDir) ? "—" : priority.ProjectDir)}"
+            vm.TaskTooltip = privacy ? global::WinStatusBar.Services.Localization.T("Modo de privacidade ativo") : $"{display.Title}\n{display.Caption}\nProjeto: {(string.IsNullOrEmpty(display.Project) ? "—" : display.Project)}"
                                        + (shownProgress is null ? global::WinStatusBar.Services.Localization.T("\nProgresso numérico não informado pelo agente") : nativePlan ? $"\nEtapas concluídas: {shownProgress.Value:0}% · {brief.Status}" : $"\nProgresso estimado: {Math.Min(ceiling, Math.Round(shownProgress.Value))}% · {priority.ProgressBasis}");
-            vm.TaskTooltip += $"\nFonte: {priority.ObservationSource}\nÚltima atividade: {Relative(priority.LastActivity)}";
+            vm.TaskTooltip += (display.Source is null ? "" : $"\nFonte: {display.Source}") + $"\nÚltima atividade: {Relative(priority.LastActivity)}";
             if (priority.ObservationStale) vm.TaskTooltip += "\nSem observações recentes · conclusão não confirmada";
             if (priority.ScopeChanged) vm.TaskTooltip += "\nEstimativa recalculada: plano alterado ou retrabalho";
-            bool running = priority.State is AgentState.Running or AgentState.WaitingResponse;
+            if (priority.ObservationStale && s.ShowTask && !privacy) vm.TaskCaption = "Sem confirmação recente · " + vm.TaskCaption;
+            bool running = priority.IsWorking;
             if (priority.State.IsActive() && shownProgress is not null)
             {
                 // Com porcentagem conhecida, o arco acompanha o número (antes girava sem relação com ele).
@@ -696,7 +784,7 @@ public sealed class MonitoringHub : IDisposable
         {
             Key = "auto", Name = global::WinStatusBar.Services.Localization.T("Automático"), Glyph = "",
             Title = autoPick is null ? global::WinStatusBar.Services.Localization.T("Nenhuma tarefa em andamento")
-                : privacy ? $"Mostraria: {autoPick.DisplayAgent}" : $"Mostraria: {autoPick.DisplayAgent} — {Formatters.Truncate(autoPick.DisplayTitle, 60)}",
+                : privacy ? $"Mostraria: {ActivityPrivacy.Session(autoPick, true).Agent}" : $"Mostraria: {autoPick.DisplayAgent} — {Formatters.Truncate(autoPick.DisplayTitle, 60)}",
             Caption = global::WinStatusBar.Services.Localization.T("Prioriza pedidos de autorização ou resposta, depois tarefas em execução e a atividade mais recente"),
             State = string.Empty, DotBrush = DotBrush(AgentState.Idle), IsSelected = selected == "auto", Working = autoPick?.IsWorking == true,
         });
@@ -734,7 +822,7 @@ public sealed class MonitoringHub : IDisposable
                 Key = "ai:" + id, Name = name, Icon = logo, Glyph = "\uE99A",
                 Title = top is null ? (id == "antigravity" ? "Nenhuma tarefa ativa observada" : "Nenhuma conversa recente na barra")
                     : privacy ? $"Conversa · {name}" : Formatters.Truncate(top.DisplayTitle, 70),
-                Caption = top is null ? "Disponível no chat da barra" : top.Caption ?? "",
+                Caption = top is null ? "Disponível no chat da barra" : ActivityPrivacy.Session(top, privacy).Caption ?? "",
                 State = (top?.State ?? AgentState.Idle).ToPt(), DotBrush = DotBrush(top?.State ?? AgentState.Idle),
                 Detail = sessions.Count == 0 ? string.Empty : $"{sessions.Count} {(sessions.Count == 1 ? "conversa" : "conversas")} · {Relative(top!.LastActivity)}",
                 IsSelected = selected == "ai:" + id, Working = top?.IsWorking == true,
@@ -742,10 +830,13 @@ public sealed class MonitoringHub : IDisposable
         }
         // API própria (endereço configurado pela pessoa): conversas individuais, como antes.
         foreach (var session in all.Where(x => x.Kind == AgentKind.Api && (x.ProviderId ?? "custom") == "custom"))
-            options.Add(new AgentOption { Key = session.Id, Name = session.DisplayAgent, Glyph = "\uE99A",
-                Title = privacy ? "Conversa na barra" : session.DisplayTitle, Caption = session.Caption ?? "",
+        {
+            var display = ActivityPrivacy.Session(session, privacy);
+            options.Add(new AgentOption { Key = session.Id, Name = display.Agent, Glyph = "\uE99A",
+                Title = privacy ? "Conversa na barra" : display.Title, Caption = display.Caption ?? "",
                 State = session.State.ToPt(), DotBrush = DotBrush(session.State), Detail = Relative(session.LastActivity),
                 IsSelected = s.PinnedSession == session.Id, Working = session.IsWorking });
+        }
 
         // Ordem escolhida nas Configurações (arrastável); "Automático" fica sempre no topo.
         int Rank(AgentOption o) { string k = o.Key.StartsWith("ai:", StringComparison.Ordinal) ? o.Key[3..] : o.Key; int i = s.AiOrder.IndexOf(k); return i < 0 ? 1000 : i; }
@@ -766,7 +857,7 @@ public sealed class MonitoringHub : IDisposable
 
     // ------------------------------------------------------------------ coluna da direita do menu de agentes
     /// <summary>Anel de cota: rótulo da janela, número no centro, valor exibido (restante/usado), renovação e % restante (cor).</summary>
-    internal sealed record Ring(string Label, string Center, double Value, string Reset, double Remaining);
+    internal sealed record Ring(string Label, string Center, double Value, string Reset, double? Remaining);
     internal sealed record Right(string Status, string Foreground, string Background, bool NeedsSetup,
         Ring? Ring1 = null, Ring? Ring2 = null, string Meta = "", string RingNote = "", string QuotaTip = "");
 
@@ -827,8 +918,10 @@ public sealed class MonitoringHub : IDisposable
         var quota = kind == AgentKind.Codex ? Codex.Quota : Claude.Quota;
         bool remaining = s.QuotaMode == QuotaDisplay.Remaining;
         var now = DateTimeOffset.Now;
-        Ring? R(string label, QuotaWindow? w) => w is null ? null : MakeRing(label, w.IsExpired(now) ? 0 : w.UsedPercent, remaining, ShortReset(w.ResetsAt));
-        var r1 = quota?.HasFiveHourWindow == true ? R("5h", quota.Primary) : null; var r2 = R("7 dias", quota?.Secondary);
+        Ring? R(QuotaWindow? w) => w is null ? null : QuotaService.Value(w, false, now) is { } used
+            ? MakeRing(w.Label, used, remaining, ShortReset(w.ResetsAt))
+            : new Ring(w.Label, "—", 0, "Aguardando dados", null);
+        var r1 = R(quota?.Primary); var r2 = R(quota?.Secondary);
         string? exhausted = kind == AgentKind.Codex && quota?.IsBlocked(now) == true ? CodexQuotaText.Pill(quota, now)
             : quota?.Primary is { } p1 && !p1.IsExpired(now) && p1.UsedPercent >= 100 ? "Cota de 5h esgotada"
             : quota?.Secondary is { } p2 && !p2.IsExpired(now) && p2.UsedPercent >= 100 ? "Cota semanal esgotada" : null;
@@ -877,7 +970,7 @@ public sealed class MonitoringHub : IDisposable
                 var api = GoogleUsageSession.Api;
                 var busiest = api is not null && DateTimeOffset.Now - api.Updated < TimeSpan.FromHours(6) ? GoogleUsageSession.ApiModelsToShow().FirstOrDefault() : null;
                 meta.Add(busiest is { RpdLimit: not null }
-                    ? $"API: {(api!.Daily ? "" : "pico ")}{Core.Ai.AiStudioUsageText.Show(busiest.RpdUsed ?? 0)}/{Core.Ai.AiStudioUsageText.Show(busiest.RpdLimit)} pedidos {(api.Daily ? "hoje" : "por dia")}"
+                    ? $"API: {(api!.Daily ? "" : "pico ")}{Core.Ai.AiStudioUsageText.Show(busiest.RpdUsed)}/{Core.Ai.AiStudioUsageText.Show(busiest.RpdLimit)} pedidos {(api.Daily ? "hoje" : "por dia")}"
                     : "API " + (api?.Tier is { } tier ? tier : "nível gratuito"));
             }
             if (!fresh) ringNote = "Cotas: entre no Google";
@@ -943,6 +1036,7 @@ public sealed class MonitoringHub : IDisposable
     }
 
     private DateTimeOffset _extraCheckedAt;
+    private int _extraGeneration = -1;
     private List<(string Id, string Name, ImageSource? Logo)> _extraAis = [];
     /// <summary>Há chave de API do Gemini no Cofre? Conferido junto com a lista abaixo (a cada 30 s), sem ler a chave:
     /// a coluna da direita do menu perguntava ao Cofre (e decifrava a chave) a cada atualização dos agentes.</summary>
@@ -950,7 +1044,9 @@ public sealed class MonitoringHub : IDisposable
     /// <summary>IAs adicionais configuradas neste PC (consulta ao Cofre no máximo a cada 30 s).</summary>
     private List<(string Id, string Name, ImageSource? Logo)> ExtraAis()
     {
-        if (DateTimeOffset.Now - _extraCheckedAt < TimeSpan.FromSeconds(30)) return _extraAis;
+        int generation = ApiKeyStore.Generation;
+        if (generation == _extraGeneration && DateTimeOffset.Now - _extraCheckedAt < TimeSpan.FromSeconds(30)) return _extraAis;
+        _extraGeneration = generation;
         _extraCheckedAt = DateTimeOffset.Now;
         _geminiKeyPresent = ApiKeyStore.Exists(AdditionalAiAccounts.Gemini.Resource);
         var list = new List<(string, string, ImageSource?)>();
@@ -967,36 +1063,42 @@ public sealed class MonitoringHub : IDisposable
         return _extraAis = list;
     }
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset At, string Text)> _extraQuota = new();
+    private readonly DeepSeekBalanceCache _deepSeek = new();
+    private static readonly string DeepSeekResource = AdditionalAiAccounts.Providers.First(p => p.Id == "deepseek").Resource;
+
+    private void OnCredentialChanged(string resource)
+    {
+        if (resource == DeepSeekResource) _deepSeek.Invalidate();
+        QueueAgentRefresh();
+    }
+
     private static readonly System.Net.Http.HttpClient QuotaHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
     /// <summary>Saldo informado pelo DeepSeek pela chave de conversa (/user/balance).</summary>
     private string DeepSeekBalance()
     {
-        const string id = "deepseek";
-        bool has = _extraQuota.TryGetValue(id, out var cached);
-        if (has && DateTimeOffset.Now - cached.At < TimeSpan.FromMinutes(5)) return cached.Text;
-        string? key = ApiKeyStore.Get(AdditionalAiAccounts.Providers.First(p => p.Id == id).Resource);
-        if (key is null) return "Saldo: sem chave salva";
-        _extraQuota[id] = (DateTimeOffset.Now, has ? cached.Text : "Saldo: consultando…");
-        _ = Task.Run(async () =>
+        string? key = ApiKeyStore.Get(DeepSeekResource);
+        string display = _deepSeek.Read(key, DateTimeOffset.UtcNow, out var generation);
+        if (generation is not { } pending || key is null) return display;
+        _ = _workers.Run(async ct =>
         {
             string text;
             try
             {
                 using var request = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, "https://api.deepseek.com/user/balance");
                 request.Headers.Authorization = new("Bearer", key);
-                using var response = await QuotaHttp.SendAsync(request);
-                using var json = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                using var response = await QuotaHttp.SendAsync(request, ct);
+                using var json = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
                 text = !response.IsSuccessStatusCode ? $"Saldo: consulta recusada ({(int)response.StatusCode})"
                     : json.RootElement.TryGetProperty("balance_infos", out var infos) && infos.ValueKind == System.Text.Json.JsonValueKind.Array && infos.GetArrayLength() > 0
                         ? "Saldo · " + string.Join(" · ", infos.EnumerateArray().Select(b => (b.TryGetProperty("currency", out var c) ? c.GetString() : "") + " " + (b.TryGetProperty("total_balance", out var t) ? t.GetString() : "?")))
                         : "Saldo: não informado pelo serviço";
             }
             catch { text = "Saldo: não foi possível consultar agora"; }
-            _extraQuota[id] = (DateTimeOffset.Now, text);
+            if (ct.IsCancellationRequested) return;
+            _deepSeek.Publish(pending, ApiKeyStore.Get(DeepSeekResource), text, DateTimeOffset.UtcNow);
             QueueAgentRefresh();
         });
-        return _extraQuota[id].Text;
+        return display;
     }
 
     /// <summary>Escolha feita no menu da barra: "auto", "codex", "claude", "local" ou "ai:&lt;serviço&gt;".</summary>
@@ -1010,7 +1112,7 @@ public sealed class MonitoringHub : IDisposable
     private async Task LoadClaudeIconAsync()
     {
         var icon = await IconService.ClaudeIconAsync();
-        if (icon is not null && ViewModel.ClaudeIcon is null) { ViewModel.ClaudeIcon = icon; QueueAgentRefresh(); }
+        if (!Closed && icon is not null && ViewModel.ClaudeIcon is null) { ViewModel.ClaudeIcon = icon; QueueAgentRefresh(); }
     }
 
     /// <summary>Cores de status Fluent (SystemFillColor*) do tema efetivo da barra.</summary>
@@ -1053,37 +1155,56 @@ public sealed class MonitoringHub : IDisposable
 
     private void RecordHistories(RamSample ram, NetworkSample net, GpuSample? gpu)
     {
-        RamUsedHistory.Add(ram.TotalBytes - ram.AvailableBytes);
         long nowMs = Environment.TickCount64;
+        RamUsedHistory.AddInstant(ram.IsValid && !ram.IsStale ? ram.UsedBytes : null, nowMs);
         NetUpHistory.Add(net.UploadBytesPerSec ?? 0, nowMs);
         NetDownHistory.Add(net.DownloadBytesPerSec ?? 0, nowMs);
-        if (gpu?.Adapter is not { } adapter) return;
-        if (adapter.Luid != _historyLuid)
+        if (gpu is null) return; // Não houve coleta da GPU neste ciclo.
+        if (gpu.Adapter?.Luid != _historyLuid)
         {
-            // Outro adaptador escolhido: o histórico anterior não se aplica.
-            _historyLuid = adapter.Luid;
             GpuDedicatedHistory.Clear(); GpuSharedHistory.Clear(); _gpuEngines.Clear();
+            _historyLuid = gpu.Adapter?.Luid;
         }
-        GpuDedicatedHistory.Add(gpu.DedicatedUsedBytes ?? 0);
-        GpuSharedHistory.Add(gpu.SharedUsedBytes ?? 0);
-        if (Gpu.LastEngineValues is { } engines)
-            foreach (var (type, value) in GpuMetricsProvider.EngineTypeUtilization(engines, adapter.LuidKey))
-                _gpuEngines.GetOrAdd(type, _ => new RingHistory()).Add(value);
+        if (gpu.Adapter is not { } adapter) return;
+        GpuDedicatedHistory.AddInstant(gpu.DedicatedUsedBytes, nowMs);
+        GpuSharedHistory.AddInstant(gpu.SharedUsedBytes, nowMs);
+        var byType = GpuMetricsProvider.EngineTypeUtilization(Gpu.LastEngineValues ?? [], adapter.LuidKey);
+        foreach (var (type, value) in byType)
+            _gpuEngines.GetOrAdd(type, _ => new RingHistory()).AddInstant(value, nowMs);
+        foreach (var (type, history) in _gpuEngines)
+            if (!byType.ContainsKey(type)) history.AddInstant(null, nowMs);
     }
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         ActiveDocumentContext.ForegroundChanged -= QueueAgentRefresh;
+        ApiKeyStore.Changed -= OnCredentialChanged;
+        GoogleUsageSession.Changed -= QueueAgentRefresh;
+        MicrosoftCreditsSession.Changed -= QueueAgentRefresh;
+        AntigravityQuotaSession.Changed -= QueueAgentRefresh;
+        QiraBridge.QuotaChanged -= QueueAgentRefresh;
+        Activity.Changed -= OnActivityChanged;
+        Codex.QuotaChanged -= OnActivityChanged;
+        Claude.QuotaChanged -= OnActivityChanged;
+        Codex.Diagnostic -= App.Log;
+        Pipe.MessageReceived -= OnPipeMessage;
+        if (_briefing is not null) _briefing.Changed -= OnActivityChanged;
         _briefing?.Dispose();
-        _cts?.Cancel();
-        Local.Dispose();
         Pipe.Dispose();
-        Codex.Dispose();
-        Claude.Dispose();
         ChatGptChat.Dispose();
         ClaudeChat.Dispose();
         QiraChat.Dispose();
-        lock (_sampleGate) { Cpu.Dispose(); Gpu.Dispose(); CoreHistory.Dispose(); }
+        _ = _workers.Stop(ReleaseProviders, TimeSpan.FromMilliseconds(250));
+    }
+
+    private void ReleaseProviders()
+    {
+        foreach (IDisposable provider in new IDisposable[] { Local, Codex, Claude, Cpu, Ram, Network, Gpu, CoreHistory, _temperatureGate })
+        {
+            try { provider.Dispose(); }
+            catch (Exception ex) { App.Log("Encerramento do monitoramento: " + ex.GetType().Name); }
+        }
     }
 }
 
@@ -1093,7 +1214,7 @@ internal static class AgentOptionRight
         => Microsoft.UI.Xaml.Application.Current.Resources.TryGetValue(key, out var v) ? v as Microsoft.UI.Xaml.Media.Brush : null;
 
     /// <summary>Cor do anel pela situação (sempre pelo % restante): verde, âmbar ≤ 35 %, vermelho ≤ 10 %.</summary>
-    private static Microsoft.UI.Xaml.Media.Brush? RingBrush(MonitoringHub.Ring? r) => r is null ? null
+    private static Microsoft.UI.Xaml.Media.Brush? RingBrush(MonitoringHub.Ring? r) => r?.Remaining is null ? null
         : B(r.Remaining <= 10 ? "SystemFillColorCriticalBrush" : r.Remaining <= 35 ? "SystemFillColorCautionBrush" : "SystemFillColorSuccessBrush");
 
     /// <summary>Última atividade bem curta: primeiro trecho (antes de "·" ou ponto), até 48 caracteres.</summary>

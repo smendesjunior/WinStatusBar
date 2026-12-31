@@ -15,6 +15,9 @@ public class ClipItem
     [DataMember(EmitDefaultValue = false)] public string CardType;
     [DataMember(EmitDefaultValue = false)] public long PayloadBytes;
     public bool HeaderOnly;
+    internal long Revision, DiskTicks, DiskSize;
+    internal string LegacyHash { get; set; }
+    internal Task BackupJob { get; set; }
     [DataMember] public string Html;
     [DataMember] public string Rtf;
     [DataMember] public List<string> Files;
@@ -45,8 +48,12 @@ public class Store : IDisposable
     public List<ClipItem> Items = new();
     readonly DataContractJsonSerializer ser = new(typeof(ClipItem));
 
-    readonly string oldDir;
-    readonly bool migrated;
+    static readonly string[] LegacyNames =
+    [
+        "ClipEterno", "Administrador de clips de Windows", "Gestionnaire de clips Windows",
+        "Windows クリップマネージャー", "Windows剪辑管理器"
+    ];
+    readonly string[] legacyDirs;
 
     /// <summary>Histórico já carregado (<see cref="Adopt"/>). Antes disso <see cref="Items"/> fica vazia e o painel mostra "Carregando".</summary>
     public bool Loaded { get; private set; }
@@ -57,11 +64,21 @@ public class Store : IDisposable
 
     internal Store(string appData, bool load = true)
     {
-        Dir = Path.Combine(appData, global::WinStatusBar.Core.LocalizedText.T("Windows Clipmanager"));
-        oldDir = Path.Combine(appData, "ClipEterno");
-        if (!Directory.Exists(Dir) && Directory.Exists(oldDir))
+        Dir = Path.Combine(appData, "Windows Clipmanager");
+        legacyDirs = LegacyNames.Select(name => Path.Combine(appData, name)).ToArray();
+        if (!Directory.Exists(Dir))
         {
-            try { Directory.Move(oldDir, Dir); migrated = true; } catch (Exception ex) { Log.Early = "Migracao falhou: " + ex.Message; }
+            foreach (string old in legacyDirs)
+            {
+                if (!Directory.Exists(old)) continue;
+                try
+                {
+                    if (!ClipItemFiles.Plain(old, true) || !ClipItemFiles.Plain(Path.Combine(old, "items"), true)) continue;
+                    Directory.Move(old, Dir);
+                    break;
+                }
+                catch (Exception ex) { Log.Early = "Migração pendente: " + ex.Message; }
+            }
         }
         ItemsDir = Path.Combine(Dir, "items");
         ImagesDir = Path.Combine(Dir, "images");
@@ -69,6 +86,20 @@ public class Store : IDisposable
         Directory.CreateDirectory(ItemsDir);
         Directory.CreateDirectory(ImagesDir);
         Directory.CreateDirectory(FilesDir);
+        // O catálogo de emojis abre antes da leitura em segundo plano dos cartões.
+        string prefs = Path.Combine(Dir, "emojis.json");
+        foreach (string old in legacyDirs)
+        {
+            if (File.Exists(prefs)) break;
+            if (!Directory.Exists(old)) continue;
+            try
+            {
+                string source = Path.Combine(old, "emojis.json");
+                if (ClipItemFiles.Plain(old, true) && ClipItemFiles.Plain(Path.Combine(old, "items"), true) &&
+                    ClipItemFiles.Plain(source) && ClipItemFiles.Plain(Dir, true)) File.Move(source, prefs);
+            }
+            catch (Exception ex) { Log.Early = "Preferências de emojis preservadas: " + ex.Message; }
+        }
         if (load) Adopt(ReadItems());
     }
 
@@ -76,20 +107,79 @@ public class Store : IDisposable
     public List<ClipItem> ReadItems()
     {
         var list = new List<ClipItem>();
+        foreach (string old in legacyDirs)
+            if (Directory.Exists(old))
+                try { MergeLegacy(old); }
+                catch (Exception ex) { Log.Write("Migração pendente: " + ex.Message); }
         LoadItems(list);
-        if (migrated)
+        // Também cobre a reabertura depois de uma interrupção entre a mudança da pasta e o ajuste das cópias.
+        foreach (var it in list.Where(i => i.Backups != null))
         {
-            string oldFiles = Path.Combine(oldDir, "files");
-            foreach (var it in list.Where(i => i.Backups != null))
+            bool changed = false;
+            for (int i = 0; i < it.Backups.Count; i++)
             {
-                bool changed = false;
-                for (int i = 0; i < it.Backups.Count; i++)
-                    if (it.Backups[i] != null && it.Backups[i].StartsWith(oldFiles, StringComparison.OrdinalIgnoreCase))
-                    { it.Backups[i] = FilesDir + it.Backups[i][oldFiles.Length..]; changed = true; }
-                if (changed) try { Save(it); } catch { }
+                string path = it.Backups[i];
+                if (string.IsNullOrEmpty(path)) continue;
+                foreach (var old in legacyDirs)
+                {
+                    string prefix = Path.Combine(old, "files", it.Id) + Path.DirectorySeparatorChar;
+                    if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    string target = Path.Combine(FilesDir, it.Id) + Path.DirectorySeparatorChar;
+                    string next = Path.GetFullPath(Path.Combine(target, path[prefix.Length..]));
+                    if (!next.StartsWith(target, StringComparison.OrdinalIgnoreCase)) continue;
+                    it.Backups[i] = next;
+                    changed = true;
+                    break;
+                }
             }
+            if (changed) try { Save(it); } catch { Log.Write("Atualização de caminhos pendente."); }
         }
         return list;
+    }
+
+    // Mais de um idioma já foi usado. Mover apenas conjuntos livres, mantendo conflitos no local de origem.
+    void MergeLegacy(string old)
+    {
+        string items = Path.Combine(old, "items"), images = Path.Combine(old, "images"), files = Path.Combine(old, "files");
+        if (!ClipItemFiles.Plain(old, true) || !ClipItemFiles.Plain(items, true)) return;
+        ClipItemFiles.CheckFolders(ItemsDir, ImagesDir, FilesDir);
+        ClipItemFiles.Plain(images, true);
+        ClipItemFiles.Plain(files, true);
+        string previousIndex = Path.Combine(old, "cartoes-v1.sqlite");
+        using var previous = ClipItemFiles.Plain(previousIndex) ? new ClipDiskIndex(previousIndex) : null;
+        foreach (string json in Directory.EnumerateFiles(items, "*.json"))
+        {
+            string id = Path.GetFileNameWithoutExtension(json);
+            if (!ClipItemFiles.Valid(id, null) || !ClipItemFiles.Plain(json) || File.Exists(json + ".conflict") ||
+                File.Exists(Path.Combine(items, id + ".delete"))) continue;
+            string record = Path.Combine(ItemsDir, id + ".json");
+            string png = Path.Combine(images, id + ".png"), media = Path.Combine(ImagesDir, id + ".png");
+            string src = Path.Combine(files, id), dst = Path.Combine(FilesDir, id);
+            bool movedImage = false, movedFiles = false;
+            try
+            {
+                using (var input = File.OpenRead(json)) Decode(input, id);
+                if (ClipItemFiles.Plain(record) || ClipItemFiles.Plain(media) || ClipItemFiles.Plain(dst, true) ||
+                    ClipItemFiles.Plain(Marker(id)))
+                {
+                    // Se depois o cartão atual for apagado, não substituí-lo silenciosamente pelo homônimo.
+                    using var conflict = new FileStream(json + ".conflict", FileMode.CreateNew, FileAccess.Write);
+                    Log.Write("Conflito de histórico preservado em " + old);
+                    continue;
+                }
+                if (ClipItemFiles.Plain(png)) { File.Move(png, media); movedImage = true; }
+                if (ClipItemFiles.Plain(src, true)) { Directory.Move(src, dst); movedFiles = true; }
+                previous?.Remove(id);
+                File.Move(json, record);
+            }
+            catch (Exception ex)
+            {
+                if (movedFiles) Directory.Move(dst, src);
+                if (movedImage) File.Move(media, png);
+                Log.Write("Cartão legado preservado: " + ex.Message);
+                continue;
+            }
+        }
     }
 
     /// <summary>Passa a usar os itens lidos por <see cref="ReadItems"/> (thread da interface).</summary>
@@ -128,6 +218,7 @@ public class Store : IDisposable
     {
         if (!ClipItemFiles.Valid(id, null)) throw new InvalidDataException("Item inválido.");
         string path = Path.Combine(ItemsDir, id + ".json");
+        if (ClipItemFiles.Plain(Marker(id))) throw new IOException("Este cartão aguarda exclusão.");
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Arquivo inválido.");
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         return Decode(fs, id);
@@ -135,16 +226,19 @@ public class Store : IDisposable
 
     public ClipItem ReadFull(ClipItem item) => item.HeaderOnly ? ReadJson(item.Id) : item;
 
-    static string ShortText(string text)
-    {
-        if (text == null) return "";
-        if (text.Length <= 1000) return text;
-        return text[..(char.IsHighSurrogate(text[999]) ? 999 : 1000)];
-    }
+    static string ShortText(string text) => SecretMask.Preview(text ?? "", 1000);
 
     public string Preview(ClipItem item)
     {
-        try { if (item.HeaderOnly && index?.Preview(item.Id) is { } preview) return preview; }
+        try
+        {
+            if (item.HeaderOnly && index?.Preview(item.Id) is { } preview)
+            {
+                // Os índices antigos guardavam o início cru. Reconsultar o texto caso o corte possa dividir um token.
+                if (preview.Length >= 999 && index?.Text(item.Id) is { } original) return ShortText(original);
+                return ShortText(preview);
+            }
+        }
         catch { /* Se o índice falhar, o JSON continua disponível. */ }
         return ShortText(ReadFull(item).Text);
     }
@@ -175,6 +269,8 @@ public class Store : IDisposable
 
     static void AddEntry(ClipDiskIndex db, FileInfo file, ClipItem it)
     {
+        it.DiskTicks = file.LastWriteTimeUtc.Ticks;
+        it.DiskSize = file.Length;
         string text = it.Text ?? "";
         MakeHeader(it);
         db?.Put(it.Id, file.LastWriteTimeUtc.Ticks, file.Length, HeaderBytes(it), ShortText(text), text);
@@ -184,6 +280,7 @@ public class Store : IDisposable
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         int reread = 0;
+        HashSet<string> pending;
         void Read(ClipDiskIndex db)
         {
             var cached = db?.ReadHeaders();
@@ -191,12 +288,14 @@ public class Store : IDisposable
             {
                 if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) continue;
                 string id = Path.GetFileNameWithoutExtension(fi.Name);
-                if (!ClipItemFiles.Valid(id, null)) continue;
+                if (!ClipItemFiles.Valid(id, null) || pending.Contains(id)) continue;
                 if (cached != null && cached.Remove(id, out var hit) && hit.Ticks == fi.LastWriteTimeUtc.Ticks && hit.Size == fi.Length)
                 {
                     using var bytes = new MemoryStream(hit.Header, writable: false);
                     var header = Decode(bytes, id);
                     header.HeaderOnly = true;
+                    header.DiskTicks = hit.Ticks;
+                    header.DiskSize = hit.Size;
                     header.Text = header.Html = header.Rtf = null;
                     into.Add(header);
                     continue;
@@ -218,6 +317,7 @@ public class Store : IDisposable
         try
         {
             var db = index ??= new ClipDiskIndex(IndexPath);
+            pending = RecoverDeletions(db);
             db.WriteBatch(() => Read(db));
         }
         catch
@@ -227,6 +327,7 @@ public class Store : IDisposable
             into.Clear();
             reread = 0;
             Log.Write("Índice local indisponível. Usando os registros individuais.");
+            pending = RecoverDeletions(null);
             Read(null);
         }
         LoadReport = $"{into.Count} itens em {clock.ElapsedMilliseconds} ms ({(index == null ? "sem índice" : "índice")}, {reread} lidos do disco)";
@@ -238,6 +339,7 @@ public class Store : IDisposable
     {
         if (!ClipItemFiles.Valid(it.Id, it.ImageFile)) throw new InvalidDataException("Item inválido.");
         string path = Path.Combine(ItemsDir, it.Id + ".json");
+        if (ClipItemFiles.Plain(Marker(it.Id))) throw new IOException("Este cartão aguarda exclusão.");
         var record = it;
         if (it.HeaderOnly)
         {
@@ -249,10 +351,22 @@ public class Store : IDisposable
             record.Backups = it.Backups;
         }
         string tmp = path + ".tmp";
-        using (var fs = File.Create(tmp)) ser.WriteObject(fs, record);
-        File.Move(tmp, path, true);
+        ClipItemFiles.Plain(tmp);
+        try
+        {
+            using (var fs = File.Create(tmp)) ser.WriteObject(fs, record);
+            File.Move(tmp, path, true);
+        }
+        catch
+        {
+            try { File.Delete(tmp); } catch { }
+            throw;
+        }
+        ++it.Revision;
         try { AddEntry(index, new FileInfo(path), record); }
         catch { Dispose(); Log.Write("O índice será atualizado na próxima abertura."); }
+        it.DiskSize = record.DiskSize;
+        it.DiskTicks = record.DiskTicks;
         ForgetMedia(it);
     }
 
@@ -281,23 +395,155 @@ public class Store : IDisposable
         if (it?.Id != null) lock (mediaBytes) mediaBytes.Remove(it.Id);
     }
 
-    public void Delete(ClipItem it)
+    internal bool TryTogglePin(ClipItem item)
     {
-        if (!ClipItemFiles.Valid(it.Id, it.ImageFile)) return;
-        ForgetMedia(it);
-        if (!Items.Remove(it)) return;
-        try { index?.Remove(it.Id); } catch { Dispose(); }
-        // Arquivos apagados em segundo plano: aplicar um limite pode apagar milhares de itens de uma vez, e isso
-        // na thread da interface travava o painel.
-        string id = it.Id, img = it.ImageFile;
-        Task.Run(() =>
+        if (!Items.Contains(item)) return false;
+        bool previous = item.Pinned;
+        item.Pinned = !previous;
+        try { Save(item); return true; }
+        catch (Exception ex)
         {
-            try { ClipItemFiles.Remove(ItemsDir, ImagesDir, FilesDir, id, img); }
-            catch (Exception ex) { Log.Write("Falha ao excluir item do histórico: " + ex.Message); }
-        });
+            item.Pinned = previous;
+            Log.Write("Falha ao alterar a fixação: " + ex.Message);
+            return false;
+        }
+    }
+
+    internal ClipClearEntry[] PlanClear() => Items.Where(i => !i.Pinned)
+        .Select(i => new ClipClearEntry(i, i.Id, i.Revision, i.LastUsed)).ToArray();
+
+    internal async Task<ClipClearResult> ClearUnpinnedAsync(ClipClearEntry[] plan)
+    {
+        int removed = 0, pending = 0, failed = 0;
+        foreach (var entry in plan)
+        {
+            var item = entry.Item;
+            if (item.Pinned || item.Id != entry.Id || item.Revision != entry.Revision || item.LastUsed != entry.LastUsed) continue;
+            switch (await DeleteAsync(item))
+            {
+                case ClipDeletion.Removed: removed++; break;
+                case ClipDeletion.Pending: pending++; break;
+                case ClipDeletion.Failed: failed++; break;
+            }
+        }
+        return new(removed, pending, failed);
+    }
+
+    string Marker(string id) => Path.Combine(ItemsDir, id + ".delete");
+
+    static string DiskVersion(long ticks, long size) => FormattableString.Invariant($"{ticks}/{size}");
+
+    void VerifyVersion(string id, string version)
+    {
+        string record = Path.Combine(ItemsDir, id + ".json");
+        if (!ClipItemFiles.Plain(record)) return;
+        var fi = new FileInfo(record);
+        if (DiskVersion(fi.LastWriteTimeUtc.Ticks, fi.Length) != version)
+            throw new IOException("O registro foi substituído no disco.");
+    }
+
+    // O marcador precede a remoção do índice e da interface. Só desaparece quando todas as etapas terminam.
+    // A falta de acesso ao índice ou aos arquivos deixa a operação pendente para a próxima abertura.
+    HashSet<string> RecoverDeletions(ClipDiskIndex db)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var marker in new DirectoryInfo(ItemsDir).EnumerateFiles("*.delete"))
+        {
+            string id = Path.GetFileNameWithoutExtension(marker.Name);
+            if (!ClipItemFiles.Valid(id, null)) continue;
+            ids.Add(id);
+            try
+            {
+                db?.Remove(id);
+                ClipItemFiles.CheckFolders(ItemsDir, ImagesDir, FilesDir);
+                if (!ClipItemFiles.Plain(marker.FullName) || marker.Length is 0 or > 64) continue;
+                VerifyVersion(id, File.ReadAllText(marker.FullName));
+                ClipItemFiles.Remove(ItemsDir, ImagesDir, FilesDir, id, null);
+                if (db != null) marker.Delete();
+            }
+            catch (Exception ex) { Log.Write("Exclusão ainda pendente: " + ex.Message); }
+        }
+        return ids;
+    }
+
+    readonly SemaphoreSlim deleting = new(2);
+    public void Delete(ClipItem it) => _ = DeleteAsync(it);
+
+    internal async Task<ClipDeletion> DeleteAsync(ClipItem it)
+    {
+        if (!Items.Contains(it)) return ClipDeletion.Changed;
+        string id = it.Id;
+        if (!ClipItemFiles.Valid(id, it.ImageFile)) return ClipDeletion.Failed;
+        string version = DiskVersion(it.DiskTicks, it.DiskSize);
+        string marker = Marker(id);
+        try
+        {
+            ClipItemFiles.CheckFolders(ItemsDir, ImagesDir, FilesDir);
+            VerifyVersion(id, version);
+            string temp = marker + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    file.Write(System.Text.Encoding.ASCII.GetBytes(version));
+                    file.Flush();
+                }
+                File.Move(temp, marker);
+            }
+            catch
+            {
+                try { File.Delete(temp); } catch { }
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Exclusão não iniciada: " + ex.Message);
+            return ClipDeletion.Failed;
+        }
+
+        bool indexed = false;
+        try { if (index != null) { index.Remove(id); indexed = true; } }
+        catch { Dispose(); }
+        Items.Remove(it);
+        ForgetMedia(it);
+        try
+        {
+            if (it.BackupJob != null) await it.BackupJob.ConfigureAwait(false);
+            await deleting.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                await Task.Run(() =>
+                {
+                    VerifyVersion(id, version);
+                    ClipItemFiles.Remove(ItemsDir, ImagesDir, FilesDir, id, it.ImageFile);
+                    if (indexed) File.Delete(marker);
+                }).ConfigureAwait(false);
+            }
+            finally { deleting.Release(); }
+            if (indexed) return ClipDeletion.Removed;
+            Log.Write("Exclusão pendente no índice do histórico.");
+        }
+        catch (Exception ex) { Log.Write("Exclusão pendente: " + ex.Message); }
+        return ClipDeletion.Pending;
     }
 
     public ClipItem FindHash(string h) => Items.FirstOrDefault(i => i.Hash == h);
+
+    internal ClipItem FindDuplicate(ClipItem incoming, string legacyHash)
+    {
+        var hit = FindHash(incoming.Hash);
+        if (hit != null || legacyHash == null) return hit;
+        var legacy = FindHash(legacyHash);
+        if (legacy == null) return null;
+        try
+        {
+            var old = ReadFull(legacy);
+            return old.Hash == legacyHash && old.Kind == incoming.Kind && old.Text == incoming.Text &&
+                old.Html == incoming.Html && old.Rtf == incoming.Rtf ? legacy : null;
+        }
+        catch { return null; }
+    }
 
     public string ImagePath(ClipItem it) => it.ImageFile != null && ClipItemFiles.Valid(it.Id, it.ImageFile)
         ? Path.Combine(ImagesDir, it.ImageFile) : null;

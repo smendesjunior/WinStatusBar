@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -14,34 +13,50 @@ using WinStatusBar.Core.Ipc;
 // Nunca falha de forma a atrapalhar o Claude Code: qualquer erro termina com código 0.
 
 string mode = args.Length > 0 ? args[0] : "hook";
-string input;
+long observedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+byte[] inputBytes;
 try
 {
-    using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
-    input = stdin.ReadToEnd();
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+    var ct = deadline.Token;
+    inputBytes = await Task.Run(async () =>
+    {
+        using var stdin = Console.OpenStandardInput();
+        return await ClaudeStatusLine.ReadBoundedAsync(stdin, ClaudeStatusLine.MaxInput, ct);
+    }, ct).WaitAsync(ct);
 }
-catch { input = string.Empty; }
-
-try
+catch
 {
     if (mode.Equals("statusline", StringComparison.OrdinalIgnoreCase))
     {
+        try { Console.Write("Claude Code"); Console.Error.WriteLine("WinStatusBar: entrada muito grande ou indisponível."); } catch { }
+    }
+    return 0;
+}
+
+try
+{
+    string input = Encoding.UTF8.GetString(inputBytes).TrimStart('\uFEFF');
+    if (mode.Equals("statusline", StringComparison.OrdinalIgnoreCase))
+    {
         var msg = ClaudeEventExtractor.FromStatusLine(input);
+        if (msg is not null) msg.Timestamp = observedAt;
         var send = msg is null ? Task.CompletedTask : Task.Run(() => Send(msg));
-        string? origCommand = OriginalCommand(args);
+        var original = OriginalCommand(args);
         using var stdout = Console.OpenStandardOutput();
         // Repasse byte a byte da statusLine original; se ela não existir mais (ex.: app desinstalado) ou falhar,
         // usa a linha própria do WinStatusBar em vez de deixar a statusLine vazia.
-        byte[]? chained = origCommand is not null ? RunChained(origCommand, input) : null;
-        var bytes = chained is { Length: > 0 } ? chained : new UTF8Encoding(false).GetBytes(OwnStatusLine(msg));
+        var chained = original.command is not null ? await ClaudeStatusLine.RunAsync(original.command, original.shell, inputBytes) : default;
+        var bytes = chained.Bytes ?? Encoding.UTF8.GetBytes(OwnStatusLine(msg));
         stdout.Write(bytes, 0, bytes.Length);
         stdout.Flush();
+        if (chained.Error is { } error) Console.Error.WriteLine("WinStatusBar: " + error);
         send.Wait(400);
     }
     else
     {
         var msg = ClaudeEventExtractor.FromHook(input);
-        if (msg is not null) Send(msg);
+        if (msg is not null) { msg.Timestamp = observedAt; Send(msg); }
     }
 }
 catch { }
@@ -60,58 +75,22 @@ static void Send(EventMessage msg)
     catch { }
 }
 
-static string? OriginalCommand(string[] args)
+static (string? command, string? shell) OriginalCommand(string[] args)
 {
     int i = Array.FindIndex(args, a => a == "--orig");
-    if (i < 0 || i + 1 >= args.Length) return null;
+    if (i < 0 || i + 1 >= args.Length) return default;
     var original = ClaudeSettingsMerger.DecodeOriginal("--orig " + args[i + 1]);
-    return original?["command"] is JsonValue v && v.TryGetValue<string>(out var c) && !string.IsNullOrWhiteSpace(c) ? c : null;
-}
-
-/// <summary>Executa a statusLine original com o mesmo stdin e devolve sua saída (preserva o comportamento anterior).</summary>
-static byte[]? RunChained(string command, string input)
-{
-    try
-    {
-        if (ClaudeSettingsMerger.CommandTargetMissing(command)) return null;
-        // Sem CreateNoWindow: o processo herda o console do coletor (o mesmo contexto em que o Claude Code o executaria).
-        var psi = new ProcessStartInfo("cmd.exe")
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            StandardInputEncoding = new UTF8Encoding(false),
-        };
-        // /s remove apenas as aspas externas; o comando original (com suas próprias aspas) é executado como estava.
-        psi.Arguments = "/d /s /c \"" + command + "\"";
-        using var p = Process.Start(psi)!;
-        _ = p.StandardError.ReadToEndAsync();
-        // A saída começa a ser lida antes de a entrada ser escrita, e a escrita vai em segundo plano: uma statusLine
-        // que nunca lê o stdin (ou que escreve muito antes de ler) enchia o pipe e prendia o coletor para sempre,
-        // sem chegar ao limite de 4 s logo abaixo.
-        var ms = new MemoryStream();
-        var copy = p.StandardOutput.BaseStream.CopyToAsync(ms);
-        var stdin = p.StandardInput;
-        _ = Task.Run(() =>
-        {
-            try { stdin.Write(input); } catch { }
-            try { stdin.Close(); } catch { }
-        });
-        if (!p.WaitForExit(4000)) { try { p.Kill(true); } catch { } return null; }
-        copy.Wait(1000);
-        return p.ExitCode == 0 ? ms.ToArray() : null;
-    }
-    catch { return null; }
+    string? Get(string key) => original?[key] is JsonValue v && v.TryGetValue<string>(out var c) && !string.IsNullOrWhiteSpace(c) ? c : null;
+    return (Get("command"), Get("shell"));
 }
 
 static string OwnStatusLine(EventMessage? m)
 {
-    if (m is null) return string.Empty;
+    if (m is null) return "Claude Code";
     var parts = new List<string>();
     if (m.Model is not null) parts.Add(m.Model);
     if (m.ContextUsedPercent is not null) parts.Add($"ctx {Math.Round(m.ContextUsedPercent.Value)}%");
     if (m.FiveHourUsed is not null) parts.Add($"5h {Math.Round(m.FiveHourUsed.Value)}%");
     if (m.SevenDayUsed is not null) parts.Add($"7d {Math.Round(m.SevenDayUsed.Value)}%");
-    return string.Join(" · ", parts);
+    return parts.Count == 0 ? "Claude Code" : string.Join(" · ", parts);
 }

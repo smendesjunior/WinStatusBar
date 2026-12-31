@@ -42,9 +42,24 @@ public class ContextActionsTests
         Assert.Null(ContextActions.Rebind(shown, otherWindow, 1));
         var otherProcess = shown with { Process = 8 };
         Assert.Null(ContextActions.Rebind(shown, otherProcess, 1));
-        // Identidade repetida (provedor sem RuntimeId próprio): só vale o controle que ficou no mesmo número.
+        // A posição não distingue controles gêmeos quando o provedor omite ou repete a identidade.
         var twins = Shot(Button(1, "", "OK"), Button(2, "", "OK"));
-        Assert.Equal(2, ContextActions.Rebind(twins, twins, 2));
+        Assert.Null(ContextActions.Rebind(twins, twins, 2));
+        var duplicates = Shot(Button(1, "42.1", "OK"), Button(2, "42.1", "OK"));
+        Assert.Null(ContextActions.Rebind(duplicates, duplicates, 2));
+        Assert.Null(ContextActions.Rebind(duplicates, Shot(Button(1, "42.1", "OK")), 2));
+        Assert.Null(ContextActions.Rebind(Shot(Button(2, "", "OK")), Shot(Button(1, "", "OK")), 2));
+        var distinct = Shot(Button(1, "42.1", "OK"), Button(2, "42.2", "OK"));
+        Assert.Equal(1, ContextActions.Rebind(distinct, Shot(Button(1, "42.2", "OK"), Button(2, "42.1", "OK")), 2));
         Assert.Null(ContextActions.Rebind(twins, Shot(Button(3, "", "OK"), Button(4, "", "OK")), 2));
+    }
+
+    [Fact] public void NameMustBeUniqueAndCannotOverrideAmbiguousRuntime()
+    {
+        var shot = Shot(Button(1, "42.1", "OK"), Button(2, "42.2", "OK"));
+        Assert.Null(ContextActions.ByName(shot, "OK"));
+        Assert.Null(ContextActions.ByName(shot, "O"));
+        Assert.Null(ContextActions.ByName(Shot(Button(1, "42.1", "OK"), Button(2, "42.1", "Outro")), "OK"));
+        Assert.Equal(2, ContextActions.ByName(Shot(Button(1, "42.1", "OK pronto"), Button(2, "42.2", "OK")), "OK"));
     }
 }

@@ -120,6 +120,7 @@ public sealed class CodexAppServerClient
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(timeout);
         Process? proc = null;
+        CodexComposerConnection? rpc = null;
         try
         {
             proc = Process.Start(psi);
@@ -127,42 +128,10 @@ public sealed class CodexAppServerClient
             try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
             _ = proc.StandardError.ReadToEndAsync(cts.Token); // drena stderr para não bloquear o processo
 
-            var pending = new Dictionary<int, TaskCompletionSource<JsonElement>>();
-            var reader = Task.Run(async () =>
-            {
-                while (!cts.IsCancellationRequested)
-                {
-                    string? line = await proc.StandardOutput.ReadLineAsync(cts.Token);
-                    if (line is null) break;
-                    if (line.Length == 0 || line[0] != '{') continue;
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(line);
-                        var root = doc.RootElement;
-                        if (root.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number)
-                        {
-                            TaskCompletionSource<JsonElement>? tcs;
-                            lock (pending) pending.TryGetValue(idEl.GetInt32(), out tcs);
-                            tcs?.TrySetResult(root.Clone());
-                        }
-                    }
-                    catch (JsonException) { }
-                }
-            }, cts.Token);
+            rpc = new CodexComposerConnection(proc.StandardInput, proc.StandardOutput, jsonRpc: true);
+            Task<JsonElement> Call(string method, JsonNode? args) => rpc.CallRawAsync(method, args, cts.Token);
 
-            async Task<JsonElement> Call(int id, string method, JsonNode? @params)
-            {
-                var tcs = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
-                lock (pending) pending[id] = tcs;
-                var msg = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
-                if (@params is not null) msg["params"] = @params;
-                await proc.StandardInput.WriteLineAsync(msg.ToJsonString().AsMemory(), cts.Token);
-                await proc.StandardInput.FlushAsync(cts.Token);
-                using (cts.Token.Register(() => tcs.TrySetCanceled()))
-                    return await tcs.Task;
-            }
-
-            var init = await Call(1, "initialize", new JsonObject
+            var init = await Call("initialize", new JsonObject
             {
                 ["clientInfo"] = new JsonObject { ["name"] = "winstatusbar", ["title"] = "WinStatusBar", ["version"] = "1.0.0" },
                 ["capabilities"] = new JsonObject
@@ -172,16 +141,15 @@ public sealed class CodexAppServerClient
                 },
             });
             if (init.TryGetProperty("error", out var initErr)) return new(null, null, initErr.ToString());
-            await proc.StandardInput.WriteLineAsync("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}".AsMemory(), cts.Token);
-            await proc.StandardInput.FlushAsync(cts.Token);
+            await rpc.SendAsync(new JsonObject { ["method"] = "initialized" }, cts.Token);
 
             // Sequencial: duas escritas simultâneas no mesmo stdin geram
             // "The stream is currently in use by a previous operation" e a consulta oficial (com resets e plano) se perde.
-            var account = await Call(2, "account/read", new JsonObject());
-            var limits = await Call(3, "account/rateLimits/read", null);
+            var account = await Call("account/read", new JsonObject());
+            var limits = await Call("account/rateLimits/read", null);
 
             AccountInfo? info = null;
-            if (account.TryGetProperty("result", out var ar) && ar.TryGetProperty("account", out var acc) && acc.ValueKind == JsonValueKind.Object)
+            if (account.TryGetProperty("result", out var ar) && ar.ValueKind == JsonValueKind.Object && ar.TryGetProperty("account", out var acc) && acc.ValueKind == JsonValueKind.Object)
                 info = new AccountInfo(CodexParsers.Str(acc, "type"), CodexParsers.Str(acc, "planType"));
 
             if (limits.TryGetProperty("error", out var limErr))
@@ -192,11 +160,11 @@ public sealed class CodexAppServerClient
                 if (available?.ResetCreditsAvailable is not > 0) return new(available, info, "Nenhum reset disponível confirmado pela conta.");
                 if (string.IsNullOrWhiteSpace(creditId) || !available.ResetCredits.Any(c => c.Id == creditId && c.CanConsume(DateTimeOffset.UtcNow)))
                     return new(available, info, "O reset escolhido não está mais disponível. Atualize a lista.");
-                var consumed = await Call(4, "account/rateLimitResetCredit/consume", new JsonObject { ["idempotencyKey"] = resetAttempt, ["creditId"] = creditId });
+                var consumed = await Call("account/rateLimitResetCredit/consume", new JsonObject { ["idempotencyKey"] = resetAttempt, ["creditId"] = creditId });
                 if (consumed.TryGetProperty("error", out var resetError)) return new(available, info, CodexParsers.Str(resetError, "message") ?? "O Codex não confirmou o reset.");
                 string? outcome = consumed.TryGetProperty("result", out var resetResult) ? CodexParsers.Str(resetResult, "outcome") : null;
                 if (ResetOutcomeError(outcome) is { } outcomeError) return new(available, info, outcomeError) { ResetDefinitive = outcome is "nothingToReset" or "noCredit" };
-                limits = await Call(5, "account/rateLimits/read", null);
+                limits = await Call("account/rateLimits/read", null);
                 if (limits.TryGetProperty("error", out _)) return new(null, info, "Reset aceito; não foi possível consultar o novo saldo. Atualize as cotas antes de tentar novamente.");
             }
             var quota = limits.TryGetProperty("result", out var lr) ? CodexParsers.ParseRateLimits(lr, global::WinStatusBar.Core.LocalizedText.T("Codex app-server")) : null;
@@ -216,6 +184,7 @@ public sealed class CodexAppServerClient
             {
                 try { proc.StandardInput.Close(); } catch { }
                 try { if (!proc.WaitForExit(1500)) proc.Kill(entireProcessTree: true); } catch { }
+                if (rpc is not null) await rpc.DisposeAsync();
                 proc.Dispose();
             }
         }

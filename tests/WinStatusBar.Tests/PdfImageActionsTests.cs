@@ -177,4 +177,104 @@ public sealed class PdfImageActionsTests : IDisposable
         await Assert.ThrowsAnyAsync<Exception>(() => Run("image.pdf", [a, b]));
         Assert.Equal(2, Directory.GetFiles(_dir).Length);
     }
+
+    [Theory]
+    [InlineData("pdf.rotate")]
+    [InlineData("pdf.split")]
+    [InlineData("pdf.merge")]
+    [InlineData("pdf.compress")]
+    [InlineData("pdf.ocr")]
+    public async Task SignatureMarkersBlockRewritingAndPreserveAllInputs(string op)
+    {
+        string path = Path.Combine(_dir, "signed.pdf");
+        using (var pdf = new PdfDocument())
+        {
+            var page = pdf.AddPage();
+            var signature = new PdfDictionary(pdf);
+            signature.Elements.SetName("/Type", "/Sig");
+            signature.Elements["/ByteRange"] = new PdfArray(pdf);
+            page.Elements["/Synthetic"] = signature;
+            pdf.Save(path);
+        }
+        var original = File.ReadAllBytes(path);
+        var files = op == "pdf.merge" ? new[] { Pdf("a.pdf", 202), path } : [path];
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Run(op, files));
+        Assert.Contains("assinatura", error.Message);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal(files.Length, Directory.GetFiles(_dir).Length);
+    }
+
+    [Fact]
+    public async Task PreservesScanResolutionInPdfAndJpeg()
+    {
+        var input = Path.Combine(_dir, "scan.png");
+        using (var bitmap = new Bitmap(2480, 3508))
+        {
+            bitmap.SetResolution(300, 300);
+            bitmap.Save(input, ImageFormat.Png);
+        }
+        var converted = Assert.Single(await Run("image.pdf", [input]));
+        using var pdf = PdfReader.Open(converted, PdfDocumentOpenMode.Import);
+        Assert.InRange(pdf.Pages[0].Width.Millimeter, 209, 211);
+        Assert.InRange(pdf.Pages[0].Height.Millimeter, 296, 298);
+        using var jpg = new Bitmap(Assert.Single(await Run("image.jpg", [input])));
+        Assert.InRange(jpg.HorizontalResolution, 299f, 301f);
+        Assert.InRange(jpg.VerticalResolution, 299f, 301f);
+    }
+
+    [Theory]
+    [InlineData("A4", 297, 210)]
+    [InlineData("A3", 420, 297)]
+    [InlineData("321,5 x 123", 321.5, 123)]
+    public async Task FixedPaperSizesKeepLandscapeAndMargins(string paper, double width, double height)
+    {
+        var input = ImageFile("horizontal.png", 200, 100);
+        using var pdf = PdfReader.Open(Assert.Single(await Run("image.pdf", [input], paper)), PdfDocumentOpenMode.Import);
+        Assert.InRange(pdf.Pages[0].Width.Millimeter, width - 0.1, width + 0.1);
+        Assert.InRange(pdf.Pages[0].Height.Millimeter, height - 0.1, height + 0.1);
+    }
+
+    [Fact]
+    public async Task QuarterTurnExifSwapsPaperAxes()
+    {
+        string input = Path.Combine(_dir, "rotated.jpg");
+        using var bitmap = new Bitmap(600, 300);
+        bitmap.SetResolution(300, 300);
+        using var jpeg = new MemoryStream();
+        bitmap.Save(jpeg, ImageFormat.Jpeg);
+        var data = jpeg.ToArray();
+        // APP1/EXIF, Orientation=6 (90°).
+        byte[] orientation = Convert.FromHexString("FFE1002245786966000049492A0008000000010012010300010000000600000000000000");
+        File.WriteAllBytes(input, [.. data[..2], .. orientation, .. data[2..]]);
+        using var pdf = PdfReader.Open(Assert.Single(await Run("image.pdf", [input])), PdfDocumentOpenMode.Import);
+        Assert.InRange(pdf.Pages[0].Width.Millimeter, 25.3, 25.5);
+        Assert.InRange(pdf.Pages[0].Height.Millimeter, 50.7, 50.9);
+    }
+
+    [Fact]
+    public async Task LockedSecondFileRollsBackOnlyOwnedOutputsAndRetryIsClean()
+    {
+        string source = Path.Combine(_dir, "test.pdf");
+        File.WriteAllText(source, "original");
+        string previous = Path.Combine(_dir, "test - A.pdf");
+        File.WriteAllText(previous, "previous");
+        static Task Write(Stream s) => s.WriteAsync("test"u8.ToArray()).AsTask();
+        using (var outputs = new PdfImageActions.Outputs(default))
+        {
+            await outputs.AddAsync(source, "A", ".pdf", Write);
+            string first = Assert.Single(Directory.GetFiles(_dir, "*.tmp"));
+            await outputs.AddAsync(source, "B", ".pdf", Write);
+            string other = Assert.Single(Directory.GetFiles(_dir, "*.tmp").Except([first]));
+            using var locked = File.Open(other, FileMode.Open, FileAccess.Read, FileShare.None);
+            Assert.ThrowsAny<IOException>(() => outputs.Commit());
+        }
+        Assert.Equal("original", File.ReadAllText(source));
+        Assert.Equal("previous", File.ReadAllText(previous));
+        Assert.Equal(2, Directory.GetFiles(_dir).Length);
+        using var retry = new PdfImageActions.Outputs(default);
+        await retry.AddAsync(source, "A", ".pdf", Write);
+        await retry.AddAsync(source, "B", ".pdf", Write);
+        Assert.Contains("test - A (2).pdf", retry.Commit());
+        Assert.Equal(4, Directory.GetFiles(_dir).Length);
+    }
 }

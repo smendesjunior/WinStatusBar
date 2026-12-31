@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace WinStatusBar.Core.QuickActions;
 
@@ -201,9 +200,8 @@ public static partial class PowerPointActions
 
     internal static string Revision(string original, string replacement)
     {
-        static IEnumerable<string> Numbers(string text) => Regex.Matches(text, @"[+−-]?\d+(?:[.,]\d+)*").Select(m => m.Value);
-        if (!Numbers(original).SequenceEqual(Numbers(replacement)))
-            throw new InvalidOperationException("A proposta alterou os números. O texto original foi mantido.");
+        if (!TextFacts.Preserved(original, replacement))
+            throw new InvalidOperationException("A proposta alterou números, unidades ou termos protegidos. O texto original foi mantido.");
         return SelectionActions.KeepSpacing(original, replacement.ReplaceLineEndings("\r"));
     }
 

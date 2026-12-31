@@ -75,9 +75,8 @@ public static class OfficeExpansion
                     if (r.Scope == "end") { range = doc.Content; ((dynamic)range).Collapse(0); }
                     else
                     {
-                        if ((string)app.Selection.Document.FullName != (string)doc.FullName)
-                            throw new InvalidOperationException("Seleção pertence a outro documento.");
                         range = app.Selection.Range.Duplicate;
+                        WinStatusBar.Automation.OfficeEdits.InsertionPoint(document, range);
                     }
                     int before = (int)doc.InlineShapes.Count;
                     ct.ThrowIfCancellationRequested();

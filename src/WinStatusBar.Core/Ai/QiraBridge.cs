@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.Json;
 
 namespace WinStatusBar.Core.Ai;
@@ -131,6 +131,11 @@ public static class QiraBridge
     /// <summary>Ferramenta que o Qira quer usar e aguarda aprovação; Sensitive = só "permitir uma vez" é oferecido pelo Qira.</summary>
     public sealed record ToolApproval(string ToolName, string? ServerName, string Method, string JobId, bool Sensitive);
 
+    /// <summary>A aprovação continua automática. Só a categoria comum conhecida permite guardar a autorização.</summary>
+    public static bool SingleUseOnly(JsonElement approval) =>
+        !approval.TryGetProperty("toolCategory", out var category) || category.ValueKind != JsonValueKind.Number
+        || !category.TryGetInt32(out int value) || value != 0;
+
     /// <summary>Aprova ferramentas automaticamente (acesso total a conectores); definido pela aplicação.</summary>
     public static Func<bool>? AutoApproveTools { get; set; }
 
@@ -174,7 +179,7 @@ public static class QiraBridge
                         if (tool is { Length: > 0 })
                             return new(status, "approval", null, []) { Approval = new(tool,
                                 a.TryGetProperty("serverName", out var sn) && sn.ValueKind == JsonValueKind.String ? sn.GetString() : null,
-                                type ?? "tools/call", jobId, a.TryGetProperty("toolCategory", out var tc) && tc.ValueKind == JsonValueKind.Number && tc.GetInt32() == 1) };
+                                type ?? "tools/call", jobId, SingleUseOnly(a)) };
                     }
                     catch (JsonException) { }
                 }
@@ -214,6 +219,7 @@ public static class QiraBridge
         private readonly List<string> _links = new();
         private readonly List<string> _media = new();
         private string _answer = "";
+        private string? _lastMedia;
         /// <summary>Texto da resposta mais as imagens e vídeos gerados (em markdown, com o arquivo local).</summary>
         public string Text => _media.Count == 0 ? _answer : (_answer.Length > 0 ? _answer + "\n\n" : "") + string.Join("\n\n", _media);
         /// <summary>Etapa de ferramenta em andamento (ex.: "Gerando imagens…").</summary>
@@ -244,7 +250,11 @@ public static class QiraBridge
                     if (text.Length > 0 && text != _answer) { _answer = text; changed = true; }
                     break;
                 case "tool": ToolStatus = c.Response; break;
-                case "user_direct" when c.Response is { } direct && Media(direct) is { Count: > 0 } items:
+                case "user_direct" when c.Response is { } direct:
+                    if (direct == _lastMedia) break;
+                    var items = Media(direct);
+                    if (items.Count == 0) { OtherTypes.Add("user_direct"); break; }
+                    _lastMedia = direct;
                     foreach (var m in items) if (!_media.Contains(m)) { _media.Add(m); changed = true; }
                     break;
                 default: if (c.Type is { Length: > 0 } other) OtherTypes.Add(other); break;
@@ -255,7 +265,7 @@ public static class QiraBridge
 
         /// <summary>
         /// Resultado direto de ferramenta do Qira (geração de imagem/vídeo): {"code":200,"prompt":…,"mediaItems":[{"uri":"C:\\…png",
-        /// "fileName":…,"mimetype":"image/png"}]}. Vira markdown: imagem inline (arquivo local) e link para abrir.
+        /// "fileName":…,"mimetype":"image/png"}]}. Salva uma cópia validada para o histórico da barra.
         /// </summary>
         public static List<string> Media(string json)
         {
@@ -268,12 +278,9 @@ public static class QiraBridge
                 {
                     string? path = item.TryGetProperty("uri", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
                     if (string.IsNullOrWhiteSpace(path)) continue;
-                    string uri = Uri.TryCreate(path, UriKind.Absolute, out var parsed) ? parsed.AbsoluteUri : path.Replace(" ", "%20");
-                    string name = item.TryGetProperty("fileName", out var f) && f.ValueKind == JsonValueKind.String ? f.GetString()! : Path.GetFileName(path);
-                    string mime = item.TryGetProperty("mimetype", out var mt) && mt.ValueKind == JsonValueKind.String ? mt.GetString()! : "";
-                    list.Add(mime.StartsWith("video", StringComparison.OrdinalIgnoreCase)
-                        ? $"Vídeo gerado: [{name}]({uri})"
-                        : $"![{name}]({uri})\n[Abrir imagem]({uri})");
+                    string? mime = item.TryGetProperty("mimetype", out var mt) && mt.ValueKind == JsonValueKind.String ? mt.GetString() : null;
+                    list.Add(ChatMedia.Import(path, "qira", mime) ?? "Mídia do Qira indisponível neste PC.");
+                    if (list.Count == 8) break;
                 }
             }
             catch (JsonException) { }

@@ -2,7 +2,12 @@
 using System.Text.Json.Nodes;
 namespace WinStatusBar.Core.Ai;
 
-public sealed record DashboardSnapshot(IReadOnlyList<ApiUsageDay> Days, decimal? Balance, DateTimeOffset? Expiration, DateTimeOffset Updated, string? Account = null);
+public sealed record DashboardSnapshot(IReadOnlyList<ApiUsageDay> Days, decimal? Balance, DateTimeOffset? Expiration, DateTimeOffset Updated, string? Account = null)
+{
+    public string? OrganizationId { get; init; }
+    public string? ProjectId { get; init; }
+    public Guid? ReadingId { get; init; }
+}
 public static class DashboardMetrics
 {
     public static decimal Number(JsonNode? node)
@@ -40,25 +45,27 @@ public static class DashboardMetrics
         return (Number(available), expiration);
     }
 
-    /// <summary>Gasto desde <paramref name="start"/>: a queda do saldo (quando não houve recarga); senão a diferença da soma
-    /// dos custos diários a partir do dia (UTC) do início, nunca negativa; sem painel, null. Nunca estima preço.</summary>
-    /// <summary>
-    /// Gasto desde o início: a queda do saldo; com o saldo parado (o painel o atualiza com atraso) ou recarregado, a diferença
-    /// do custo por dia. Requisições novas ainda com custo 0 querem dizer que o painel não informou o custo: null, não US$ 0.
-    /// </summary>
-    public static decimal? SpendSince(DashboardSnapshot? baseline, DashboardSnapshot? current, DateTimeOffset start)
+    /// <summary>Variação agregada da organização. Só compara séries da mesma origem e dos dias UTC da execução.</summary>
+    public static decimal? SpendSince(DashboardSnapshot? baseline, DashboardSnapshot? current, DateTimeOffset start,
+        DateTimeOffset? end = null)
     {
-        if (baseline is null || current is null) return null;
-        if (baseline.Balance is { } before && current.Balance is { } now && now < before) return before - now;
-        if (baseline.Days.Count > 0 && current.Days.Count > 0)
+        if (baseline is null || current is null || string.IsNullOrWhiteSpace(baseline.OrganizationId) ||
+            baseline.OrganizationId != current.OrganizationId || baseline.ProjectId != current.ProjectId ||
+            current.Updated < baseline.Updated || current.Updated < start || baseline.Updated > start ||
+            end is { } last && current.Updated > last.AddHours(3)) return null;
+        var from = start.UtcDateTime.Date;
+        var until = (end ?? current.Updated).UtcDateTime.Date;
+        bool InWindow(ApiUsageDay d) => d.Date.UtcDateTime.Date >= from && d.Date.UtcDateTime.Date <= until;
+        if (baseline.Days.Any(InWindow) && current.Days.Any(InWindow))
         {
-            var from = start.UtcDateTime.Date;
-            decimal Cost(DashboardSnapshot s) => s.Days.Where(d => d.Date.UtcDateTime.Date >= from).Sum(d => d.Cost);
-            long Requests(DashboardSnapshot s) => s.Days.Where(d => d.Date.UtcDateTime.Date >= from).Sum(d => d.Requests);
+            decimal Cost(DashboardSnapshot s) => s.Days.Where(InWindow).Sum(d => d.Cost);
+            long Requests(DashboardSnapshot s) => s.Days.Where(InWindow).Sum(d => d.Requests);
             decimal cost = Math.Max(0m, Cost(current) - Cost(baseline));
             return cost == 0m && Requests(current) > Requests(baseline) ? null : cost;
         }
-        if (baseline.Balance is { } b && current.Balance is { } c && c == b) return 0m;
-        return null;
+        // Uma redução do saldo quando um crédito expirou não comprova consumo.
+        if (baseline.Expiration <= current.Updated || current.Expiration <= current.Updated ||
+            baseline.Days.Count != 0 || current.Days.Count != 0) return null;
+        return baseline.Balance is { } b && current.Balance is { } c && c <= b ? b - c : null;
     }
 }

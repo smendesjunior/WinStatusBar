@@ -14,12 +14,45 @@ public class WindowsThemeCatalogTests
     public void UserThemeNames(string text, string file, string expected)
         => Assert.Equal(expected, WindowsThemeCatalog.DisplayName(text, file));
 
-    [Fact]
-    public void InstalledUserThemesAreListedOnce()
+    [Fact] public void EachSnapshotRetainsHomonymsAndTracksChangesByPath()
     {
-        string user = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Windows", "Themes");
-        var names = WindowsThemeCatalog.Read().Select(t => t.Name).ToList();
-        Assert.Equal(names.Count, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        if (Directory.Exists(Path.Combine(user, "The Anima"))) Assert.Contains("The Animal Kingdom", names);
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = folder.FullName, system = Path.Combine(path, "absent");
+            string first = Path.Combine(path, "first.theme"), second = Path.Combine(path, "second.theme");
+            File.WriteAllText(first, "[Theme]\nDisplayName=Shared");
+            Assert.Single(WindowsThemeCatalog.Read(system, path));
+            File.WriteAllText(second, "[Theme]\nDisplayName=Shared");
+            var themes = WindowsThemeCatalog.Read(system, path);
+            Assert.Equal(2, themes.Count);
+            Assert.All(themes, t => Assert.Equal("Shared", t.Name));
+            File.Delete(first);
+            Assert.Equal(second, Assert.Single(WindowsThemeCatalog.Read(system, path)).Path);
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact] public void AccentRequestsUseSeparateFilesAndResolveRelativeAssets()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            string path = folder.FullName;
+            string current = Path.Combine(path, "current.theme");
+            File.WriteAllText(current, "[Control Panel\\Desktop]\r\nWallpaper=wall.jpg\r\nOther=keep\r\n[VisualStyles]\r\nPath=%ThemeResourceFolder%\\skin.msstyles\r\nAutoColorization=0\r\n");
+            string a = WindowsThemeCatalog.PrepareAccent(current, path, false, 0xff112233);
+            string b = WindowsThemeCatalog.PrepareAccent(current, path, true, null);
+            Assert.NotEqual(a, b);
+            string text = File.ReadAllText(a);
+            Assert.Contains("0XFF112233", text);
+            Assert.Contains("Other=keep", text);
+            Assert.Contains(@"Path=%ThemeResourceFolder%\skin.msstyles", text);
+            Assert.Contains("Wallpaper=" + Path.Combine(path, "wall.jpg"), text);
+            Assert.Contains("AutoColorization=1", File.ReadAllText(b));
+            Assert.False(WindowsThemeCatalog.ConfirmedAccent(a, b, false, false, 0xff112233, 0xff112233));
+            Assert.False(WindowsThemeCatalog.ConfirmedAccent(a, a, false, false, 0xff112233, 0xff112232));
+        }
+        finally { folder.Delete(true); }
     }
 }

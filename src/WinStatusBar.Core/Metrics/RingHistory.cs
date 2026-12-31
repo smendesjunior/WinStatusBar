@@ -16,11 +16,34 @@ public sealed class RingHistory(int capacity = ChartHistory.Window)
     private readonly Lock _gate = new();
     private long _sequence, _updatedMs;
     private int _intervalMs, _batchSize;
+    private long? _firstInstantMs;
+    private long _lastSlot;
     public int Capacity { get; } = capacity;
 
     public void Add(double value) => Add(value, Environment.TickCount64);
 
-    internal void Add(double value, long nowMs)
+    internal void Add(double value, long nowMs) => Append(double.IsFinite(value) ? value : 0, nowMs);
+
+    /// <summary>Uma observação por segundo. NaN representa falta de amostra, nunca uma leitura zero.</summary>
+    public void AddInstant(double? value, long nowMs)
+    {
+        lock (_gate)
+        {
+            long slot = (nowMs - (_firstInstantMs ?? nowMs)) / 1000;
+            if (slot < _lastSlot || slot - _lastSlot >= Capacity)
+            {
+                Clear();
+                slot = 0;
+            }
+            if (_firstInstantMs is not null && slot == _lastSlot) return;
+            _firstInstantMs ??= nowMs;
+            for (long i = _lastSlot + 1; i < slot; ++i) Append(double.NaN, nowMs);
+            _lastSlot = slot;
+            Append(value is double d && double.IsFinite(d) ? d : double.NaN, nowMs);
+        }
+    }
+
+    private void Append(double value, long nowMs)
     {
         lock (_gate)
         {
@@ -32,7 +55,7 @@ public sealed class RingHistory(int capacity = ChartHistory.Window)
             }
             ++_batchSize;
             ++_sequence;
-            _values.Enqueue(double.IsFinite(value) ? value : 0);
+            _values.Enqueue(value);
             while (_values.Count > Capacity + ChartHistory.Margin) _values.Dequeue();
         }
     }
@@ -42,6 +65,8 @@ public sealed class RingHistory(int capacity = ChartHistory.Window)
         lock (_gate)
         {
             _values.Clear();
+            _firstInstantMs = null;
+            _lastSlot = 0;
             _sequence = _updatedMs = _intervalMs = _batchSize = 0;
         }
     }
@@ -51,6 +76,6 @@ public sealed class RingHistory(int capacity = ChartHistory.Window)
 
     public ChartHistory ChartSnapshot()
     {
-        lock (_gate) return new(_values.ToArray(), _sequence, _updatedMs, _intervalMs, _batchSize);
+        lock (_gate) return new(_values.ToArray(), _sequence, _updatedMs, _intervalMs, _batchSize, _firstInstantMs is not null);
     }
 }

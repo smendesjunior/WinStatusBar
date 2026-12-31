@@ -24,11 +24,11 @@ public static partial class BridgeServer
     internal static Task PlainAsync(Stream stream, int code, string message)
         => JsonAsync(stream, new JsonObject { ["error"] = new JsonObject { ["message"] = message, ["type"] = "local_gateway_error" } }, code);
 
-    internal static async Task JsonAsync(Stream stream, JsonNode body, int code = 200)
+    internal static async Task JsonAsync(Stream stream, JsonNode body, int code = 200, CancellationToken ct = default)
     {
         byte[] data = Encoding.UTF8.GetBytes(body.ToJsonString());
-        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {(code == 200 ? "OK" : "Error")}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n"));
-        await stream.WriteAsync(data);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {(code == 200 ? "OK" : "Error")}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n"), ct);
+        await stream.WriteAsync(data, ct);
     }
 
     /// <summary>
@@ -146,26 +146,36 @@ public static partial class BridgeServer
         if (!actions) conversation = conversation with { Actions = false };
         string responseId = "resp_cdx_" + Guid.NewGuid().ToString("N");
         bool streaming = payload["stream"] is JsonValue streamValue && streamValue.TryGetValue<bool>(out bool streamOn) && streamOn;
-        var updates = Channel.CreateUnbounded<string>(new() { SingleReader = true });
+        bool appendOnly = target?.Provider is Providers.ApiProvider or Providers.LocalProvider or Providers.AntigravityProvider
+            || target?.Provider is Providers.ClaudeProvider && commands;
+        var updates = new BridgeUpdates(streaming && appendOnly);
+        using var send = CancellationTokenSource.CreateLinkedTokenSource(run.Token);
+
+        async Task WriteAsync(byte[] bytes)
+        {
+            if (connection.Lost || run.IsCancellationRequested) return;
+            send.CancelAfter(TimeSpan.FromSeconds(30));
+            try { await stream.WriteAsync(bytes, send.Token); await stream.FlushAsync(send.Token); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { connection.Lose(); }
+            finally { send.CancelAfter(Timeout.InfiniteTimeSpan); }
+        }
 
         async Task Event(JsonObject data)
         {
             if (!streaming || connection.Lost || run.IsCancellationRequested) return;
             byte[] bytes = Encoding.UTF8.GetBytes($"event: {data["type"]}\ndata: {data.ToJsonString()}\n\n");
-            try { await stream.WriteAsync(bytes, run.Token); await stream.FlushAsync(run.Token); }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { connection.Lose(); } // o Codex parou o pedido
+            await WriteAsync(bytes);
         }
         JsonObject Response(string status, JsonArray? output = null) => new()
         {
             ["id"] = responseId, ["object"] = "response", ["created_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ["status"] = status,
             ["model"] = slug, ["output"] = output ?? new JsonArray(),
         };
-        var response = new ResponseStream(Event);
+        var response = new ResponseStream(Event, appendOnly);
 
         if (streaming)
         {
-            try { await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"), run.Token); }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { connection.Lose(); }
+            await WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"));
             await Event(new() { ["type"] = "response.created", ["response"] = Response("in_progress") });
             await response.StartAsync();
         }
@@ -178,12 +188,17 @@ public static partial class BridgeServer
             while (true)
             {
                 var wait = reader.WaitToReadAsync(run.Token).AsTask();
-                if (await Task.WhenAny(wait, Task.Delay(KeepAliveInterval, run.Token)) != wait)
-                { await Event(new() { ["type"] = "response.in_progress", ["response"] = Response("in_progress") }); continue; }
+                while (!wait.IsCompleted)
+                {
+                    try { await wait.WaitAsync(KeepAliveInterval, run.Token); }
+                    catch (TimeoutException) { await Event(new() { ["type"] = "response.in_progress", ["response"] = Response("in_progress") }); }
+                }
                 if (!await wait) return;
-                string latest = response.Sent;
-                while (reader.TryRead(out var text)) if (!IsStatusLine(text)) latest = actions ? ActionProtocol.Visible(text) : text;
-                await response.TextAsync(latest);
+                if (reader.TryRead(out var text))
+                {
+                    string latest = commands ? text.TrimEnd() : text.Trim();
+                    await response.TextAsync(actions ? ActionProtocol.Visible(latest).TrimEnd() : latest);
+                }
             }
         });
 
@@ -200,20 +215,29 @@ public static partial class BridgeServer
             Log.Write($"Pedido: {model.DisplayName}{(effort is null ? "" : " · esforço " + effort)}{(commands ? " · com comandos" : "")}");
             if (commands && !ProgressAsReasoning && Interlocked.Exchange(ref _reasoningNoticeLogged, 1) == 0)
                 Log.Write("Andamento do Claude no Codex: só o aviso \"ainda trabalhando\" (o raciocínio fica desligado)");
-            Action<string> onText = text => updates.Writer.TryWrite(text);
+            Action<string> onText = updates.Publish;
             Action<string> onStatus = _ => { };
             var started = DateTime.UtcNow;
             try
             {
-                result = commands && ClaudeRunRegistry.KeyOf(slug, effort, conversation) is { } key
-                    ? await ClaudeRunRegistry.Shared.RunAsync(key, (t, s, ct) => provider.RunAsync(model, effort, conversation, t, s, ct), onText, onStatus, run.Token)
-                    : await provider.RunAsync(model, effort, conversation, onText, onStatus, run.Token);
+                Task<Answer> Start(Action<string> text, Action<string> status, Action submitted, CancellationToken token) => provider switch
+                {
+                    Providers.ClaudeProvider claude => claude.RunTrackedAsync(model, effort, conversation, text, status, commands, submitted, token),
+                    Providers.QiraProvider qira => qira.RunTrackedAsync(model, conversation, text, submitted, token),
+                    _ => provider.RunAsync(model, effort, conversation, text, s => { submitted(); status(s); }, token),
+                };
+                var registry = ClaudeRunRegistry.Shared;
+                string? group = conversation.Key is { Length: > 0 } id ? provider.Name + ":" + id : null;
+                if (provider is Providers.ClaudeProvider && !commands) registry.RevokeChangedScope(group, null);
+                result = (commands || provider is Providers.QiraProvider) && ClaudeRunRegistry.KeyOf(slug, effort, conversation) is { } key
+                    ? await registry.RunAsync(key, Start, onText, onStatus, run.Token, group, ConversationIdentity.Scope(conversation))
+                    : await Start(onText, onStatus, () => { }, run.Token);
             }
-            catch (OperationCanceledException) { result = new(response.Sent, "Interrompido"); }
-            catch (Exception ex) { result = new(response.Sent, ex.Message); }
+            catch (OperationCanceledException) { result = new(updates.Latest, "Interrompido"); }
+            catch (Exception ex) { result = new(updates.Latest, ex.Message); }
             Log.Write($"Resposta: {model.DisplayName} em {(DateTime.UtcNow - started).TotalSeconds:0.0} s{(result.Error is null ? "" : " · " + result.Error)}");
         }
-        updates.Writer.TryComplete();
+        updates.Complete();
         try { await writer; } catch (OperationCanceledException) { }
         if (run.IsCancellationRequested || connection.Lost) return;
 
@@ -238,16 +262,35 @@ public static partial class BridgeServer
             }
         }
         else items = await response.FinishAsync(final); // sem ação válida, o texto volta inteiro (o corte era só durante a chegada)
-        int input = Math.Max(1, (conversation.Prompt.Length + conversation.History.Sum(h => h.Content.Length)) / 4), output = Math.Max(1, final.Length / 4);
         var done = Response("completed", items);
-        done["usage"] = new JsonObject
+        done["usage"] = UsageReport.Json(result.Usage, conversation, final);
+        if (!streaming)
         {
-            ["input_tokens"] = input, ["input_tokens_details"] = new JsonObject { ["cached_tokens"] = 0 },
-            ["output_tokens"] = output, ["output_tokens_details"] = new JsonObject { ["reasoning_tokens"] = 0 }, ["total_tokens"] = input + output,
-        };
-        if (!streaming) { await JsonAsync(stream, done); return; }
+            send.CancelAfter(TimeSpan.FromSeconds(30));
+            try { await JsonAsync(stream, done, ct: send.Token); }
+            catch (OperationCanceledException) { connection.Lose(); }
+            return;
+        }
         await Event(new() { ["type"] = "response.completed", ["response"] = done });
     }
+}
+
+/// <summary>Cada atualização substitui a anterior. Um aviso de andamento nunca descarta o último texto recebido.</summary>
+internal sealed class BridgeUpdates(bool streamSnapshots = true)
+{
+    private readonly Channel<string> _channel = Channel.CreateBounded<string>(new BoundedChannelOptions(1)
+        { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
+    private string _latest = "";
+    internal string Latest => Volatile.Read(ref _latest);
+    internal ChannelReader<string> Reader => _channel.Reader;
+    internal void Publish(string text)
+    {
+        if (BridgeServer.IsStatusLine(text)) return;
+        Volatile.Write(ref _latest, text);
+        // Se a página pode revisar o texto, os retratos ainda não visíveis não devem adiar os avisos de atividade.
+        if (streamSnapshots) _channel.Writer.TryWrite(text);
+    }
+    internal void Complete() => _channel.Writer.TryComplete();
 }
 
 /// <summary>A conexão com o Codex: perdida, cancela a execução na hora, ou (comandos do Claude ligados) depois de <see cref="BridgeServer.CloseGrace"/>.</summary>

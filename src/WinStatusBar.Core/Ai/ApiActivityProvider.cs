@@ -7,7 +7,25 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
     private readonly Dictionary<string, AgentSession> _sessions = new();
     public AgentKind Kind => AgentKind.Api;
     public event EventHandler? SessionsChanged;
-    public IReadOnlyList<AgentSession> Sessions { get { lock (_gate) return _sessions.Values.Select(s => s.Clone()).ToList(); } }
+    internal Func<DateTimeOffset> Now { get; init; } = () => DateTimeOffset.Now;
+    public IReadOnlyList<AgentSession> Sessions
+    {
+        get
+        {
+            lock (_gate)
+            {
+                Expire(Now());
+                return _sessions.Values.Select(s => s.Clone()).ToList();
+            }
+        }
+    }
+
+    private void Expire(DateTimeOffset now)
+    {
+        foreach (var old in _sessions.Where(x => !x.Value.State.IsActive() && now - x.Value.LastActivity > TimeSpan.FromHours(12))
+            .Select(x => x.Key).ToList()) _sessions.Remove(old);
+    }
+
     // Chat e Ações compartilham os mesmos provedores. Codex, Claude e IA local já têm monitores próprios.
     public string? BeginRequest(string conversation, AgentPrompt.Target target, string? model, string? apiProvider, string apiName, bool action = false)
         => target switch
@@ -26,11 +44,12 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
         string run = Guid.NewGuid().ToString("N");
         lock (_gate)
         {
+            var now = Now();
+            Expire(now);
             _sessions[conversation] = new AgentSession { Kind = Kind, Id = "api:" + conversation, ProviderId = provider,
                 AgentName = name, Title = action ? "Ação na barra" : "Conversa na barra", Model = model, TurnId = run, State = AgentState.WaitingResponse,
-                Caption = "Solicitação enviada · aguardando resposta", StartedAt = DateTimeOffset.Now, LastActivity = DateTimeOffset.Now,
+                Caption = "Solicitação enviada · aguardando resposta", StartedAt = now, LastActivity = now,
                 ObservationSource = action ? "Menu Ações da barra" : "Requisição do chat da barra" };
-            foreach (var old in _sessions.Where(x => x.Key != conversation && !x.Value.State.IsActive() && DateTimeOffset.Now - x.Value.LastActivity > TimeSpan.FromHours(12)).Select(x => x.Key).ToList()) _sessions.Remove(old);
         }
         SessionsChanged?.Invoke(this, EventArgs.Empty); return run;
     }
@@ -45,7 +64,8 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
 
     public void ObserveResponse(string conversation, string run, string text)
     {
-        var steps = text.Contains('[') ? TaskChecklist.Parse(text) : [];
+        // Uma lista ilustrativa pode acompanhar a resposta, mas não comprova execução.
+        var steps = text.Length <= 64 * 1024 && text.Contains('[') ? TaskChecklist.Parse(text).Take(100).ToList() : [];
         lock (_gate)
         {
             if (!_sessions.TryGetValue(conversation, out var session) || session.TurnId != run
@@ -64,7 +84,7 @@ public sealed class ApiActivityProvider : IAgentActivityProvider
         lock (_gate)
         {
             if (!_sessions.TryGetValue(conversation, out var session) || session.TurnId != run || session.ExecutionEnded) return;
-            session.State = state; session.Caption = caption; session.ExecutionEnded = ended; session.LastActivity = DateTimeOffset.Now;
+            session.State = state; session.Caption = caption; session.ExecutionEnded = ended; session.LastActivity = Now();
         }
         SessionsChanged?.Invoke(this, EventArgs.Empty);
     }

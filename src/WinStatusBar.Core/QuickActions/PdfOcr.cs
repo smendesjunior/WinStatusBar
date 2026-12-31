@@ -1,6 +1,8 @@
 using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 using PdfSharp.Pdf;
+using PdfSharp.Pdf.Content;
+using PdfSharp.Pdf.Content.Objects;
 using PdfSharp.Pdf.IO;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
@@ -12,14 +14,22 @@ namespace WinStatusBar.Core.QuickActions;
 /// <summary>Reconhece localmente uma página por vez. Os pixels renderizados só alimentam o OCR.</summary>
 internal static class PdfOcr
 {
-    internal static async Task CreateAsync(string source, Stream output, CancellationToken ct)
+    internal static async Task<string> CreateAsync(string source, Stream output, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        using var input = File.OpenRead(source);
+        using var original = OpenScan(input);
+        var skip = new HashSet<int>();
+        for (int i = 0; i < original.PageCount; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (HasText(original.Pages[i])) skip.Add(i);
+        }
+        if (skip.Count == original.PageCount)
+            throw new InvalidOperationException("Todas as páginas já têm texto existente. Nenhum novo PDF foi gerado.");
         var engine = OcrEngine.TryCreateFromUserProfileLanguages()
             ?? OcrEngine.AvailableRecognizerLanguages.Select(OcrEngine.TryCreateFromLanguage).FirstOrDefault(e => e != null)
             ?? throw new InvalidOperationException("Instale o reconhecimento de texto de um idioma nas configurações do Windows.");
-        using var input = File.OpenRead(source);
-        using var original = OpenScan(input);
         input.Position = 0;
         using var stream = input.AsRandomAccessStream();
         var renderer = await Renderer.PdfDocument.LoadFromStreamAsync(stream).AsTask(ct);
@@ -29,11 +39,12 @@ internal static class PdfOcr
         GlobalFontSettings.UseWindowsFontsUnderWindows = true;
         var font = new XFont("Arial", 12, XFontStyleEx.Regular, new XPdfFontOptions(PdfFontEncoding.Unicode));
         using var result = new PdfDocument();
-        bool found = false;
+        int found = 0;
         for (int index = 0; index < original.PageCount; index++)
         {
             ct.ThrowIfCancellationRequested();
             var page = result.AddPage(original.Pages[index]);
+            if (skip.Contains(index)) continue;
             using var view = renderer.GetPage((uint)index);
             if (page.Rotate % 90 != 0)
                 throw new InvalidOperationException($"A rotação da página {index + 1} não é compatível com o OCR.");
@@ -53,16 +64,31 @@ internal static class PdfOcr
             var recognized = await engine.RecognizeAsync(bitmap).AsTask(ct);
             if (recognized.Lines.Count == 0) continue;
             AddOverlay(page, recognized, font, bitmap.PixelWidth, bitmap.PixelHeight);
-            found = true;
+            found++;
         }
         ct.ThrowIfCancellationRequested();
-        if (!found) throw new InvalidOperationException("O Windows não reconheceu texto nas páginas deste PDF.");
+        if (found == 0) throw new InvalidOperationException("O Windows não reconheceu texto nas páginas sem camada de texto deste PDF.");
         await result.SaveAsync(output, closeStream: false);
+        return $"OCR aplicado em {found} de {original.PageCount} página(s). Páginas preservadas por texto existente: {skip.Count}.";
+    }
+
+    private static bool HasText(PdfPage page)
+    {
+        if (page.Contents.Elements.Count == 0) return false;
+        return ContentReader.ReadContent(page).OfType<COperator>().Any(op =>
+            op.OpCode.Name is "Tj" or "TJ" or "'" or "\"" && op.Operands.Any(HasCharacters));
+
+        static bool HasCharacters(CObject operand) => operand switch
+        {
+            CString text => !string.IsNullOrWhiteSpace(text.Value),
+            CArray array => array.Any(HasCharacters),
+            _ => false
+        };
     }
 
     private static PdfDocument OpenScan(Stream source)
     {
-        try { return PdfReader.Open(source, PdfDocumentOpenMode.Import); }
+        try { return PdfImageActions.CheckSignatures(PdfReader.Open(source, PdfDocumentOpenMode.Import)); }
         catch (PdfReaderException ex)
         {
             throw new InvalidOperationException("O OCR precisa de um PDF válido e sem proteção por senha.", ex);

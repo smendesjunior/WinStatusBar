@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using CodexIAs.Providers;
@@ -15,20 +14,21 @@ namespace CodexIAs;
 ///   WinStatusBar.CodexIAs.exe --entrar copilot    janela de login do Copilot (ou gemini), com o perfil da barra
 ///   WinStatusBar.CodexIAs.exe --sondar copilot    diagnóstico da página (sonda-copilot.json)
 ///   WinStatusBar.CodexIAs.exe --sair              encerra o encaminhador
-/// O resultado de cada comando fica em %LOCALAPPDATA%\WinStatusBar\codex-ias\comando.json (a barra mostra).
+/// Cada pedido da barra usa um arquivo próprio. Comandos avulsos continuam a gravar comando.json.
 /// </summary>
 internal static class Program
 {
-    private const string ServiceMutex = @"Local\WinStatusBar.CodexIAs.Servico";
+    private const string ServiceMutex = GatewayHealth.ServiceMutex;
     private const string CheckMutex = @"Local\WinStatusBar.CodexIAs.Verificacao";
-    private const string QuitEventName = CodexIntegration.QuitEventName;
+    private static string QuitEventName => WinStatusBar.Core.Integration.InstalledProcesses.ExitEvent(
+        CodexIntegration.QuitEventName, Environment.ProcessPath!);
 
     public static string Version { get; } = (typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0").Split('+')[0];
 
     private static readonly HttpClient Local = CreateLocal();
     private static HttpClient CreateLocal()
     {
-        var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{Paths.GatewayPort}"), Timeout = TimeSpan.FromMinutes(10) };
+        var http = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false }) { BaseAddress = new Uri($"http://127.0.0.1:{Paths.GatewayPort}"), Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.Add(CodexIntegration.CommandHeader, CodexIntegration.CommandValue);
         return http;
     }
@@ -46,16 +46,19 @@ internal static class Program
         WebSite? Site(int i) => args.Length > i ? args[i].ToLowerInvariant() switch { "copilot" => WebSite.Copilot, "gemini" => WebSite.Gemini, _ => null } : null;
         Paths.MigrateOldData();
 
+        int request = Array.IndexOf(args, "--pedido");
+        Guid? requestId = request >= 0 && request + 1 < args.Length && Guid.TryParseExact(args[request + 1], "N", out var parsed)
+            ? parsed : null;
         switch (command)
         {
             case "--sair": return QuitService() ? 0 : 1;
             case "--ligar": return 1;
-            case "--desligar": return RunCommand("desligar", DisableAsync);
+            case "--desligar": return RunCommand("desligar", requestId, DisableAsync);
             case "--verificar":
                 bool remove = args.Any(a => a.Equals("--remover-obsoletos", StringComparison.OrdinalIgnoreCase));
                 int ia = Array.FindIndex(args, a => a.Equals("--ia", StringComparison.OrdinalIgnoreCase));
                 string? only = ia >= 0 && ia + 1 < args.Length ? args[ia + 1] : null;
-                return RunCommand("verificar", () => CheckAsync(remove, only));
+                return RunCommand("verificar", requestId, () => CheckAsync(remove, only));
         }
         if (command == "--entrar" && Site(1) is { } login)
         {
@@ -99,11 +102,8 @@ internal static class Program
                     var report = await registry.CheckAsync(remove, ct, only);
                     return (200, JsonNode.Parse(CodexIntegration.Serialize(report))!);
                 case "modelos":
-                    // Lista guardada das IAs da barra para outros programas do PC (suplemento do Office). Sem lista ainda,
-                    // dispara a primeira verificação em segundo plano.
+                    // Consulta somente a lista guardada. Um catálogo vazio também pode ser um resultado válido.
                     var models = registry.Models;
-                    if (models.Count == 0)
-                        _ = Task.Run(async () => { try { await registry.CheckAsync(false, CancellationToken.None); } catch (Exception ex) { Log.Write("Verificação pedida pela lista: " + ex.Message); } });
                     return (200, new JsonObject { ["modelos"] = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(models.OrderBy(m => m.Provider).ThenBy(m => m.DisplayName).ToList())) });
                 case "sair":
                     try { host.BeginInvoke(new Action(Application.Exit)); } catch { }
@@ -115,23 +115,32 @@ internal static class Program
         using var gateway = Gateway.Start(registry, Command);
         if (gateway is null) return 1;
         Log.Write($"Encaminhador do Codex iniciado (pid {Environment.ProcessId}, versão {Version}, porta {Paths.GatewayPort}, {registry.Models.Count} opções da barra)");
-        // Primeira vez (sem lista guardada): uma verificação para o seletor do Codex não ficar sem as IAs da barra.
-        if (!File.Exists(Paths.ModelsFile))
-            _ = Task.Run(async () => { try { await registry.CheckAsync(false, CancellationToken.None); } catch (Exception ex) { Log.Write("Verificação inicial: " + ex.Message); } });
-        // Sincronização automática: a barra, o Codex e o suplemento do Office ficam só com os modelos que respondem, sem
-        // depender do botão "Verificar e atualizar modelos".
-        using var autoCheck = new System.Threading.Timer(_ => _ = Task.Run(async () =>
-        {
-            try { Log.Write("Verificação automática dos modelos"); await registry.CheckAsync(false, CancellationToken.None); }
-            catch (Exception ex) { Log.Write("Verificação automática: " + ex.Message); }
-        }), null, AutoCheckDue(CodexIntegration.LoadReport()?.VerificadoEm, DateTime.Now), AutoCheckInterval);
+        using var checks = new CancellationTokenSource();
+        _ = Task.Run(() => ScheduleAsync(registry, checks.Token));
 
         using var quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName);
         var watcher = new Thread(() => { quitEvent.WaitOne(); try { host.BeginInvoke(new Action(Application.Exit)); } catch { } }) { IsBackground = true };
         watcher.Start();
         Application.Run();
+        checks.Cancel();
         Log.Write("Encaminhador do Codex encerrado");
         return 0;
+    }
+
+    private static async Task ScheduleAsync(ModelRegistry registry, CancellationToken ct)
+    {
+        try
+        {
+            if (!registry.NeedsInitialCheck)
+                await Task.Delay(AutoCheckDue(CodexIntegration.LoadReport()?.VerificadoEm, DateTime.Now), ct);
+            while (!ct.IsCancellationRequested)
+            {
+                try { await registry.CheckAsync(false, ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { Log.Write("Verificação automática: " + ex.Message); }
+                await Task.Delay(AutoCheckInterval, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     /// <summary>Intervalo da verificação automática dos modelos.</summary>
@@ -148,16 +157,8 @@ internal static class Program
     }
 
     /// <summary>O encaminhador em execução é este componente (e não outro programa na porta 11435).</summary>
-    private static async Task<bool> ServiceRunningAsync()
-    {
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            var health = await Local.GetFromJsonAsync<JsonObject>("/codexias/saude", limit.Token);
-            return health?["app"]?.GetValue<string>() == "WinStatusBar.CodexIAs";
-        }
-        catch { return false; }
-    }
+    private static Task<GatewayState> StatusAsync() => GatewayHealth.CheckAsync(Environment.ProcessPath ?? "", Version);
+    private static async Task<bool> ServiceRunningAsync() => await StatusAsync() == GatewayState.Online;
 
     private static bool QuitService()
     {
@@ -165,12 +166,12 @@ internal static class Program
     }
 
     // ------------------------------------------------------------------ comandos (aba Modelos da barra)
-    private static int RunCommand(string name, Func<Task<(bool Ok, string Message)>> work)
+    private static int RunCommand(string name, Guid? requestId, Func<Task<(bool Ok, string Message)>> work)
     {
         (bool Ok, string Message) result;
         try { result = Task.Run(work).GetAwaiter().GetResult(); }
         catch (Exception ex) { result = (false, ex.Message); Log.Write($"Comando {name}: {ex}"); }
-        try { CodexIntegration.SaveCommand(new(name, result.Ok, result.Message, DateTime.Now)); } catch { }
+        try { CodexIntegration.SaveCommand(new(name, result.Ok, result.Message, DateTime.Now, requestId)); } catch { }
         Log.Write($"Comando {name}: {(result.Ok ? "ok" : "falhou")} · {result.Message}");
         return result.Ok ? 0 : 1;
     }
@@ -191,7 +192,10 @@ internal static class Program
     private static async Task<(bool, string)> CheckAsync(bool removeObsolete, string? only = null)
     {
         CodexIntegration.Report? report = null;
-        if (await ServiceRunningAsync())
+        var status = await StatusAsync();
+        if (status is not (GatewayState.Missing or GatewayState.Online) && CodexIntegration.GatewayWanted())
+            return (false, GatewayHealth.Notice(status));
+        if (status == GatewayState.Online)
         {
             // Corpo com tamanho conhecido (Content-Length): o encaminhador não aceita envio em partes ("chunked").
             using var body = new StringContent(System.Text.Json.JsonSerializer.Serialize(new { removerObsoletos = removeObsolete, ia = only }), System.Text.Encoding.UTF8, "application/json");

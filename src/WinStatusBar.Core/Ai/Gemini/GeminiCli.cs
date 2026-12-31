@@ -69,7 +69,21 @@ public static class GeminiCli
 
     /// <summary>Credenciais OAuth gravadas pelo próprio CLI ("Sign in with Google").</summary>
     public static bool HasLogin() => File.Exists(Path.Combine(Home, "oauth_creds.json"));
-    public static bool HasApiKey() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GEMINI_API_KEY"));
+    public static Func<string?>? SavedKey { get; set; }
+    private static string? Key() => SavedKey?.Invoke() ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+    public static bool HasApiKey() => !string.IsNullOrEmpty(Key());
+
+    internal static void ConfigureAuthentication(ProcessStartInfo psi, bool api, string? savedKey, string? project)
+    {
+        psi.Environment["GEMINI_CLI_AUTH_OVERRIDE"] = api ? "gemini-api-key" : "oauth-personal";
+        if (api)
+        {
+            if (!string.IsNullOrEmpty(savedKey)) psi.Environment["GEMINI_API_KEY"] = savedKey;
+            return;
+        }
+        psi.Environment.Remove("GEMINI_API_KEY");
+        if (!string.IsNullOrWhiteSpace(project)) psi.Environment["GOOGLE_CLOUD_PROJECT"] = project;
+    }
 
     /// <summary>O método escolhido tem credencial local (não confirma validade online).</summary>
     public static bool SignedIn() => UsesApiKey ? HasApiKey() : HasLogin();
@@ -93,9 +107,10 @@ public static class GeminiCli
 
     /// <summary>Lista de reserva quando a lista da conta não pôde ser consultada (sem chave ou sem rede).</summary>
     private static readonly string[] Fallback = ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro"];
-    private static IReadOnlyList<string>? _accountModels;
-    private static DateTime _accountModelsAt;
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(8) };
+    private sealed record AccountModels(string Identity, DateTime At, IReadOnlyList<string> Models);
+    private static AccountModels? _accountModels;
+    private static string Identity(string key) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
 
     /// <summary>
     /// Modelos de texto disponíveis para a conta, consultados na API do Google com a chave (listar não gera texto
@@ -112,8 +127,8 @@ public static class GeminiCli
             modes.AddRange(Codex.CodexIntegration.SiteModes("gemini").Select(m => new AgentPrompt.ModelOption(m.Id, m.Label, [], null)));
             return new(modes, "app", null, null);
         }
-        string? key = Environment.GetEnvironmentVariable("GEMINI_API_KEY");
-        if (key is { Length: > 0 } && (_accountModels is null || DateTime.UtcNow - _accountModelsAt > TimeSpan.FromHours(1)))
+        string? key = UsesApiKey ? Key() : null;
+        if (key is { Length: > 0 } && (_accountModels is not { } cached || cached.Identity != Identity(key) || DateTime.UtcNow - cached.At > TimeSpan.FromHours(1)))
         {
             try
             {
@@ -123,8 +138,7 @@ public static class GeminiCli
                 if (response.IsSuccessStatusCode)
                 {
                     using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-                    _accountModels = ChatModels(doc.RootElement);
-                    _accountModelsAt = DateTime.UtcNow;
+                    if (UsesApiKey && key == Key()) _accountModels = new(Identity(key), DateTime.UtcNow, ChatModels(doc.RootElement));
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException) { }
@@ -148,11 +162,13 @@ public static class GeminiCli
         static double Version(string id) { var m = System.Text.RegularExpressions.Regex.Match(id, @"gemini-(\d+(?:\.\d+)?)"); return m.Success ? double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0; }
     }
 
-    /// <summary>Endereço da API do Google no registro de recusas (a chave do registro usa só o host).</summary>
-    internal const string GoogleApiBase = "https://generativelanguage.googleapis.com";
+    /// <summary>O login do CLI e a chave da API não compartilham recusas. A troca da chave muda o escopo.</summary>
+    internal const string GoogleApiBase = "https://generativelanguage.googleapis.com/v1beta/openai";
+    private static string AvailabilityScope => UsesApiKey && Environment.GetEnvironmentVariable("GEMINI_API_KEY") is { Length: > 0 } key
+        ? ApiModelAvailability.Scope(new("openai", GoogleApiBase, key, "WinStatusBar.Ai.gemini")) : GoogleApiBase;
 
     /// <summary>O Google recusou este modelo no último teste ou uso (fica fora do seletor).</summary>
-    public static bool IsRefused(string model) => ApiModelAvailability.IsRefused(GoogleApiBase, model);
+    public static bool IsRefused(string model) => ApiModelAvailability.IsRefused(AvailabilityScope, model);
 
     /// <summary>
     /// Erro do CLI que mostra que o Google não atende o modelo (404 / NOT_FOUND, ou 429 com "limit: 0"): grava no
@@ -165,7 +181,7 @@ public static class GeminiCli
             : System.Text.RegularExpressions.Regex.IsMatch(error, @"\b429\b|RESOURCE_EXHAUSTED", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? 429
             : System.Text.RegularExpressions.Regex.IsMatch(error, @"\b403\b|PERMISSION_DENIED", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? 403
             : System.Text.RegularExpressions.Regex.IsMatch(error, @"\b400\b|INVALID_ARGUMENT", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ? 400 : 0;
-        return status == 0 ? null : ApiModelAvailability.RecordRunError(GoogleApiBase, model, $"HTTP {status}: {error}");
+        return status == 0 ? null : ApiModelAvailability.RecordRunError(AvailabilityScope, model, $"HTTP {status}: {error}");
     }
 
     public static AgentPrompt.Catalog Catalog()
@@ -186,7 +202,8 @@ public static class GeminiCli
         if (model is not null) models.Add(new(model, AgentPrompt.Pretty(model), [], null));
         // Sem modelo no settings.json, o roteamento automático do CLI escolheu um modelo que levou 252 s para "6 x 7";
         // o padrão provisório é o Flash-Lite atual (3,5 s no mesmo teste). A pessoa pode trocar no seletor do chat.
-        foreach (var id in new[] { DefaultModel }.Concat(_accountModels ?? Fallback))
+        var account = UsesApiKey && Key() is { Length: > 0 } key && _accountModels is { } cached && cached.Identity == Identity(key) ? cached.Models : Fallback;
+        foreach (var id in new[] { DefaultModel }.Concat(account))
             if (!IsRefused(id) && !models.Any(m => m.Id == id)) models.Add(new(id, AgentPrompt.Pretty(id), [], null));
         model ??= models.FirstOrDefault()?.Id ?? DefaultModel;
         string? error = Find() is null ? LocalizedText.T("Gemini CLI não encontrado neste PC")
@@ -214,11 +231,12 @@ public static class GeminiCli
 
     public static async Task<AgentPrompt.Result> RunAsync(string prompt, string? model, AgentPrompt.Options o, Action<string> onText, CancellationToken ct)
     {
+        if (o.CheckProjectDirectories() is { } missing) return missing;
         // Sessão de outra IA (ex.: Antigravity, "agy:…"): o Gemini começa outra conversa, com a conversa como contexto.
         if (o.ResumeSession?.StartsWith(Antigravity.AntigravityCli.BarPrefix, StringComparison.Ordinal) == true) o = o with { ResumeSession = null };
         if (UsesWeb) return await WebRunner!(prompt, model, o, onText, ct);
         if (Find() is not { } install) return new("", null, LocalizedText.T("Gemini CLI não encontrado neste PC"));
-        string workDir = o.WorkDir is { } wd && Directory.Exists(wd) ? wd : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string workDir = o.WorkDir ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var psi = new ProcessStartInfo(install.Node)
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -230,9 +248,8 @@ public static class GeminiCli
         foreach (var a in Arguments(prompt, string.IsNullOrEmpty(model) ? DefaultModel : model, o)) psi.ArgumentList.Add(a);
         if (o.Ephemeral) psi.Environment["GEMINI_CLI_NO_RELAUNCH"] = "true";
         // Método escolhido na barra; o login do CLI e a chave coexistem sem que um apague o outro.
-        psi.Environment["GEMINI_CLI_AUTH_OVERRIDE"] = UsesApiKey ? "gemini-api-key" : "oauth-personal";
-        if (!UsesApiKey) psi.Environment.Remove("GEMINI_API_KEY");
-        if (!UsesApiKey && !string.IsNullOrWhiteSpace(CloudProject)) psi.Environment["GOOGLE_CLOUD_PROJECT"] = CloudProject;
+        bool useApi = UsesApiKey;
+        ConfigureAuthentication(psi, useApi, useApi ? SavedKey?.Invoke() : null, CloudProject);
         var text = new StringBuilder();
         string? session = o.ResumeSession, error = null, final = null;
         Process? proc = null;
@@ -257,7 +274,7 @@ public static class GeminiCli
             if (proc.ExitCode != 0 && error is null)
                 error = err.Length > 0 ? Short(FriendlyError(err)!) : LocalizedText.F("O Gemini CLI terminou com erro ({0})", new object?[] { proc.ExitCode });
             // Pedido pela chave recusado porque o Google não atende o modelo: sai do seletor na hora, como nas APIs.
-            if (text.Length == 0 && UsesApiKey && RecordRefusal(string.IsNullOrEmpty(model) ? DefaultModel : model, error ?? err) is { } why)
+            if (text.Length == 0 && useApi && RecordRefusal(string.IsNullOrEmpty(model) ? DefaultModel : model, error ?? err) is { } why)
                 error = LocalizedText.F("O Google recusou este modelo ({0}). Ele saiu da lista; escolha outro.", new object?[] { why });
             return new(text.ToString(), session, FriendlyError(error));
         }

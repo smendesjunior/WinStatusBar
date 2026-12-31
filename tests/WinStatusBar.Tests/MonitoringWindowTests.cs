@@ -56,14 +56,14 @@ public sealed class MonitoringWindowTests
         int end = loop.IndexOf("if (s.LocalEnabled &&", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         string block = loop[start..end];
-        int schedule = block.IndexOf("_ = Task.Run(async () =>", StringComparison.Ordinal);
+        int schedule = block.IndexOf("_ = _workers.Run(async ct =>", StringComparison.Ordinal);
         Assert.True(schedule > 0);
         Assert.Contains("_temperatureGate.Wait(0)", block[..schedule]);
         Assert.DoesNotContain("await ", block[..schedule]);
         Assert.DoesNotContain("LastTemperature = null", block);
         Assert.Contains("await temperatures.SampleAsync(adapter, ct)", block[schedule..]);
         Assert.Contains("finally { _temperatureGate.Release(); }", block);
-        string publish = block[block.IndexOf("_ui.TryEnqueue(", StringComparison.Ordinal)..];
+        string publish = block[block.IndexOf("_temperatureUpdates.Post(", StringComparison.Ordinal)..];
         Assert.Contains("ct.IsCancellationRequested", publish);
         Assert.Contains("version != Volatile.Read(ref _temperatureVersion)", publish);
         Assert.Contains("!_settings.Current.ShowTemperatures", publish);

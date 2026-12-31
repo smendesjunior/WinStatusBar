@@ -86,6 +86,13 @@ public sealed partial class SettingsWindow
             _hwAuthorizeButton.Visibility = Visibility.Visible;
             return;
         }
+        if (hw.Degraded)
+        {
+            _hwStatus.Text = "LibreHardwareMonitor · " + Localization.T("Indisponível");
+            _hwDetail.Text = Localization.T("Fonte: Windows") + "\n" + driver;
+            _hwAuthorizeButton.Visibility = Visibility.Visible;
+            return;
+        }
         if (hw.Starting)
         {
             _hwStatus.Text = Localization.T("Iniciando o LibreHardwareMonitor…");

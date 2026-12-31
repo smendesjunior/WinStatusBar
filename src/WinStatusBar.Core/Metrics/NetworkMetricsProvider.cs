@@ -26,23 +26,24 @@ public sealed class NetworkMetricsProvider : ISystemMetricsProvider<NetworkSampl
 
     public NetworkMetricsProvider() { _clock.Start(); Sample(); }
 
-    public NetworkSample Sample()
+    public NetworkSample Sample() => Sample(ReadTable(), _clock.Elapsed.TotalSeconds);
+
+    internal NetworkSample Sample(IReadOnlyList<Row> rows, double now)
     {
-        var rows = ReadTable();
-        double now = _clock.Elapsed.TotalSeconds;
         double dt = now - _lastTime;
         var selected = Select(rows, ManualInterface).ToList();
 
-        double up = 0, down = 0; bool valid = _last.Count > 0 && dt > 0.05;
+        double up = 0, down = 0; bool valid = selected.Count > 0 && selected.Count == _last.Count && dt > 0.05;
         var seen = new HashSet<ulong>();
         foreach (var r in selected)
         {
             seen.Add(r.Info.Luid);
-            if (_last.TryGetValue(r.Info.Luid, out var prev))
+            if (_last.TryGetValue(r.Info.Luid, out var prev) && r.InOctets >= prev.inOct && r.OutOctets >= prev.outOct)
             {
                 down += Delta(prev.inOct, r.InOctets);
                 up += Delta(prev.outOct, r.OutOctets);
             }
+            else valid = false;
             _last[r.Info.Luid] = (r.InOctets, r.OutOctets);
         }
         foreach (var key in _last.Keys.Where(k => !seen.Contains(k)).ToList()) _last.Remove(key);

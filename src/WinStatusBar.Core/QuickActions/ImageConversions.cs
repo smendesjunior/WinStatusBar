@@ -26,38 +26,64 @@ public static partial class PdfImageActions
     }
 
     private static Task JoinImagesAsync(ActionRun run, Outputs outputs)
-        => outputs.AddAsync(run.Target.Files[0], "imagens", ".pdf", stream => MakePdfAsync(run.Target.Files, stream, run.Token));
+        => outputs.AddAsync(run.Target.Files[0], "imagens", ".pdf", stream => MakePdfAsync(run.Target.Files, stream, run, outputs));
 
     private static async Task ImagesToPdfAsync(ActionRun run, Outputs outputs)
     {
         foreach (string path in run.Target.Files)
-            await outputs.AddAsync(path, "", ".pdf", stream => MakePdfAsync([path], stream, run.Token));
+            await outputs.AddAsync(path, "", ".pdf", stream => MakePdfAsync([path], stream, run, outputs));
     }
 
-    private static async Task MakePdfAsync(string[] paths, Stream output, CancellationToken ct)
+    private static (double Width, double Height) Paper(string option, double w, double h)
     {
+        static bool Millimeters(string value, out double mm) => double.TryParse(value.Trim().Replace(',', '.'),
+            System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out mm)
+            && mm is >= 1 and <= 5080;
+        string paper = option.Trim().ToUpperInvariant();
+        if (paper is "" or "ORIGINAL")
+        {
+            double scale = Math.Min(1, 14400 / Math.Max(w, h));
+            return (w * scale, h * scale);
+        }
+        if (paper is "A4" or "A3")
+        {
+            (double a, double b) = paper == "A4" ? (210, 297) : (297, 420);
+            return w > h ? (b * 72 / 25.4, a * 72 / 25.4) : (a * 72 / 25.4, b * 72 / 25.4);
+        }
+        if (paper.Replace("MM", "").Split(['X', '×']) is [var first, var second]
+            && Millimeters(first, out double x) && Millimeters(second, out double y))
+            return (x * 72 / 25.4, y * 72 / 25.4);
+        throw new ArgumentException("Indique Original, A4, A3 ou largura x altura em milímetros (1 a 5080).");
+    }
+
+    private static async Task MakePdfAsync(string[] paths, Stream output, ActionRun run, Outputs outputs)
+    {
+        var ct = run.Token;
         using var result = new PdfDocument();
         foreach (string path in paths)
         {
             ct.ThrowIfCancellationRequested();
             // Normaliza a orientação EXIF e os formatos que o PDFsharp não lê diretamente.
             using var encoded = new MemoryStream();
-            await EncodeAsync(path, ImageTask.Pdf, 0, encoded, ct);
+            var dpi = await EncodeAsync(path, ImageTask.Pdf, 0, encoded, ct);
             encoded.Position = 0;
             using var image = XImage.FromStream(encoded);
             var page = result.AddPage();
-            double scale = Math.Min(0.75, 14400d / Math.Max(image.PixelWidth, image.PixelHeight));
-            double w = image.PixelWidth * scale, h = image.PixelHeight * scale;
+            double originalWidth = 72d * image.PixelWidth / dpi.X, originalHeight = 72d * image.PixelHeight / dpi.Y;
+            var (w, h) = Paper(run.Input, originalWidth, originalHeight);
+            double fit = Math.Min(w / originalWidth, h / originalHeight);
+            double drawnWidth = originalWidth * fit, drawnHeight = originalHeight * fit;
+            outputs.Notice($"{Path.GetFileName(path)} · {w * 25.4 / 72:F1} × {h * 25.4 / 72:F1} mm · {dpi.X:F0} × {dpi.Y:F0} dpi");
             page.Width = XUnit.FromPoint(w);
             page.Height = XUnit.FromPoint(h);
             using var graphics = XGraphics.FromPdfPage(page);
-            graphics.DrawImage(image, 0, 0, w, h);
+            graphics.DrawImage(image, (w - drawnWidth) / 2, (h - drawnHeight) / 2, drawnWidth, drawnHeight);
         }
         ct.ThrowIfCancellationRequested();
         await result.SaveAsync(output, false);
     }
 
-    private static async Task EncodeAsync(string path, ImageTask task, uint side, Stream output, CancellationToken ct)
+    private static async Task<(double X, double Y)> EncodeAsync(string path, ImageTask task, uint side, Stream output, CancellationToken ct)
     {
         var file = await StorageFile.GetFileFromPathAsync(path).AsTask(ct);
         using var source = await file.OpenReadAsync().AsTask(ct);
@@ -76,6 +102,9 @@ public static partial class PdfImageActions
             throw new InvalidOperationException("A imagem excede 64 megapixels. Redimensione-a antes de converter.");
         using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied, transform,
             ExifOrientationMode.RespectExifOrientation, ColorManagementMode.ColorManageToSRgb).AsTask(ct);
+        static double Dpi(double value) => value is >= 1 and <= 65535 ? value : 96;
+        double dpiX = Dpi(decoder.DpiX), dpiY = Dpi(decoder.DpiY);
+        if (decoder.OrientedPixelWidth != width) (dpiX, dpiY) = (dpiY, dpiX);
         bool jpeg = task is ImageTask.Jpeg or ImageTask.Compress
             || task == ImageTask.Pdf && decoder.DecoderInformation.CodecId == BitmapDecoder.JpegDecoderId;
         using var bytes = new InMemoryRandomAccessStream();
@@ -94,12 +123,14 @@ public static partial class PdfImageActions
                 for (int j = i; j < i + 3; j++) pixels[j] = (byte)Math.Min(255, pixels[j] + white);
                 pixels[i + 3] = 255;
             }
-            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, 96, 96, pixels);
+            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)bitmap.PixelWidth, (uint)bitmap.PixelHeight, dpiX, dpiY, pixels);
             await encoder.FlushAsync().AsTask(ct);
         }
         else
         {
             var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, bytes).AsTask(ct);
+            bitmap.DpiX = dpiX;
+            bitmap.DpiY = dpiY;
             encoder.SetSoftwareBitmap(bitmap);
             if (task == ImageTask.Crop) encoder.BitmapTransform.Bounds = ContentArea(bitmap, ct);
             await encoder.FlushAsync().AsTask(ct);
@@ -107,6 +138,7 @@ public static partial class PdfImageActions
         bytes.Seek(0);
         using var read = bytes.AsStreamForRead();
         await read.CopyToAsync(output, ct);
+        return (dpiX, dpiY);
     }
 
     private static byte[] Pixels(SoftwareBitmap bitmap)

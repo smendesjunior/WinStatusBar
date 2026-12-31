@@ -44,9 +44,11 @@ public sealed class LocalAiProvider : IAgentActivityProvider, IDisposable
         ["cmd"] = global::WinStatusBar.Core.LocalizedText.T("Prompt de Comando"), ["curl"] = "curl", ["dotnet"] = ".NET", ["java"] = "Java", ["msedgewebview2"] = "WebView2",
     };
 
-    private readonly Dictionary<uint, double> _lastCpu = new();
+    private readonly Dictionary<uint, (ulong Created, double Cpu)> _lastCpu = new();
+    private string? _identity;
+    private uint _selectedPid;
     private readonly Lock _gate = new();
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(2) };
+    private readonly HttpClient _http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(2) };
     private DateTime _lastPoll = DateTime.UtcNow;
     private DateTime _lastBusy = DateTime.MinValue;
     private DateTime _lastModelQuery = DateTime.MinValue;
@@ -89,58 +91,95 @@ public sealed class LocalAiProvider : IAgentActivityProvider, IDisposable
     {
         var now = DateTime.UtcNow;
         if (ServerDisplay is null && now - _lastEmptyScan < IdleScan) return;
+        PollSnapshot(SystemSnapshot.ReadProcesses().Values, now, gpuForPids, SystemSnapshot.ProcessTimes,
+            SystemSnapshot.ImagePath, SystemSnapshot.ReadTcp, QueryOllamaModels);
+    }
+
+    private void Reset()
+    {
+        lock (_gate) _session = null;
+        _lastModelQuery = _lastBusy = DateTime.MinValue;
+        _identity = ServerDisplay = ServerImagePath = _model = null;
+        LastGpu = LastCpuCores = null;
+        _loadedModels = 0;
+        _selectedPid = 0;
+        _clients = [];
+    }
+
+    internal void PollSnapshot(IEnumerable<ProcInfo> processes, DateTime now, Func<HashSet<uint>, double?>? gpuForPids,
+        Func<uint, (ulong Created, double Cpu)?> times, Func<uint, string?> image, Func<IReadOnlyList<TcpConn>> readTcp,
+        Func<int, (string? Model, int Count)> query)
+    {
         double dt = Math.Max(0.2, (now - _lastPoll).TotalSeconds);
         _lastPoll = now;
-
-        var snapshot = SystemSnapshot.Capture(includeTcp: false);
-        var (kind, serverPids) = FindServer(snapshot.Processes.Values, ExtraProcessNames);
-        if (kind is null)
+        var list = processes.ToList();
+        var servers = FindServers(list, ExtraProcessNames).ToList();
+        if (servers.Count == 0)
         {
             _lastEmptyScan = now;
-            bool had;
-            lock (_gate) { had = _session is not null; _session = null; }
-            _lastCpu.Clear(); ServerDisplay = null;
+            bool had = _identity is not null;
+            _lastCpu.Clear();
+            Reset();
             if (had) SessionsChanged?.Invoke(this, EventArgs.Empty);
             return;
         }
-        ServerDisplay = kind.Display;
-        // Ícone: executável principal do servidor (não o runner filho)
-        ServerImagePath ??= serverPids
-            .OrderByDescending(p => snapshot.Processes.TryGetValue(p, out var pi) && kind.ProcessNames.Contains(pi.Name, StringComparer.OrdinalIgnoreCase))
-            .Select(SystemSnapshot.ImagePath).FirstOrDefault(p => p is not null);
 
-        // CPU (núcleos) dos processos do servidor desde a última amostra
-        double cores = 0;
-        foreach (var pid in serverPids)
+        // Amostra todos, inclusive os ociosos, para detectar uma mudança de servidor já no próximo ciclo.
+        var current = new HashSet<uint>();
+        var candidates = servers.Select(server =>
         {
-            var secs = SystemSnapshot.CpuSeconds(pid);
-            if (secs is null) continue;
-            if (_lastCpu.TryGetValue(pid, out var prev) && secs >= prev) cores += (secs.Value - prev) / dt;
-            _lastCpu[pid] = secs.Value;
-        }
-        foreach (var gone in _lastCpu.Keys.Where(p => !serverPids.Contains(p)).ToList()) _lastCpu.Remove(gone);
-        double? gpu = gpuForPids?.Invoke(serverPids);
+            double cpu = 0;
+            foreach (var pid in server.Pids)
+            {
+                if (times(pid) is not { } sample) continue;
+                current.Add(pid);
+                if (_lastCpu.TryGetValue(pid, out var old) && old.Created == sample.Created && sample.Cpu >= old.Cpu)
+                    cpu += (sample.Cpu - old.Cpu) / dt;
+                _lastCpu[pid] = sample;
+            }
+            var usage = gpuForPids?.Invoke(server.Pids);
+            return (server, cpu, usage, active: IsBusy(usage, cpu, GpuThreshold, CpuCoresThreshold));
+        }).ToList();
+        foreach (var gone in _lastCpu.Keys.Where(p => !current.Contains(p)).ToList()) _lastCpu.Remove(gone);
+
+        var selected = candidates.OrderByDescending(c => c.active)
+            .ThenByDescending(c => c.server.Root == _selectedPid && now - _lastBusy <= Hysteresis)
+            .ThenByDescending(c => c.usage ?? 0).ThenByDescending(c => c.cpu).First();
+        var (kind, root, serverPids) = selected.server;
+        double cores = selected.cpu;
+        double? gpu = selected.usage;
+        var tcp = readTcp();
+        var ports = ListeningPorts(tcp, [root]).ToArray();
+        int? port = kind.DefaultPort is { } preferred && (ports.Contains(preferred) ||
+            tcp.Any(c => c.Pid == root && c.Established && c.Loopback && c.LocalPort == preferred))
+            ? preferred : ports.Length == 1 ? ports[0] : null;
+        string identity = $"local:{kind.Display}:{root}:{_lastCpu.GetValueOrDefault(root).Created}:{port}";
+        bool switched = _identity != identity;
+        if (switched) Reset();
+        _identity = identity;
+        _selectedPid = root;
+        ServerDisplay = kind.Display;
+        ServerImagePath ??= image(root);
         LastGpu = gpu; LastCpuCores = cores;
 
-        bool busyNow = IsBusy(gpu, cores, GpuThreshold, CpuCoresThreshold);
+        bool busyNow = selected.active;
         bool wasRunning = now - _lastBusy <= Hysteresis;
         if (busyNow && !wasRunning) _clients = new(); // nova geração: não herda o cliente da anterior
         if (busyNow) _lastBusy = now;
         bool running = now - _lastBusy <= Hysteresis;
 
         // Modelo carregado (Ollama) — consulta leve, só no localhost, no máximo a cada 5 s ou quando começa a gerar
-        if (kind.OllamaApi && (busyNow && (_model is null || now - _lastModelQuery > TimeSpan.FromSeconds(5)) || now - _lastModelQuery > TimeSpan.FromSeconds(30)))
+        if (kind.OllamaApi && port is { } endpoint &&
+            (busyNow && (_model is null || now - _lastModelQuery > TimeSpan.FromSeconds(5)) || now - _lastModelQuery > TimeSpan.FromSeconds(30)))
         {
             _lastModelQuery = now;
-            var port = ListeningPorts(SystemSnapshot.ReadTcp(), serverPids).DefaultIfEmpty(kind.DefaultPort ?? 11434).First();
-            (_model, _loadedModels) = QueryOllamaModels(port);
+            (_model, _loadedModels) = query(endpoint);
         }
 
-        // Cliente: somente enquanto há geração (tabela TCP é lida apenas nesse momento)
+        // Atribui clientes somente durante a geração, com a mesma tabela usada para identificar o servidor.
         if (busyNow)
         {
-            var tcp = SystemSnapshot.ReadTcp();
-            var full = new SystemSnapshot { Processes = snapshot.Processes, Connections = tcp };
+            var full = new SystemSnapshot { Processes = list.ToDictionary(p => p.Pid), Connections = tcp };
             var clients = ResolveClients(full, serverPids, (uint)Environment.ProcessId);
             if (clients.Count > 0) _clients = clients;
         }
@@ -148,9 +187,10 @@ public sealed class LocalAiProvider : IAgentActivityProvider, IDisposable
         bool changed;
         lock (_gate)
         {
-            var s = _session ??= new AgentSession { Kind = AgentKind.Local, Id = "local:" + kind.Display, StartedAt = DateTimeOffset.Now };
+            var s = _session ??= new AgentSession { Kind = AgentKind.Local, Id = identity, StartedAt = DateTimeOffset.Now };
             var prevState = s.State;
             var prevCaption = s.Caption;
+            var prevModel = s.Model;
             s.Title = _model is not null ? $"{kind.Display} · {_model}" : kind.Display;
             s.Model = _model;
             if (running)
@@ -169,7 +209,7 @@ public sealed class LocalAiProvider : IAgentActivityProvider, IDisposable
                 if (s.State == AgentState.Unknown) s.Caption = "Atividade não observada · conclusão não confirmada";
                 if (s.State == AgentState.Idle) s.Caption = _loadedModels > 0 ? global::WinStatusBar.Core.LocalizedText.F("{0} modelo(s) carregado(s) na memória", new object?[] {_loadedModels}) : global::WinStatusBar.Core.LocalizedText.T("Servidor local ativo, sem modelo carregado");
             }
-            changed = prevState != s.State || prevCaption != s.Caption;
+            changed = switched || prevState != s.State || prevCaption != s.Caption || prevModel != s.Model;
         }
         if (changed) SessionsChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -194,19 +234,31 @@ public sealed class LocalAiProvider : IAgentActivityProvider, IDisposable
 
     internal static (LocalServerKind? kind, HashSet<uint> pids) FindServer(IEnumerable<ProcInfo> processes, IReadOnlyList<string> extra)
     {
-        var list = processes.ToList();
-        foreach (var k in KnownServers)
-        {
-            var pids = list.Where(p => k.ProcessNames.Contains(p.Name, StringComparer.OrdinalIgnoreCase)).Select(p => p.Pid).ToHashSet();
-            if (pids.Count > 0) return (k, WithDescendants(list, pids));
-        }
+        var first = FindServers(processes.ToList(), extra).FirstOrDefault();
+        return (first.Kind, first.Pids ?? []);
+    }
+
+    private static IEnumerable<(LocalServerKind Kind, uint Root, HashSet<uint> Pids)> FindServers(
+        List<ProcInfo> list, IReadOnlyList<string> extra)
+    {
+        var kinds = KnownServers.ToList();
         foreach (var name in extra.Where(n => !string.IsNullOrWhiteSpace(n)))
         {
             string n = name.Trim().EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name.Trim()[..^4] : name.Trim();
-            var pids = list.Where(p => p.Name.Equals(n, StringComparison.OrdinalIgnoreCase)).Select(p => p.Pid).ToHashSet();
-            if (pids.Count > 0) return (new LocalServerKind(n, [n], null, false), WithDescendants(list, pids));
+            kinds.Add(new LocalServerKind(n, [n], null, false));
         }
-        return (null, new HashSet<uint>());
+        var taken = new HashSet<uint>();
+        foreach (var kind in kinds)
+        {
+            var roots = list.Where(p => kind.ProcessNames.Contains(p.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+            foreach (var root in roots.OrderBy(p => roots.Any(r => r.Pid == p.ParentPid)).ThenBy(p => p.Pid))
+            {
+                if (taken.Contains(root.Pid)) continue;
+                var pids = WithDescendants(list, [root.Pid]);
+                taken.UnionWith(pids);
+                yield return (kind, root.Pid, pids);
+            }
+        }
     }
 
     /// <summary>

@@ -16,10 +16,11 @@ internal static class InlinePrompt
     /// fechar o menu devolvem false. Sem Panel por cima (caso que não deveria acontecer), devolve false sem perguntar.
     /// </summary>
     public static Task<bool> AskAsync(FrameworkElement anchor, string title, string? message, string primary,
-        string cancel = "Cancelar", FrameworkElement? input = null, double maxWidth = 380)
+        string cancel = "Cancelar", FrameworkElement? input = null, double maxWidth = 380,
+        CancellationToken cancellationToken = default)
     {
         var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (anchor.Parent is not Panel parent || parent.Children.IndexOf(anchor) is int at && at < 0) { done.SetResult(false); return done.Task; }
+        if (cancellationToken.IsCancellationRequested || anchor.Parent is not Panel parent || parent.Children.IndexOf(anchor) is int at && at < 0) { done.SetResult(false); return done.Task; }
         var ask = new StackPanel { Spacing = 6, MaxWidth = maxWidth, HorizontalAlignment = HorizontalAlignment.Left };
         var release = ApiResumeInline.Hold(ask);
         ask.Children.Add(new TextBlock
@@ -40,13 +41,14 @@ internal static class InlinePrompt
         row.Children.Add(ok); row.Children.Add(no);
         ask.Children.Add(row);
 
+        CancellationTokenRegistration registration = default;
         void Finish(bool answer)
         {
-            if (done.Task.IsCompleted) return;
+            if (!done.TrySetResult(answer)) return;
+            registration.Unregister();
+            release();
             int i = parent.Children.IndexOf(ask);
             if (i >= 0) parent.Children[i] = anchor;
-            release();
-            done.TrySetResult(answer);
         }
         ok.Click += (_, _) => Finish(true);
         no.Click += (_, _) => Finish(false);
@@ -56,8 +58,14 @@ internal static class InlinePrompt
             else if (e.Key == VirtualKey.Enter && input is TextBox) { e.Handled = true; Finish(true); }
         };
         // Menu fechado com a pergunta aberta: vale como cancelar.
-        ask.Unloaded += (_, _) => done.TrySetResult(false);
+        ask.Unloaded += (_, _) => { registration.Unregister(); done.TrySetResult(false); };
         parent.Children[at] = ask;
+        // O popup de pasta continua carregado quando oculto. Restaura a pesquisa na própria thread da janela.
+        registration = cancellationToken.Register(() =>
+        {
+            if (ask.DispatcherQueue.HasThreadAccess) Finish(false);
+            else ask.DispatcherQueue.TryEnqueue(() => Finish(false));
+        });
         ask.Loaded += (_, _) => { if (input is Control c) c.Focus(FocusState.Programmatic); else ok.Focus(FocusState.Programmatic); };
         return done.Task;
     }

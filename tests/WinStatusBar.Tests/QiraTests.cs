@@ -1,9 +1,10 @@
-﻿using WinStatusBar.Core.Ai;
+using WinStatusBar.Core.Ai;
 using WinStatusBar.Core.Settings;
 using Xunit;
 
 namespace WinStatusBar.Tests;
 
+[Collection("ChatMedia")]
 public class QiraTests
 {
     [Fact]
@@ -92,9 +93,19 @@ public class QiraTests
         var acc = new QiraBridge.Accumulator();
         acc.Add(new QiraBridge.Chunk("in_progress", "tool", "Gerando imagens…", []));
         Assert.Equal("Gerando imagens…", acc.ToolStatus);
-        string direct = """{"code":200,"mediaItems":[{"uri":"C:\\Users\\x\\Lenovo Qira\\Img\\PC_1.png","fileName":"PC_1.png","mimetype":"image/png"}]}""";
-        Assert.True(acc.Add(new QiraBridge.Chunk("complete", "user_direct", direct, [])));
-        Assert.Contains("![PC_1.png](file:///C:/Users/x/Lenovo%20Qira/Img/PC_1.png)", acc.Text);
+        string previous = GeneratedImage.MediaFolder;
+        var folder = Directory.CreateTempSubdirectory("wsb-qira-");
+        GeneratedImage.MediaFolder = folder.FullName;
+        try
+        {
+            string file = Path.Combine(folder.FullName, "Qira 1.png");
+            File.WriteAllBytes(file, ChatMediaTests.Sample());
+            string direct = System.Text.Json.JsonSerializer.Serialize(new { code = 200, mediaItems = new[] { new { uri = file, mimetype = "image/png" } } });
+            Assert.True(acc.Add(new QiraBridge.Chunk("complete", "user_direct", direct, [])));
+            Assert.Contains("](wsb-media:qira-", acc.Text);
+            Assert.DoesNotContain("file:", acc.Text);
+        }
+        finally { GeneratedImage.MediaFolder = previous; folder.Delete(true); }
         Assert.Empty(acc.OtherTypes);
     }
 

@@ -13,7 +13,7 @@ namespace WinStatusBar.Core.Ai.Codex;
 public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, IDisposable
 {
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new();
-    private readonly ConcurrentDictionary<string, long> _offsets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, JsonlCursor> _offsets = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _dirty = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _titles = new();
     private readonly Lock _gate = new();
@@ -120,6 +120,17 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
     public int AdoptQuotaStops(IReadOnlyList<QuotaStop> stops, DateTimeOffset now)
     {
         int adopted = 0;
+        var cursors = new Dictionary<string, JsonlCursor>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stop in stops)
+        {
+            if (stop.RolloutOffset <= 0 || _offsets.ContainsKey(stop.RolloutPath)) continue;
+            try
+            {
+                using var file = new FileStream(stop.RolloutPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                cursors[stop.RolloutPath] = new(JsonlPosition.Capture(file, stop.RolloutOffset));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
         lock (_gate)
         {
             foreach (var stop in stops)
@@ -139,7 +150,7 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
                 s.LastActivity = stop.StoppedAt; s.LastStateEvent = stop.StoppedAt;
                 s.ProjectDir ??= stop.Cwd; s.Model ??= stop.Model; s.TranscriptPath ??= stop.RolloutPath;
                 _sessions[stop.ThreadId] = s;
-                if (stop.RolloutOffset > 0) _offsets.TryAdd(stop.RolloutPath, stop.RolloutOffset);
+                if (cursors.TryGetValue(stop.RolloutPath, out var cursor)) _offsets.TryAdd(stop.RolloutPath, cursor);
                 adopted++;
             }
         }
@@ -194,6 +205,7 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
             };
             _watcher.Changed += OnRolloutEvent;
             _watcher.Created += OnRolloutEvent;
+            _watcher.Deleted += OnRolloutEvent;
             _watcher.Renamed += OnRolloutEvent;
             _watcher.Error += (_, _) => Reconcile(force: true); // avisos perdidos: confere mesmo com a tela apagada
             _watcher.EnableRaisingEvents = true;
@@ -321,6 +333,7 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
 
     private void OnRolloutEvent(object sender, FileSystemEventArgs e)
     {
+        if (e is RenamedEventArgs renamed) _dirty[renamed.OldFullPath] = 0;
         _dirty[e.FullPath] = 0;
         // Fixed periodic drain avoids starvation during continuous writes.
     }
@@ -371,9 +384,19 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
         {
             // Tamanho e data lidos de cada arquivo, não da listagem da pasta: com o registro ainda aberto pelo Codex,
             // a listagem devolve o tamanho e a data antigos (conferido em 11/11/2026) e a conversa pararia de atualizar.
+            var missing = _offsets.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var path in Directory.EnumerateFiles(Path.Combine(Home, "sessions"), "*.jsonl", SearchOption.AllDirectories))
-                if (_offsets.ContainsKey(path) || File.GetLastWriteTimeUtc(path) > DateTime.UtcNow.AddHours(-12))
-                    if (!_offsets.TryGetValue(path, out var offset) || new FileInfo(path).Length != offset) _dirty[path] = 0;
+            {
+                missing.Remove(path);
+                if (_offsets.TryGetValue(path, out var cursor) && cursor.Position is { } position)
+                {
+                    long offset = position.Offset;
+                    if (force || new FileInfo(path).Length != offset || File.GetLastWriteTimeUtc(path) != position.WriteUtc)
+                        _dirty[path] = 0;
+                }
+                else if (File.GetLastWriteTimeUtc(path) > DateTime.UtcNow.AddHours(-12)) _dirty[path] = 0;
+            }
+            foreach (string path in missing) _dirty[path] = 0;
             if (LoadTitles(onlyIfChanged: true)) Raise();
         }
         catch (IOException) { }
@@ -387,13 +410,17 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
         if (!Enabled || Interlocked.Exchange(ref _processingDirty, 1) != 0) return;
         try
         {
-        bool changed = false;
-        foreach (var path in _dirty.Keys.ToList())
-        {
-            _dirty.TryRemove(path, out _);
-            changed |= ReadFile(path, initial: false);
+            bool changed = false;
+            foreach (var path in _dirty.Keys.ToList())
+            {
+                _dirty.TryRemove(path, out _);
+                changed |= ReadFile(path, initial: false);
+            }
+            if (changed) Raise();
         }
-        if (changed) Raise();
+        catch (Exception ex)
+        {
+            Diagnostic?.Invoke($"Codex: falha ao atualizar registros ({ex.GetType().Name}).");
         }
         finally { Volatile.Write(ref _processingDirty, 0); }
     }
@@ -403,6 +430,15 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
         lock (_readGate) return ReadFileSerial(path, initial);
     }
 
+    private bool ForgetRollout(string path, string id)
+    {
+        _offsets.TryRemove(path, out _);
+        lock (_gate)
+            return _sessions.TryGetValue(id, out var session)
+                && string.Equals(session.TranscriptPath, path, StringComparison.OrdinalIgnoreCase)
+                && _sessions.TryRemove(id, out _);
+    }
+
     private bool ReadFileSerial(string path, bool initial)
     {
         string? id = CodexParsers.ThreadIdFromRolloutPath(path);
@@ -410,54 +446,55 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            long length = fs.Length;
-            long offset = _offsets.GetValueOrDefault(path, -1);
-            if (offset < 0 || offset > length) offset = 0;
-            if (offset == length) return false;
+            if (fs.Length == 0) return ForgetRollout(path, id);
+            if (!_offsets.TryGetValue(path, out var cursor) || cursor.Position?.Matches(fs) != true)
+                cursor = new JsonlCursor();
+            if (cursor.Position?.Offset == fs.Length) return false;
+
             AgentSession session;
             lock (_gate)
             {
-                if (offset == 0) _sessions[id] = new AgentSession { Kind = AgentKind.Codex, Id = id, State = AgentState.Unknown, ObservationSource = "Registro local do Codex" };
-                session = _sessions.GetOrAdd(id, key => new AgentSession { Kind = AgentKind.Codex, Id = key, State = AgentState.Unknown });
+                if (cursor.Position is null || !_sessions.TryGetValue(id, out var previous)
+                    || !string.Equals(previous.TranscriptPath, path, StringComparison.OrdinalIgnoreCase))
+                {
+                    cursor = new JsonlCursor();
+                    _sessions[id] = session = new AgentSession { Kind = AgentKind.Codex, Id = id, State = AgentState.Unknown,
+                        ObservationSource = "Registro local do Codex", TranscriptPath = path };
+                }
+                else session = previous;
             }
             var previousState = session.State;
             var previousProgress = session.ProgressPercent;
-            session.TranscriptPath = path;
-            fs.Seek(offset, SeekOrigin.Begin);
-            // Replay complete newline-terminated records. Offset advances only after successful application.
             QuotaSnapshot? quota = null;
-            var block = new byte[65536];
-            using var pendingLine = new MemoryStream();
-            long consumed = offset, position = offset;
-            int bytes;
-            while (position < length && (bytes = fs.Read(block, 0, (int)Math.Min(block.Length, length - position))) > 0)
+            int skipped = 0;
+            Action invalid = () => skipped++;
+            cursor.Read(fs, bytes =>
             {
-                int start = 0;
-                for (int i = 0; i < bytes; i++)
+                try
                 {
-                    if (block[i] != (byte)'\n') continue;
-                    pendingLine.Write(block, start, i - start);
-                    string line = Encoding.UTF8.GetString(pendingLine.GetBuffer(), 0, (int)pendingLine.Length).TrimEnd('\r');
+                    string line = Encoding.UTF8.GetString(bytes.Span);
                     lock (_gate)
                     {
-                        var q = CodexParsers.ApplyRolloutLine(session, line);
+                        var q = CodexParsers.ApplyRolloutLine(session, line, invalid);
                         if (q is not null) quota = q.WithDetailsFrom(quota);
                     }
-                    pendingLine.SetLength(0);
-                    consumed = position + i + 1;
-                    start = i + 1;
                 }
-                pendingLine.Write(block, start, bytes - start);
-                position += bytes;
-            }
-            _offsets[path] = consumed;
+                catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException
+                    or FormatException or ArgumentException or OverflowException)
+                {
+                    skipped++;
+                }
+            }, invalid);
+            _offsets[path] = cursor;
             lock (_gate) if (_titles.TryGetValue(id, out var title)) session.Title = title;
-            if (quota is not null) ApplyQuota(quota, official: false, DateTimeOffset.Now); // mantém resets/créditos vindos da consulta oficial
-            if (previousState != session.State) Diagnostic?.Invoke($"Codex estado: sessão={id} turno={session.TurnId} {previousState} -> {session.State}; offset={consumed}; fonte=rollout");
+            if (quota is not null) ApplyQuota(quota, official: false, DateTimeOffset.Now);
+            if (skipped > 0) Diagnostic?.Invoke($"Codex: {skipped} linha(s) inválida(s) ou grandes demais ignorada(s).");
+            if (previousState != session.State) Diagnostic?.Invoke($"Codex estado: sessão={id} turno={session.TurnId} {previousState} -> {session.State}; offset={cursor.CompleteOffset}; fonte=rollout");
             if (previousProgress != session.ProgressPercent) Diagnostic?.Invoke($"Codex progresso: sessão={id} turno={session.TurnId} valor={session.ProgressPercent:0.#}; base={session.ProgressBasis}");
             return true;
         }
-        catch (IOException) { return false; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return ForgetRollout(path, id); }
+        catch (IOException) { _offsets.TryRemove(path, out _); return false; }
         catch (UnauthorizedAccessException) { return false; }
     }
 
@@ -504,7 +541,8 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
                 // Turno órfão: aberto por uma barra anterior, cujo servidor do Codex fechou junto com ela (fechar ou atualizar),
                 // ou por um `codex exec` cujo processo já terminou sem gravar o fim do turno.
                 // Sem isso, a tarefa aparece como "Executando" para sempre. Silêncio sozinho não encerra tarefas do app Codex.
-                if (s.State.IsActive() && ((s.Originator == "winstatusbar" && s.LastActivity < _since) || orphanExec.Contains(s.Id)))
+                if (s.State.IsActive() && ((s.Originator == "winstatusbar" && s.TurnTrigger != "exec" && s.LastActivity < _since)
+                    || orphanExec.Contains(new ExecCandidate(s, s.TurnId, s.StartedAt, s.LastActivity, s.LastStateEvent))))
                 {
                     s.State = AgentState.Interrupted; s.ExecutionEnded = true; s.ObservationStale = false; s.Caption = "Execução interrompida"; changed = true;
                     Diagnostic?.Invoke($"Codex estado: sessão={s.Id} turno={s.TurnId} órfão ({s.Originator}) -> Interrupted");
@@ -520,36 +558,65 @@ public sealed class CodexProvider : IAiQuotaProvider, IAgentActivityProvider, ID
         return changed;
     }
 
-    /// <summary>Início dos processos `codex exec` vivos (null = consulta indisponível). Substituível nos testes.</summary>
-    internal Func<IReadOnlyList<DateTimeOffset>?> ExecProcessStarts { get; set; } = CodexExecProcesses.StartTimes;
-    private IReadOnlyList<DateTimeOffset>? _execStarts;
-    private DateTimeOffset _execStartsAt = DateTimeOffset.MinValue;
+    internal Func<IReadOnlyList<CodexExecProcesses.Run>?> ExecProcesses { get; set; } = CodexExecProcesses.Snapshot;
+    internal Func<IReadOnlyList<DateTimeOffset>?> ExecProcessStarts
+    {
+        set => ExecProcesses = () => value()?.Select(t => new CodexExecProcesses.Run(0, t, null)).ToArray();
+    }
+    private readonly Lock _processGate = new();
+    private readonly Dictionary<string, (AgentSession Session, string? Turn, DateTimeOffset? Start, CodexExecProcesses.Run Run)> _owners = new();
+    private IReadOnlyList<CodexExecProcesses.Run>? _runs;
+    private DateTimeOffset _runsAt = DateTimeOffset.MinValue;
+    private readonly record struct ExecCandidate(AgentSession Session, string? Turn, DateTimeOffset? Started,
+        DateTimeOffset Activity, DateTimeOffset StateEvent);
 
     /// <summary>Conversa do usuário (listada pelo detector) parada pela cota enquanto o bloqueio dura: não envelhece nem some.
     /// O bloqueio vale até a conta confirmar a liberação, mesmo que uma janela em 100 % já tenha vencido.</summary>
     private bool Held(AgentSession s, DateTimeOffset now) =>
         s.UserQuotaStop && s.StopReason == CodexParsers.UsageLimitExceeded && (Quota?.IsBlocked(now) == true || _lastOfficialBlocked == true);
 
-    /// <summary>
-    /// Sessões do `codex exec` ainda marcadas como ativas, em silêncio há mais de 2 min, sem nenhum processo
-    /// `codex exec` que possa ser o dono delas (iniciado até 30 s depois do turno). A consulta de processos
-    /// roda fora da trava e só quando há candidatas, no máximo a cada 20 s.
-    /// </summary>
-    private HashSet<string> FindOrphanExecSessions(DateTimeOffset now)
+    /// <summary>Consulta o WMI fora da trava. Um processo sem identificação inequívoca deixa
+    /// a observação incerta. A aplicação só vale para a mesma instância, turno e atividade.</summary>
+    private HashSet<ExecCandidate> FindOrphanExecSessions(DateTimeOffset now)
     {
-        List<(string Id, DateTimeOffset Start)> candidates;
+        List<ExecCandidate> candidates;
         lock (_gate)
             candidates = _sessions.Values
                 .Where(s => s.State.IsActive() && (s.Originator == "codex_exec" || s.TurnTrigger == "exec") && now - s.LastActivity > TimeSpan.FromMinutes(2))
-                .Select(s => (s.Id, s.StartedAt ?? s.LastActivity)).ToList();
-        if (candidates.Count == 0) return [];
-        if (now - _execStartsAt > TimeSpan.FromSeconds(20) || now < _execStartsAt)
+                .Select(s => new ExecCandidate(s, s.TurnId, s.StartedAt, s.LastActivity, s.LastStateEvent)).ToList();
+        lock (_processGate)
         {
-            _execStarts = ExecProcessStarts();
-            _execStartsAt = now;
+            if (candidates.Count == 0) { _owners.Clear(); return []; }
+            foreach (var id in _owners.Keys.Where(id => !_sessions.ContainsKey(id)).ToList()) _owners.Remove(id);
+            if (now - _runsAt > TimeSpan.FromSeconds(20) || now < _runsAt)
+            {
+                _runs = ExecProcesses();
+                _runsAt = now;
+            }
+            if (_runs is null) return [];
+            var orphaned = new HashSet<ExecCandidate>();
+            foreach (var candidate in candidates)
+            {
+                string id = candidate.Session.Id;
+                if (_owners.TryGetValue(id, out var owner) && owner.Session == candidate.Session
+                    && owner.Turn == candidate.Turn && owner.Start == candidate.Started)
+                {
+                    if (!_runs.Any(r => r.Pid == owner.Run.Pid && r.StartedAt == owner.Run.StartedAt))
+                        orphaned.Add(candidate);
+                    continue;
+                }
+                _owners.Remove(id);
+                var start = candidate.Started ?? candidate.Activity;
+                var possible = _runs.Where(r => r.StartedAt - start <= TimeSpan.FromSeconds(30)).ToList();
+                var matched = possible.Where(r => string.Equals(r.ThreadId, id, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (matched.Count == 1)
+                    _owners[id] = (candidate.Session, candidate.Turn, candidate.Started, matched[0]);
+                // Sem ID, a hora por si só não identifica o dono. Deixa a observação incerta.
+                else if (matched.Count == 0 && !possible.Any(r => r.ThreadId is null))
+                    orphaned.Add(candidate);
+            }
+            return orphaned;
         }
-        if (_execStarts is not { } starts) return [];
-        return candidates.Where(c => !starts.Any(t => t <= c.Start + TimeSpan.FromSeconds(30))).Select(c => c.Id).ToHashSet();
     }
 
     private void Raise() => SessionsChanged?.Invoke(this, EventArgs.Empty);

@@ -7,18 +7,47 @@ internal static class ClipItemFiles
         !string.IsNullOrEmpty(id) && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
         && (image is null || string.Equals(image, id + ".png", StringComparison.OrdinalIgnoreCase));
 
+    public static bool Plain(string path, bool directory = false)
+    {
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(path); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        if ((attributes & FileAttributes.ReparsePoint) != 0 || attributes.HasFlag(FileAttributes.Directory) != directory)
+            throw new IOException("Caminho de histórico ambíguo.");
+        return true;
+    }
+
+    public static void CheckFolders(string items, string images, string files)
+    {
+        if (!Plain(Path.GetDirectoryName(items)!, true) || !Plain(items, true) || !Plain(images, true) || !Plain(files, true))
+            throw new IOException("Pasta do histórico indisponível.");
+    }
+
     public static void Remove(string items, string images, string files, string id, string? image)
     {
-        if (!Valid(id, image)) return;
-        if (new DirectoryInfo(items).LinkTarget != null || new DirectoryInfo(images).LinkTarget != null ||
-            new DirectoryInfo(files).LinkTarget != null) return;
-        // Se o registro estiver bloqueado, a próxima leitura precisará também de toda a mídia.
-        File.Delete(Path.Combine(items, id + ".json"));
-        if (image != null) File.Delete(Path.Combine(images, image));
-        var backup = new DirectoryInfo(Path.Combine(files, id));
-        if (backup.Exists && backup.LinkTarget == null) backup.Delete(true);
+        if (!Valid(id, image)) throw new InvalidDataException("Item inválido.");
+        CheckFolders(items, images, files);
+        string record = Path.Combine(items, id + ".json");
+        string media = Path.Combine(images, id + ".png");
+        string backup = Path.Combine(files, id);
+        // Validar também o PNG residual e o arquivo temporário de um salvamento interrompido.
+        Plain(record);
+        Plain(record + ".tmp");
+        Plain(media);
+        bool hasBackup = Plain(backup, true);
+        File.Delete(record);
+        File.Delete(record + ".tmp");
+        File.Delete(media);
+        if (hasBackup) Directory.Delete(backup, true);
+        if (Plain(record) || Plain(record + ".tmp") || Plain(media) || Plain(backup, true))
+            throw new IOException("Exclusão do histórico incompleta.");
     }
 }
+
+internal enum ClipDeletion { Removed, Pending, Failed, Changed }
+internal readonly record struct ClipClearEntry(ClipItem Item, string Id, long Revision, DateTime LastUsed);
+internal readonly record struct ClipClearResult(int Removed, int Pending, int Failed);
 
 /// <summary>Fila temporária durante a leitura do histórico. Mantém os itens mais recentes que cabem.</summary>
 internal sealed class PendingCaptures<T>(int maxCount, long maxBytes)

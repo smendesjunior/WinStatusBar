@@ -4929,4 +4929,355 @@ Claude 5h {4} · 7d {5}</value>
   <data name="SC52D7BF2CD2F4C3B" xml:space="preserve">
     <value>正在检查结果</value>
   </data>
+  <data name="S78871F793AB76BCA" xml:space="preserve">
+    <value>配置不可用</value>
+  </data>
+  <data name="S505B0B0107B01429" xml:space="preserve">
+    <value>无法检查 Codex 的 config.toml 文件。请在继续前确认文件访问权限和环境规则。</value>
+  </data>
+  <data name="S388FB3D0729EA2BB" xml:space="preserve">
+    <value>搜索未完成。可能缺少部分对话。</value>
+  </data>
+  <data name="S3C9C2B6E0659CA01" xml:space="preserve">
+    <value>队列已暂停。启用“通过 API 继续”以开始另一段对话。</value>
+  </data>
+  <data name="S5ABBDB5DA5767FE3" xml:space="preserve">
+    <value>该时段的组织总额，包括其他用量及结束后 3 小时内的调整 · {0} 美元</value>
+  </data>
+  <data name="SDCA78046A203FF5A" xml:space="preserve">
+    <value>费用不可用。仪表板需要在结束后 3 小时内确认组织和金额。</value>
+  </data>
+  <data name="S276C5469671FCBFA" xml:space="preserve">
+    <value>无法识别进程。队列正在等待确认。</value>
+  </data>
+  <data name="S971B6D4927A96A8F" xml:space="preserve">
+    <value>上移</value>
+  </data>
+  <data name="SB063A2B49F639A40" xml:space="preserve">
+    <value>下移</value>
+  </data>
+  <data name="S368B8C6839B1EF3E" xml:space="preserve">
+    <value>栏中的配额</value>
+  </data>
+  <data name="SE127CC18C4171CDF" xml:space="preserve">
+    <value>使用 Alt+↑ 或 Alt+↓ 可通过键盘移动 AI。</value>
+  </data>
+  <data name="S9914AD2706FB5C42" xml:space="preserve">
+    <value>控件不可用。</value>
+  </data>
+  <data name="SF85156E5B5896F2D" xml:space="preserve">
+    <value>仅在此电脑上显示完整报告</value>
+  </data>
+  <data name="S66604080361ACA5C" xml:space="preserve">
+    <value>该快捷键已被保留或无效。请尝试 F9 或 Ctrl+空格。</value>
+  </data>
+  <data name="S766FC0ACE8185EAD" xml:space="preserve">
+    <value>请使用与官方应用相同的语音快捷键。状态栏只会在确认前台应用后发送快捷键。如不确定，请将此字段留空，并使用应用中的波形按钮。</value>
+  </data>
+  <data name="SEEBD2EFEAF4EFEBB" xml:space="preserve">
+    <value>请使用官方应用中的波形按钮启动语音模式。</value>
+  </data>
+  <data name="S0B3137977AF8CE82" xml:space="preserve">
+    <value>无法确认应用或发送快捷键。请使用官方应用中的波形按钮启动语音模式。</value>
+  </data>
+  <data name="SCA666F2139F54FD4" xml:space="preserve">
+    <value>正在加载历史记录…</value>
+  </data>
+  <data name="S8C9AAB70D2A26BB6" xml:space="preserve">
+    <value>项目即将显示在这里。</value>
+  </data>
+  <data name="SA2B3758E4F081EDA" xml:space="preserve">
+    <value>无法保存固定状态。请重试。</value>
+  </data>
+  <data name="SC5EF306DA76BA1FB" xml:space="preserve">
+    <value>有 {0:N0} 项待删除。重新打开历史记录时会重试。</value>
+  </data>
+  <data name="S5DDF469626F683FE" xml:space="preserve">
+    <value>无法删除 {0:N0} 项。</value>
+  </data>
+  <data name="SF3A1764A909D8972" xml:space="preserve">
+    <value>Windows 未确认表情符号已完整发送。</value>
+  </data>
+  <data name="S0FE327B51E100BD7" xml:space="preserve">
+    <value>网络费用未知，已暂停</value>
+  </data>
+  <data name="SCD96FBDA5E00D191" xml:space="preserve">
+    <value>此密钥未列出任何模型。</value>
+  </data>
+  <data name="S31D98C98D7C970BC" xml:space="preserve">
+    <value>管理员密钥</value>
+  </data>
+  <data name="SA3EE57894D72A602" xml:space="preserve">
+    <value>保存并查询</value>
+  </data>
+  <data name="S169F24C7215E05F0" xml:space="preserve">
+    <value>可选的管理员密钥用于显示用量和费用图表。余额来自已登录的 OpenAI 账户。</value>
+  </data>
+  <data name="SCEE2760D58317C39" xml:space="preserve">
+    <value>图表…</value>
+  </data>
+  <data name="S93B5196E5ACCE2EF" xml:space="preserve">
+    <value>使用管理员密钥的图表</value>
+  </data>
+  <data name="S4AB53332E16A8875" xml:space="preserve">
+    <value>设置使用管理员密钥直接查询</value>
+  </data>
+  <data name="S93AC580461ECCC5D" xml:space="preserve">
+    <value>可用余额</value>
+  </data>
+  <data name="S60D0C40DE98B82C2" xml:space="preserve">
+    <value>下次到期时间为 {0:d}</value>
+  </data>
+  <data name="S906C3C0E12CC2322" xml:space="preserve">
+    <value>支出</value>
+  </data>
+  <data name="SA039DFB9628B53DD" xml:space="preserve">
+    <value>令牌</value>
+  </data>
+  <data name="S54C5A92630EA425E" xml:space="preserve">
+    <value>请求</value>
+  </data>
+  <data name="SC1BD315E1C0279A1" xml:space="preserve">
+    <value>{0:d} 至 {1:d} · 更新于 {2:g}</value>
+  </data>
+  <data name="SBC06A8F8A9868B0A" xml:space="preserve">
+    <value> · 管理员密钥</value>
+  </data>
+  <data name="SEA46F7994DAB7AC9" xml:space="preserve">
+    <value>已连接账户</value>
+  </data>
+  <data name="SBD8B8EA562C3AC1C" xml:space="preserve">
+    <value> · OpenAI 控制台筛选条件</value>
+  </data>
+  <data name="S35C11F6F3F016A50" xml:space="preserve">
+    <value> · 部分时段，仅含已报告的日期</value>
+  </data>
+  <data name="S4940C2D2A0ED7654" xml:space="preserve">
+    <value>正在查询 API…</value>
+  </data>
+  <data name="S84D7FDF4EEE97B48" xml:space="preserve">
+    <value>{0} 的配额已用尽。请选择其他目标或开始新对话。</value>
+  </data>
+  <data name="S653FAE0635842FBB" xml:space="preserve">
+    <value>提问或选择操作…</value>
+  </data>
+  <data name="SF39951382419BE7D" xml:space="preserve">
+    <value>最多 4 个辅助 AI 可能会收到问题的开头，不含窗口和文件。可在设置 › 聊天中调整。</value>
+  </data>
+  <data name="S3ED32261D3611539" xml:space="preserve">
+    <value>直接按可用性选择，无需咨询辅助 AI。</value>
+  </data>
+  <data name="S45EBE4E70057BA11" xml:space="preserve">
+    <value>已为 Windows 操作选择本地 AI。请检查请求并从面板发送。</value>
+  </data>
+  <data name="S7D3E4D6DC900B59B" xml:space="preserve">
+    <value>操作</value>
+  </data>
+  <data name="SC41BA08782E1F861" xml:space="preserve">
+    <value>正在显示最近可用的目录。</value>
+  </data>
+  <data name="S12489F3DB5633AAC" xml:space="preserve">
+    <value>无法发送。请检查目标后重试。</value>
+  </data>
+  <data name="SB7B55D6A96234D26" xml:space="preserve">
+    <value>“帮我选择”暂无可用目标。请检查配额、启用本地 AI 或手动选择。</value>
+  </data>
+  <data name="S0CA8618B1A910F19" xml:space="preserve">
+    <value>对话已在其他设备上删除。请开始新对话以继续。</value>
+  </data>
+  <data name="SCB3F1324A4216C9E" xml:space="preserve">
+    <value>对话有两个版本，均已保留在历史记录中。</value>
+  </data>
+  <data name="S472A292612C75B03" xml:space="preserve">
+    <value>副本冲突。继续将创建新对话。</value>
+  </data>
+  <data name="SD5EBA0C2DB380252" xml:space="preserve">
+    <value>对话已更改或不可用。请重新打开历史记录。</value>
+  </data>
+  <data name="S47E3D2F9AED9E9DE" xml:space="preserve">
+    <value>删除 {0} 个对话和执行器步骤模板</value>
+  </data>
+  <data name="S5D3015B63D8AF4F4" xml:space="preserve">
+    <value>表格</value>
+  </data>
+  <data name="S510DADB4553D9653" xml:space="preserve">
+    <value>结束 {0}</value>
+  </data>
+  <data name="S15F8A79EF577512D" xml:space="preserve">
+    <value>进程受保护或身份无法验证。</value>
+  </data>
+  <data name="S26C704147EEC9C98" xml:space="preserve">
+    <value>进程的 CPU 总使用率（100% 表示所有核心）。</value>
+  </data>
+  <data name="SB28FF03E7410FECD" xml:space="preserve">
+    <value>会话 {0}</value>
+  </data>
+  <data name="S2A8FF800C5A814CD" xml:space="preserve">
+    <value>全选</value>
+  </data>
+  <data name="SDE59EBD32A7025A0" xml:space="preserve">
+    <value>进程身份已更改或 Windows 拒绝终止。</value>
+  </data>
+  <data name="SA8EA10882BFF4FE8" xml:space="preserve">
+    <value>详细信息不可用</value>
+  </data>
+  <data name="S791E7C6B20051890" xml:space="preserve">
+    <value>网络用量最高的应用</value>
+  </data>
+  <data name="SB7FD6A0C2EE72F0D" xml:space="preserve">
+    <value>正在读取…</value>
+  </data>
+  <data name="SDA49AEBB199DACBB" xml:space="preserve">
+    <value>此安装缺少传感器组件。</value>
+  </data>
+  <data name="SDA37CF8490406E31" xml:space="preserve">
+    <value>Windows 未完成授权。</value>
+  </data>
+  <data name="SA6E1E71CC5E98868" xml:space="preserve">
+    <value>授权已取消。</value>
+  </data>
+  <data name="S6E65A6D44DEEC8CB" xml:space="preserve">
+    <value>授权失败：</value>
+  </data>
+  <data name="S9B1EC36B83F96CF4" xml:space="preserve">
+    <value>Windows 需要管理员权限才能按应用显示网络用量。请授权一次状态栏传感器助手，它也用于读取 CPU 温度。</value>
+  </data>
+  <data name="SB3317A1C9D736946" xml:space="preserve">
+    <value>助手未报告收集状态。请重新授权以更新助手。</value>
+  </data>
+  <data name="SB2D3CC9BD91C7EE9" xml:space="preserve">
+    <value>网络助手最近没有响应。</value>
+  </data>
+  <data name="S95446EF1C0527616" xml:space="preserve">
+    <value>按应用收集网络数据已中断。</value>
+  </data>
+  <data name="S6C55F662338C7F11" xml:space="preserve">
+    <value>重新授权…</value>
+  </data>
+  <data name="SCA3CFA1DBD251030" xml:space="preserve">
+    <value>授权…</value>
+  </data>
+  <data name="SE117BAD441C6F5F3" xml:space="preserve">
+    <value>所有适配器 · 最近 3 秒 · {0}</value>
+  </data>
+  <data name="S0664C95D33A7DB48" xml:space="preserve">
+    <value>部分读数</value>
+  </data>
+  <data name="SC0086429438B162D" xml:space="preserve">
+    <value>目前没有应用正在使用网络。</value>
+  </data>
+  <data name="SF150AFD3C5994D18" xml:space="preserve">
+    <value>系统</value>
+  </data>
+  <data name="S19FA6D1F8F3A0D4F" xml:space="preserve">
+    <value>进程 {0}</value>
+  </data>
+  <data name="SFF65C2F9960537C8" xml:space="preserve">
+    <value>接收（最近 3 秒的平均值）</value>
+  </data>
+  <data name="S7296DA4058C4A750" xml:space="preserve">
+    <value>发送（最近 3 秒的平均值）</value>
+  </data>
+  <data name="SAD9BEB2E3813C89B" xml:space="preserve">
+    <value>{0} 套餐</value>
+  </data>
+  <data name="S4F8D8E39CB2D928A" xml:space="preserve">
+    <value>打开 Codex</value>
+  </data>
+  <data name="S55F7B9BB10574328" xml:space="preserve">
+    <value>打开 Claude</value>
+  </data>
+  <data name="S1105E0790EA4AAFA" xml:space="preserve">
+    <value>选择要使用的额度。每个按钮对应其上方描述的重置。</value>
+  </data>
+  <data name="S9E06AA3EA4E56C8A" xml:space="preserve">
+    <value>有效期至 {0:g}</value>
+  </data>
+  <data name="S18DED667289FF900" xml:space="preserve">
+    <value>未提供有效期</value>
+  </data>
+  <data name="S40AB353A6B48DA19" xml:space="preserve">
+    <value>使用此重置</value>
+  </data>
+  <data name="SB4775F6DA1C9ABA5" xml:space="preserve">
+    <value>账户未提供此额度的标识符。请打开官方面板使用。</value>
+  </data>
+  <data name="S5A332D2EBA1E0B3A" xml:space="preserve">
+    <value>要使用此次 Codex 重置吗？</value>
+  </data>
+  <data name="S720F58BE16A04317" xml:space="preserve">
+    <value>仅消耗此额度，不会增加 API 余额。</value>
+  </data>
+  <data name="S518E7C06981533E1" xml:space="preserve">
+    <value>此电脑上未找到 Codex。</value>
+  </data>
+  <data name="S5F106577D4BC0528" xml:space="preserve">
+    <value>正在请求所选重置…</value>
+  </data>
+  <data name="SC61F9FDFA2EAAE7B" xml:space="preserve">
+    <value>重置已生效，配额已更新。</value>
+  </data>
+  <data name="S2EF646822F4AE8BA" xml:space="preserve">
+    <value>无法完成：</value>
+  </data>
+  <data name="S686C5AD2A3D1155A" xml:space="preserve">
+    <value>账户报告了额度但未提供标识符。请打开 Codex 选择重置。</value>
+  </data>
+  <data name="S0F0C6198C8A0E551" xml:space="preserve">
+    <value>Claude 不会告知状态栏是否有单次重置。如有，官方面板会显示到期日期。上方各周期会在所示时间自动续期。</value>
+  </data>
+  <data name="S744AD2BC095A75AD" xml:space="preserve">
+    <value>在 Claude 中查看 ↗</value>
+  </data>
+  <data name="S8BEC6D99077C015F" xml:space="preserve">
+    <value>仅打开官方面板，不会使用重置或启用付费额外用量。</value>
+  </data>
+  <data name="S942EF3828F438070" xml:space="preserve">
+    <value>已用 {0}% · {1}</value>
+  </data>
+  <data name="SA9DE573E29535606" xml:space="preserve">
+    <value>全新安装将从个人 OneDrive 恢复共用文件（WinStatusBar\configuracoes.json）。每台电脑还会在 Preferencias 中保留最近两个版本。API 密钥仅保留在此电脑上。</value>
+  </data>
+  <data name="S04D222B975ADDA22" xml:space="preserve">
+    <value>时钟按钮可打开历史记录。执行器也会按目标和文件夹保存不含参数的步骤模板。关闭会暂停学习，删除所有对话也会清除这些模板。</value>
+  </data>
+  <data name="SF55AB60CC391F753" xml:space="preserve">
+    <value>状态栏中选择的会话</value>
+  </data>
+  <data name="SB8ECB1704D4123AB" xml:space="preserve">
+    <value>Codex 返回了未知错误。状态栏会保留模型和级别。请检查技术详情并点击重试。</value>
+  </data>
+  <data name="SB0A9DB58586A9BE1" xml:space="preserve">
+    <value>请在设置 › AI 和账户 › Google Antigravity › 登录中重新登录 Antigravity。</value>
+  </data>
+  <data name="SCCC2065A061C661F" xml:space="preserve">
+    <value>此查询需要在 console.anthropic.com › Settings › Admin keys 创建的 Anthropic 管理员密钥（sk-ant-admin…）。</value>
+  </data>
+  <data name="SBE38AC1368B86933" xml:space="preserve">
+    <value>无法查询 Anthropic（HTTP {0}）。</value>
+  </data>
+  <data name="S6BB93D3B004C80B9" xml:space="preserve">
+    <value>未安装 Antigravity（agy）。请在设置 › AI 和账户 › Google Antigravity 中安装。</value>
+  </data>
+  <data name="S998016795056498A" xml:space="preserve">
+    <value>Antigravity（agy）未响应。请稍后重试。</value>
+  </data>
+  <data name="S56149BB443FF1EC4" xml:space="preserve">
+    <value>尚未登录 Antigravity。请在设置 › AI 和账户 › Google Antigravity 中登录。</value>
+  </data>
+  <data name="SE9C2091D5E7509FC" xml:space="preserve">
+    <value>Google 拒绝了此模型（{0}），已将其移出列表。请选择其他模型。</value>
+  </data>
+  <data name="S0A0FAFDD73A380D3" xml:space="preserve">
+    <value>回复不完整。模型已达到输出上限。</value>
+  </data>
+  <data name="S0823BF4FD8677C9E" xml:space="preserve">
+    <value>回复不完整。提供商停止了生成。</value>
+  </data>
+  <data name="S241C7CE8DED93888" xml:space="preserve">
+    <value>回复不完整。连接在提供商确认前已断开。</value>
+  </data>
+  <data name="S17BF6859DF2B9066" xml:space="preserve">
+    <value>回复不完整。提供商发送了无效数据。</value>
+  </data>
 </root>

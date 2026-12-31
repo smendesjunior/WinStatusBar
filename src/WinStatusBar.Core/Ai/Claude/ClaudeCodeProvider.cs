@@ -15,6 +15,10 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
     private readonly ConcurrentDictionary<string, AgentSession> _sessions = new();
     private readonly ConcurrentDictionary<string, (long length, string? title)> _titleCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _gate = new();
+    // SessionEnd pode chegar primeiro. Guardar também as sessões ainda desconhecidas sem criar itens na barra.
+    private readonly Dictionary<string, DateTimeOffset> _ended = new();
+    private readonly Dictionary<string, DateTimeOffset> _lastStatus = new();
+    private const int MaxEndedSessions = 1024;
     private readonly string? _cacheFile;
     private readonly ClaudeUsageClient _usage;
     private readonly TimeProvider _time;
@@ -103,7 +107,9 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
             {
                 UsageExtras = result.Extras;
                 UsageExtraText = result.ExtraUsage;
-            if (result.Breakdown.Count > 0) UsageBreakdown = result.Breakdown;
+                if (result.Breakdown.Count > 0) UsageBreakdown = result.Breakdown;
+                // Uma resposta HTTP lenta não deve ocultar uma observação local posterior ao início da consulta.
+                result.Message.Timestamp = now.ToUnixTimeMilliseconds();
                 ApplyStatusLine(result.Message);
             }
             else QuotaChanged?.Invoke(this, EventArgs.Empty);
@@ -125,7 +131,8 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
 
     public AgentKind Kind => AgentKind.Claude;
     public QuotaSnapshot? Quota { get; private set; }
-    public DateTimeOffset? LastEventAt { get; private set; }
+    private DateTimeOffset? _lastEventAt;
+    public DateTimeOffset? LastEventAt { get { lock (_gate) return _lastEventAt; } }
     public long EventsReceived { get; private set; }
     public event EventHandler? QuotaChanged;
     public event EventHandler? SessionsChanged;
@@ -144,7 +151,7 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
     {
         root ??= Path.Combine(WinStatusBar.Core.Integration.ClaudeIntegrationInstaller.ClaudeConfigDir(), "projects");
         if (!Directory.Exists(root)) return 0;
-        var now = DateTime.UtcNow;
+        var now = _time.GetUtcNow().UtcDateTime;
         int found = 0;
         IEnumerable<string> files;
         try { files = Directory.EnumerateFiles(root, "*.jsonl", SearchOption.AllDirectories).ToList(); } catch { return 0; }
@@ -158,10 +165,9 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
                 var state = TranscriptTail(file);
                 if (state is not { Running: true } t) continue;
                 string sid = t.SessionId ?? Path.GetFileNameWithoutExtension(file);
-                if (_sessions.TryGetValue(sid, out var known) && known.State.IsActive()) continue;
-                Apply(new EventMessage { Event = "UserPromptSubmit", SessionId = sid, Cwd = t.Cwd, TranscriptPath = file, PromptSnippet = t.Prompt,
-                    Timestamp = new DateTimeOffset(written, TimeSpan.Zero).ToUnixTimeMilliseconds() });
-                found++;
+                if (ApplyHook(new EventMessage { Event = "UserPromptSubmit", SessionId = sid, Cwd = t.Cwd,
+                    TranscriptPath = file, PromptSnippet = t.Prompt, Timestamp = new DateTimeOffset(written, TimeSpan.Zero).ToUnixTimeMilliseconds() },
+                    inferred: true)) found++;
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -215,8 +221,7 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
 
     public void Apply(EventMessage m)
     {
-        EventsReceived++;
-        LastEventAt = DateTimeOffset.Now;
+        if (!m.IsValid(_time.GetUtcNow())) return;
         if (m.Kind == "statusline") ApplyStatusLine(m);
         else ApplyHook(m);
     }
@@ -224,66 +229,110 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
     private AgentSession Get(string id)
         => _sessions.GetOrAdd(id, k => new AgentSession { Kind = AgentKind.Claude, Id = k });
 
-    private void ApplyHook(EventMessage m)
+    private void RecordEvent(DateTimeOffset at)
     {
-        if (string.IsNullOrEmpty(m.SessionId)) return;
-        var now = DateTimeOffset.FromUnixTimeMilliseconds(m.Timestamp).ToLocalTime();
+        EventsReceived++;
+        if (_lastEventAt is null || at > _lastEventAt) _lastEventAt = at;
+    }
+
+    private bool ApplyHook(EventMessage m, bool inferred = false)
+    {
+        if (string.IsNullOrWhiteSpace(m.SessionId)) return false;
+        string id = m.SessionId;
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(m.Timestamp).ToLocalTime();
         lock (_gate)
         {
+            _sessions.TryGetValue(id, out var known);
+            if (inferred && (known is not null && known.LastStateEvent != default || _ended.ContainsKey(id))) return false;
+            if (known is not null && at < known.LastStateEvent) return false;
+            if (_ended.TryGetValue(id, out var end) && at <= end) return false;
+            if (!inferred) RecordEvent(at);
             if (m.Event == "SessionEnd")
             {
-                // Sessão encerrada: nunca mais "executando"; permanece no painel como concluída e envelhece para ociosa.
-                if (_sessions.TryGetValue(m.SessionId, out var ended))
-                {
-                    if (ended.State.IsActive()) ended.State = AgentState.Unknown;
-                    ended.Caption = global::WinStatusBar.Core.LocalizedText.T("Sessão encerrada");
-                    ended.ActiveSubagents = 0;
-                    ended.LastActivity = now;
-                }
+                _ended[id] = at;
+                if (_ended.Count > MaxEndedSessions) _ended.Remove(_ended.MinBy(p => p.Value).Key);
+                if (known is null) return true;
+                if (known.State.IsActive()) known.State = AgentState.Unknown;
+                known.ExecutionEnded = true;
+                known.ObservationStale = false;
+                known.Caption = global::WinStatusBar.Core.LocalizedText.T("Sessão encerrada");
+                known.ActiveSubagents = 0;
+                known.LastActivity = known.LastStateEvent = at;
             }
             else
             {
-                var s = Get(m.SessionId);
-                s.ProjectDir = m.Cwd ?? s.ProjectDir;
-                s.TranscriptPath = m.TranscriptPath ?? s.TranscriptPath;
-                if (now < s.LastStateEvent) return;
-                s.LastStateEvent = now;
-                s.LastActivity = now;
-                if (m.Model is not null) s.Model = m.Model;
-                ClaudeStateMachine.Apply(s, m, now);
+                _ended.Remove(id);
+                var s = known ?? Get(id);
+                s.LastStateEvent = s.LastActivity = at;
+                if (!_lastStatus.TryGetValue(id, out var status) || at >= status)
+                {
+                    s.ProjectDir = m.Cwd ?? s.ProjectDir;
+                    s.TranscriptPath = m.TranscriptPath ?? s.TranscriptPath;
+                    if (m.Model is not null) s.Model = m.Model;
+                }
+                ClaudeStateMachine.Apply(s, m, at);
+                s.ObservationStale = inferred;
+                s.ObservationSource = inferred ? "Histórico local do Claude · execução não confirmada" : "Eventos locais do Claude";
                 RefreshTitle(s, m);
             }
         }
         SessionsChanged?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     private void ApplyStatusLine(EventMessage m)
     {
-        if (!string.IsNullOrEmpty(m.SessionId))
+        var at = DateTimeOffset.FromUnixTimeMilliseconds(m.Timestamp).ToLocalTime();
+        bool changed = false, quotaChanged;
+        lock (_gate)
         {
-            lock (_gate)
+            if (m.SessionId is { Length: > 0 } id && !_ended.ContainsKey(id)
+                && (!_lastStatus.TryGetValue(id, out var last) || at >= last)
+                && (!_sessions.TryGetValue(id, out var known) || at >= known.LastStateEvent))
             {
-                var s = Get(m.SessionId);
+                _lastStatus[id] = at;
+                var s = known ?? Get(id);
                 s.Model = m.Model ?? s.Model;
                 s.ProjectDir = m.ProjectDir ?? m.Cwd ?? s.ProjectDir;
                 s.TranscriptPath = m.TranscriptPath ?? s.TranscriptPath;
                 s.ContextUsedPercent = m.ContextUsedPercent ?? s.ContextUsedPercent;
                 if (!string.IsNullOrWhiteSpace(m.SessionName)) s.Title = m.SessionName;
+                changed = true;
             }
-            SessionsChanged?.Invoke(this, EventArgs.Empty);
+            quotaChanged = MergeQuota(m, at);
+            if (quotaChanged) SaveQuotaCache();
+            if (m.Kind == "statusline" && (changed || quotaChanged)) RecordEvent(at);
         }
-        var q = ToQuota(m, DateTimeOffset.Now);
-        if (q is not null)
+        if (changed) SessionsChanged?.Invoke(this, EventArgs.Empty);
+        if (quotaChanged || m.Kind == "usage") QuotaChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool MergeQuota(EventMessage message, DateTimeOffset observed)
+    {
+        var q = ToQuota(message, observed);
+        if (q is null) return false;
+        QuotaWindow? Latest(QuotaWindow? old, QuotaWindow? next)
         {
-            Quota = q;
-            SaveQuotaCache(m);
-            QuotaChanged?.Invoke(this, EventArgs.Empty);
+            if (next is null || next.IsExpired(observed) && old?.IsExpired(observed) == false) return old;
+            if (old is null || next.ObservedAt > old.ObservedAt || next.ObservedAt == old.ObservedAt && message.Kind == "usage")
+                return next;
+            return old;
         }
+        var primary = Latest(Quota?.Primary, q.Primary);
+        var secondary = Latest(Quota?.Secondary, q.Secondary);
+        if (primary == Quota?.Primary && secondary == Quota?.Secondary) return false;
+        Quota = new QuotaSnapshot
+        {
+            Primary = primary, Secondary = secondary,
+            ObservedAt = primary is null || secondary?.ObservedAt > primary.ObservedAt ? secondary!.ObservedAt : primary.ObservedAt,
+        };
+        return true;
     }
 
     internal static QuotaSnapshot? ToQuota(EventMessage m, DateTimeOffset now)
     {
-        QuotaWindow? W(double? used, long? reset, string label, int mins) => used is null ? null
+        QuotaWindow? W(double? used, long? reset, string label, int mins) =>
+            used is not (>= 0 and <= 100) || reset is <= 0 or > 253402300799 ? null
             : new QuotaWindow(AgentKind.Claude, label, used.Value, reset is null ? null : DateTimeOffset.FromUnixTimeSeconds(reset.Value), mins, now, m.QuotaSource ?? global::WinStatusBar.Core.LocalizedText.T("Claude Code statusLine"));
         var p = W(m.FiveHourUsed, m.FiveHourResetsAt, "5h", 300);
         var s = W(m.SevenDayUsed, m.SevenDayResetsAt, "7d", 10080);
@@ -353,20 +402,30 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
                 else if (s.State is AgentState.Completed or AgentState.Error && idle > TimeSpan.FromMinutes(15)) { s.State = AgentState.Idle; changed = true; }
             }
             foreach (var id in _sessions.Values.Where(s => !s.State.IsActive() && now - s.LastActivity > TimeSpan.FromHours(12)).Select(s => s.Id).ToList())
-            { _sessions.TryRemove(id, out _); changed = true; }
+            { _sessions.TryRemove(id, out _); _lastStatus.Remove(id); changed = true; }
+            foreach (var id in _ended.Where(p => now - p.Value > TimeSpan.FromHours(12)).Select(p => p.Key).ToList())
+                _ended.Remove(id);
         }
         if (Quota is not null && (Quota.Primary?.IsExpired(now) == true || Quota.Secondary?.IsExpired(now) == true)) changed = true;
         return changed;
     }
 
-    private void SaveQuotaCache(EventMessage m)
+    private void SaveQuotaCache()
     {
-        if (_cacheFile is null) return;
+        if (_cacheFile is null || Quota is null) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_cacheFile)!);
-            var slim = new EventMessage { Kind = "statusline", QuotaSource = m.QuotaSource, FiveHourUsed = m.FiveHourUsed, FiveHourResetsAt = m.FiveHourResetsAt, SevenDayUsed = m.SevenDayUsed, SevenDayResetsAt = m.SevenDayResetsAt, Timestamp = m.Timestamp };
-            File.WriteAllText(_cacheFile, JsonSerializer.Serialize(slim, EventMessageContext.Default.EventMessage));
+            // Uma mensagem mínima por janela preserva a origem e a idade de cada medida após reiniciar.
+            var windows = new[] { Quota.Primary, Quota.Secondary }.OfType<QuotaWindow>().Select(w => new EventMessage
+            {
+                Kind = "statusline", QuotaSource = w.Source, Timestamp = w.ObservedAt.ToUnixTimeMilliseconds(),
+                FiveHourUsed = w.WindowMinutes == 300 ? w.UsedPercent : null,
+                FiveHourResetsAt = w.WindowMinutes == 300 ? w.ResetsAt?.ToUnixTimeSeconds() : null,
+                SevenDayUsed = w.WindowMinutes == 10080 ? w.UsedPercent : null,
+                SevenDayResetsAt = w.WindowMinutes == 10080 ? w.ResetsAt?.ToUnixTimeSeconds() : null,
+            }).ToArray();
+            File.WriteAllText(_cacheFile, JsonSerializer.Serialize(windows, EventMessageContext.Default.EventMessageArray));
         }
         catch { }
     }
@@ -376,9 +435,13 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
         if (_cacheFile is null || !File.Exists(_cacheFile)) return;
         try
         {
-            var m = JsonSerializer.Deserialize(File.ReadAllText(_cacheFile), EventMessageContext.Default.EventMessage);
-            if (m is null) return;
-            Quota = ToQuota(m, DateTimeOffset.FromUnixTimeMilliseconds(m.Timestamp));
+            string json = File.ReadAllText(_cacheFile).TrimStart();
+            EventMessage?[] entries = json.StartsWith('[')
+                ? JsonSerializer.Deserialize(json, EventMessageContext.Default.EventMessageArray) ?? []
+                : [JsonSerializer.Deserialize(json, EventMessageContext.Default.EventMessage)]; // cache anterior
+            foreach (var m in entries)
+                if (m is not null && m.Timestamp > 0 && m.Timestamp <= _time.GetUtcNow().ToUnixTimeMilliseconds() + 300_000)
+                    MergeQuota(m, DateTimeOffset.FromUnixTimeMilliseconds(m.Timestamp));
         }
         catch { }
     }
@@ -417,7 +480,7 @@ public static class ClaudeStateMachine
                     s.PlanSteps = PlanTracker.Apply(s.PlanSteps, op);
                     var percent = PlanTracker.Percent(s.PlanSteps);
                     s.ScopeChanged = s.ProgressPercent is { } before && percent is { } after && after < before;
-                    s.ProgressPercent = percent ?? s.ProgressPercent;
+                    s.ProgressPercent = op == "set:" ? null : percent ?? s.ProgressPercent;
                     s.ProgressIsPhaseEstimate = false;
                 }
                 else if (m.Progress is not null) s.ProgressPercent = m.Progress;

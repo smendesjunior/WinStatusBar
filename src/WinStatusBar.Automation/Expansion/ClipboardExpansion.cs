@@ -38,6 +38,7 @@ public sealed class ClipboardExpansion(IClipboardAccess? access = null)
                     if (r.Paths.Any(p => !Path.IsPathFullyQualified(p) || !File.Exists(p) && !Directory.Exists(p)))
                         throw new ArgumentException("Todos os paths devem ser absolutos e existir.");
                     if (r.Text is not null || r.Format is not null) throw new ArgumentException("Informe um único tipo de conteúdo.");
+                    ct.ThrowIfCancellationRequested();
                     mutationStarted = true; backend.SetPaths(r.Paths);
                     verified = backend.Read().Paths.SequenceEqual(r.Paths, StringComparer.OrdinalIgnoreCase);
                 }
@@ -48,6 +49,7 @@ public sealed class ClipboardExpansion(IClipboardAccess? access = null)
                     if (r.Text is not null) throw new ArgumentException("Imagem e texto não podem ser misturados.");
                     using var image = Image.FromFile(r.Path);
                     if ((long)image.Width * image.Height > 50_000_000) throw new ArgumentException("Imagem excede 50 milhões de pixels.");
+                    ct.ThrowIfCancellationRequested();
                     mutationStarted = true; backend.SetImage(r.Path);
                     var after = backend.Read();
                     verified = after.ImageWidth == image.Width && after.ImageHeight == image.Height;
@@ -56,6 +58,7 @@ public sealed class ClipboardExpansion(IClipboardAccess? access = null)
                 {
                     if (r.Format is not (null or "text")) throw new ArgumentException("format não suportado: use text/image ou paths.");
                     string text = r.Text ?? "";
+                    ct.ThrowIfCancellationRequested();
                     mutationStarted = true; backend.SetText(text);
                     verified = (backend.Read().Text ?? "") == text;
                 }

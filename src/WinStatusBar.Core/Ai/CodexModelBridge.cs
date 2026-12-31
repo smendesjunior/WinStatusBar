@@ -1,4 +1,5 @@
 using System.Net;
+using WinStatusBar.Core.Ai.Codex;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -32,6 +33,7 @@ public sealed partial class CodexModelBridge : IDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _stop = new();
     private readonly byte[] _token;
+    private readonly BridgeEndpoint _endpoint;
     private readonly Runner _run;
     private readonly string _infoPath;
     public int Port { get; }
@@ -40,10 +42,8 @@ public sealed partial class CodexModelBridge : IDisposable
     {
         _listener = listener; _run = run; _infoPath = infoPath;
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-        _token = Encoding.ASCII.GetBytes("Bearer " + token);
-        Directory.CreateDirectory(Path.GetDirectoryName(infoPath)!);
-        File.WriteAllText(infoPath, new JsonObject { ["port"] = Port, ["token"] = token, ["pid"] = Environment.ProcessId }.ToJsonString());
+        _endpoint = BridgeEndpoint.Publish(infoPath, Port);
+        _token = Encoding.ASCII.GetBytes("Bearer " + _endpoint.Token);
         _ = AcceptLoopAsync();
     }
 
@@ -53,17 +53,23 @@ public sealed partial class CodexModelBridge : IDisposable
         foreach (int port in new[] { PreferredPort, 0 })
         {
             var listener = new TcpListener(IPAddress.Loopback, port);
-            try { listener.Start(); return new CodexModelBridge(listener, run, infoPath); }
+            try { listener.Start(); return Open(listener, run, infoPath); }
             catch (SocketException) { listener.Stop(); }
         }
         return null;
+    }
+
+    internal static CodexModelBridge Open(TcpListener listener, Runner run, string infoPath)
+    {
+        try { return new CodexModelBridge(listener, run, infoPath); }
+        catch { listener.Stop(); throw; }
     }
 
     public void Dispose()
     {
         _stop.Cancel();
         _listener.Stop();
-        try { if (File.Exists(_infoPath) && File.ReadAllText(_infoPath).Contains($"\"pid\":{Environment.ProcessId}")) File.Delete(_infoPath); } catch { }
+        _endpoint.Remove(_infoPath);
     }
 
     private async Task AcceptLoopAsync()
@@ -73,24 +79,35 @@ public sealed partial class CodexModelBridge : IDisposable
             TcpClient client;
             try { client = await _listener.AcceptTcpClientAsync(_stop.Token); }
             catch { if (_stop.IsCancellationRequested) return; continue; }
-            _ = Task.Run(async () => { using (client) try { await HandleAsync(client.GetStream()); } catch { } });
+            _ = Task.Run(async () => { using (client) try { await HandleAsync(client.GetStream(), client.Client); } catch { } });
         }
     }
 
     // ------------------------------------------------------------------ HTTP mínimo (uma requisição por conexão)
-    private async Task HandleAsync(NetworkStream stream)
+    private static async Task<string[]> ReadHeadersAsync(NetworkStream stream, CancellationToken ct)
     {
-        // Prazo para receber o pedido inteiro: uma conexão parada não fica presa para sempre.
-        using var receiving = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        receiving.CancelAfter(TimeSpan.FromSeconds(30));
         var head = new MemoryStream();
         var one = new byte[1];
-        while (head.Length < 65536 && await stream.ReadAsync(one, receiving.Token) == 1)
+        while (head.Length < 65536 && await stream.ReadAsync(one, ct) == 1)
         {
             head.WriteByte(one[0]);
             if (head.Length >= 4 && head.GetBuffer()[(int)head.Length - 4] == '\r' && one[0] == '\n' && head.GetBuffer()[(int)head.Length - 2] == '\r') break;
         }
-        string[] lines = Encoding.ASCII.GetString(head.GetBuffer(), 0, (int)head.Length).Split("\r\n");
+        return Encoding.ASCII.GetString(head.GetBuffer(), 0, (int)head.Length).Split("\r\n");
+    }
+
+    private async Task HandleAsync(NetworkStream stream, Socket socket)
+    {
+        using var receiving = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        receiving.CancelAfter(TimeSpan.FromSeconds(30));
+        var lines = await ReadHeadersAsync(stream, receiving.Token);
+        if (lines[0].StartsWith(BridgeEndpoint.Hello, StringComparison.Ordinal))
+        {
+            string challenge = lines[0][BridgeEndpoint.Hello.Length..];
+            if (challenge.Length != 48 || !challenge.All(Uri.IsHexDigit)) return;
+            await stream.WriteAsync(_endpoint.Proof(challenge), receiving.Token);
+            lines = await ReadHeadersAsync(stream, receiving.Token);
+        }
         string[] request = lines[0].Split(' ');
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string line in lines.Skip(1))
@@ -111,7 +128,11 @@ public sealed partial class CodexModelBridge : IDisposable
         string path = request[1].Split('?')[0];
         if (path.EndsWith("/responses/compact", StringComparison.Ordinal)) { await JsonAsync(stream, Compact(payload!)); return; }
         if (!path.EndsWith("/responses", StringComparison.Ordinal)) { await PlainAsync(stream, 404, "Endereço indisponível"); return; }
-        await RespondAsync(stream, model, payload!);
+        await LocalRequest.RunAsync(socket, _stop.Token, async ct =>
+        {
+            await RespondAsync(stream, model, payload!, ct);
+            return true;
+        });
     }
 
     private static Task PlainAsync(NetworkStream stream, int code, string message)
@@ -120,8 +141,15 @@ public sealed partial class CodexModelBridge : IDisposable
     private static async Task JsonAsync(NetworkStream stream, JsonNode body, int code = 200)
     {
         byte[] data = Encoding.UTF8.GetBytes(body.ToJsonString());
-        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {(code == 200 ? "OK" : "Error")}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n"));
-        await stream.WriteAsync(data);
+        await WriteAsync(stream, Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {(code == 200 ? "OK" : "Error")}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {data.Length}\r\nConnection: close\r\n\r\n"));
+        await WriteAsync(stream, data);
+    }
+
+    private static async Task WriteAsync(NetworkStream stream, byte[] data, CancellationToken ct = default)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        await stream.WriteAsync(data, deadline.Token);
     }
 
     // ------------------------------------------------------------------ conversa
@@ -180,21 +208,22 @@ public sealed partial class CodexModelBridge : IDisposable
     }
 
     // ------------------------------------------------------------------ streaming no formato da Responses API
-    private async Task RespondAsync(NetworkStream stream, Model model, JsonNode payload)
+    private async Task RespondAsync(NetworkStream stream, Model model, JsonNode payload, CancellationToken ct)
     {
         var conversation = ReadConversation(payload);
         string responseId = "resp_wsb_" + Guid.NewGuid().ToString("N"), messageId = "msg_wsb_" + Guid.NewGuid().ToString("N");
         bool streaming = payload["stream"]?.GetValue<bool>() ?? false;
-        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-        var updates = Channel.CreateUnbounded<string>(new() { SingleReader = true });
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var updates = Channel.CreateBounded<string>(new BoundedChannelOptions(1)
+            { SingleReader = true, FullMode = BoundedChannelFullMode.DropOldest });
         string sent = "";
 
         async Task Event(JsonObject data)
         {
             if (!streaming) return;
             byte[] bytes = Encoding.UTF8.GetBytes($"event: {data["type"]}\ndata: {data.ToJsonString()}\n\n");
-            try { await stream.WriteAsync(bytes, cancel.Token); await stream.FlushAsync(cancel.Token); }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException) { cancel.Cancel(); } // o Codex parou o pedido
+            try { await WriteAsync(stream, bytes, cancel.Token); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { cancel.Cancel(); }
         }
         JsonObject Response(string status, JsonArray? output = null) => new()
         {
@@ -204,7 +233,7 @@ public sealed partial class CodexModelBridge : IDisposable
 
         if (streaming)
         {
-            await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"), cancel.Token);
+            await WriteAsync(stream, Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"), cancel.Token);
             await Event(new() { ["type"] = "response.created", ["response"] = Response("in_progress") });
             await Event(new() { ["type"] = "response.output_item.added", ["output_index"] = 0,
                 ["item"] = new JsonObject { ["type"] = "message", ["id"] = messageId, ["role"] = "assistant", ["status"] = "in_progress", ["content"] = new JsonArray() } });
@@ -215,11 +244,14 @@ public sealed partial class CodexModelBridge : IDisposable
         var writer = Task.Run(async () =>
         {
             var reader = updates.Reader;
-            while (true)
+            while (!cancel.IsCancellationRequested)
             {
                 var wait = reader.WaitToReadAsync(cancel.Token).AsTask();
-                if (await Task.WhenAny(wait, Task.Delay(15000, cancel.Token)) != wait)
-                { await Event(new() { ["type"] = "response.in_progress", ["response"] = Response("in_progress") }); continue; }
+                while (!wait.IsCompleted)
+                {
+                    try { await wait.WaitAsync(TimeSpan.FromSeconds(15), cancel.Token); }
+                    catch (TimeoutException) { await Event(new() { ["type"] = "response.in_progress", ["response"] = Response("in_progress") }); }
+                }
                 if (!await wait) return;
                 string latest = sent;
                 while (reader.TryRead(out var text)) if (!IsStatusLine(text)) latest = text;
@@ -235,7 +267,7 @@ public sealed partial class CodexModelBridge : IDisposable
         {
             // Ephemeral só no Claude (sem sessão salva no CLI); Copilot e Gemini pela conta recusam chamadas "auxiliares".
             var options = new AgentPrompt.Options([], false, false, null, conversation.History, Ephemeral: model.Target == AgentPrompt.Target.Claude, WorkDir: conversation.Cwd);
-            try { result = await _run(model, conversation.Prompt, options, text => updates.Writer.TryWrite(text), cancel.Token); }
+            try { result = await _run(model, conversation.Prompt, options, text => { if (!IsStatusLine(text)) updates.Writer.TryWrite(text); }, cancel.Token); }
             catch (OperationCanceledException) { result = new(sent, null, LocalizedText.T("Interrompido")); }
             catch (Exception ex) { result = new(sent, null, ex.Message); }
         }

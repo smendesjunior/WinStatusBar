@@ -1,7 +1,10 @@
-# Executar manualmente no PowerShell. Remove somente saídas regeneráveis e temporários identificados.
+﻿# Executar manualmente no PowerShell. Remove somente saídas regeneráveis e temporários identificados.
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Split-Path $PSScriptRoot -Parent)).TrimEnd('\')
 if ((Split-Path $projectRoot -Leaf) -ne 'WinStatusBar' -or -not (Test-Path -LiteralPath (Join-Path $projectRoot 'Instalador'))) { throw 'Workspace inesperado.' }
+. (Join-Path $PSScriptRoot 'entrega.ps1')
+$lock = Enter-BuildLock $projectRoot
+try {
 # Não apagar os intermediários antes de verificar a entrega final.
 $manifest = Get-Content -LiteralPath (Join-Path $projectRoot 'Instalador\WinStatusBar-update.json') -Raw | ConvertFrom-Json
 $installer = Get-Item -LiteralPath (Join-Path $projectRoot 'Instalador\WinStatusBar-Setup.exe')
@@ -39,3 +42,4 @@ foreach ($full in $verifiedPaths) { Write-Host "Removendo $full"; Remove-Item -L
 $after = (Get-ChildItem -LiteralPath $projectRoot -Recurse -File -Force | Measure-Object Length -Sum).Sum
 [pscustomobject]@{BeforeBytes=$before;AfterBytes=$after;FreedBytes=($before-$after);Removed=$verifiedPaths} | ConvertTo-Json -Depth 3 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $projectRoot 'docs\visual-audit-winstatusbar-2026-11-06\limpeza.json')
 Write-Host ('Liberados {0:N1} MB. Pasta final: {1:N1} MB.' -f (($before-$after)/1MB),($after/1MB))
+} finally { $lock.Dispose() }

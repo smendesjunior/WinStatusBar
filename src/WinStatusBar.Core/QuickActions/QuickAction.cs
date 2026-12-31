@@ -7,6 +7,9 @@ public sealed record QuickTarget(nint Window, uint Pid, string App, string Title
 public sealed record ActionRun(QuickTarget Target, string Input,
     Func<string, CancellationToken, Task<string>> AskAsync, CancellationToken Token);
 
+// Uma interrupção depois da primeira escrita precisa preservar o recibo para o usuário.
+public sealed class PartialActionException(string message, Exception cause) : InvalidOperationException(message, cause);
+
 /// <summary>Run executa fora da thread da interface. Agent é um pedido para o executor do chat,
 /// usado somente quando a tarefa precisa das ferramentas de um agente.</summary>
 public sealed record QuickAction(string Id, string Name, string Group,

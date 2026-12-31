@@ -61,17 +61,17 @@
                             <TextBlock Grid.Row="1" Margin="15,1,15,6" Text="{x:Bind DisplayName, Mode=OneWay}"
                                        Visibility="{x:Bind NameVisibility, Mode=OneWay}" TextTrimming="CharacterEllipsis"
                                        ToolTipService.ToolTip="{x:Bind DisplayName, Mode=OneWay}" FontSize="14" FontWeight="SemiBold" />
-                            <TextBlock Grid.Row="2" Text="{x:Bind PreviewText, Mode=OneWay}" Visibility="{x:Bind TextVisibility}"
+                            <TextBlock Grid.Row="2" Text="{x:Bind PreviewText, Mode=OneWay}" Visibility="{x:Bind TextVisibility, Mode=OneTime}"
                                        Margin="15,3,15,12" FontSize="13" LineHeight="16" MaxLines="9"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
-                            <Grid Grid.Row="2" Visibility="{x:Bind ImageVisibility}">
+                            <Grid Grid.Row="2" Visibility="{x:Bind ImageVisibility, Mode=OneTime}">
                                 <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                                 <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="Uniform" Margin="8,0,8,8" />
-                                <Border Grid.Row="1" Visibility="{x:Bind ImageFileVisibility}" Background="{ThemeResource ToolsFill}" Padding="14,6">
-                                    <TextBlock Text="{x:Bind ImageFileName}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                <Border Grid.Row="1" Visibility="{x:Bind ImageFileVisibility, Mode=OneTime}" Background="{ThemeResource ToolsFill}" Padding="14,6">
+                                    <TextBlock Text="{x:Bind ImageFileName, Mode=OneTime}" FontSize="12" TextTrimming="CharacterEllipsis" />
                                 </Border>
                             </Grid>
-                            <Grid Grid.Row="2" Visibility="{x:Bind LinkVisibility}">
+                            <Grid Grid.Row="2" Visibility="{x:Bind LinkVisibility, Mode=OneTime}">
                                 <Grid.RowDefinitions><RowDefinition /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                                 <Grid Background="{x:Bind LinkTint, Mode=OneWay}">
                                     <Border Width="42" Height="42" CornerRadius="13" Background="{ThemeResource ToolsFill}">
@@ -91,7 +91,7 @@
                                     </Border>
                                 </StackPanel>
                             </Grid>
-                            <ItemsControl Grid.Row="2" ItemsSource="{x:Bind FileRows}" Visibility="{x:Bind FilesVisibility}"
+                            <ItemsControl Grid.Row="2" ItemsSource="{x:Bind FileRows, Mode=OneTime}" Visibility="{x:Bind FilesVisibility, Mode=OneTime}"
                                           VerticalAlignment="Center" Margin="12,0,12,5">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="local:FileRow">
@@ -99,7 +99,7 @@
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition /></Grid.ColumnDefinitions>
                                             <Image Width="24" Height="24" Source="{x:Bind Icon, Mode=OneWay}" />
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" FontSize="13" Opacity="{x:Bind NameOpacity, Mode=OneWay}" />
+                                                <TextBlock Text="{x:Bind Name, Mode=OneTime}" TextTrimming="CharacterEllipsis" FontSize="13" Opacity="{x:Bind NameOpacity, Mode=OneWay}" />
                                                 <TextBlock Text="{x:Bind Status, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis"
                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                             </StackPanel>
@@ -115,8 +115,8 @@
                                     <TextBlock Text="{x:Bind Age, Mode=OneWay}" FontSize="11" VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <Grid Width="16" Height="16">
-                                        <FontIcon Glyph="{x:Bind CategoryGlyph}" FontSize="14" FontFamily="{x:Bind CategoryFont}"
-                                                  Foreground="{x:Bind CategoryBrush}" Visibility="{x:Bind IconFallback, Mode=OneWay}" />
+                                        <FontIcon Glyph="{x:Bind CategoryGlyph, Mode=OneTime}" FontSize="14" FontFamily="{x:Bind CategoryFont, Mode=OneTime}"
+                                                  Foreground="{x:Bind CategoryBrush, Mode=OneTime}" Visibility="{x:Bind IconFallback, Mode=OneWay}" />
                                         <Image Source="{x:Bind SourceIcon, Mode=OneWay}" />
                                     </Grid>
                                 </StackPanel>
@@ -126,16 +126,16 @@
                             <StackPanel x:Name="QuickTools" Grid.RowSpan="3" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top"
                                         Margin="6" Padding="3" Spacing="2" CornerRadius="12" Background="{ThemeResource ToolsFill}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Opacity="0" Translation="0,-6,0" IsHitTestVisible="False">
-                                <Button Style="{StaticResource QuickAction}" Click="Copy_Click" ToolTipService.ToolTip="{x:Bind CopyTip}" AutomationProperties.Name="{x:Bind CopyTip}">
+                                <Button Style="{StaticResource QuickAction}" Click="Copy_Click" ToolTipService.ToolTip="{x:Bind CopyTip, Mode=OneTime}" AutomationProperties.Name="{x:Bind CopyTip, Mode=OneTime}">
                                     <FontIcon Glyph="&#xE8C8;" FontSize="13" />
                                 </Button>
-                                <Button Style="{StaticResource QuickAction}" Click="Name_Click" ToolTipService.ToolTip="{x:Bind NameTip}" AutomationProperties.Name="{x:Bind NameTip}">
+                                <Button Style="{StaticResource QuickAction}" Click="Name_Click" ToolTipService.ToolTip="{x:Bind NameTip, Mode=OneTime}" AutomationProperties.Name="{x:Bind NameTip, Mode=OneTime}">
                                     <FontIcon Glyph="&#xE70F;" FontSize="13" />
                                 </Button>
                                 <Button Style="{StaticResource QuickAction}" Click="Pin_Click" ToolTipService.ToolTip="{x:Bind PinTip, Mode=OneWay}" AutomationProperties.Name="{x:Bind PinTip, Mode=OneWay}">
                                     <FontIcon Glyph="{x:Bind PinGlyph, Mode=OneWay}" FontSize="13" />
                                 </Button>
-                                <Button Style="{StaticResource QuickAction}" Click="Delete_Click" ToolTipService.ToolTip="{x:Bind DeleteTip}" AutomationProperties.Name="{x:Bind DeleteTip}">
+                                <Button Style="{StaticResource QuickAction}" Click="Delete_Click" ToolTipService.ToolTip="{x:Bind DeleteTip, Mode=OneTime}" AutomationProperties.Name="{x:Bind DeleteTip, Mode=OneTime}">
                                     <FontIcon Glyph="&#xE74D;" FontSize="13" />
                                 </Button>
                             </StackPanel>
@@ -277,7 +277,7 @@
                     <GridView.ItemContainerTransitions><TransitionCollection /></GridView.ItemContainerTransitions>
                     <GridView.ItemTemplate>
                         <DataTemplate x:DataType="local:EmojiVM">
-                            <Grid Width="30" Height="30" ToolTipService.ToolTip="{x:Bind Name}" AutomationProperties.Name="{x:Bind Name}">
+                            <Grid Width="30" Height="30" ToolTipService.ToolTip="{x:Bind Name, Mode=OneTime}" AutomationProperties.Name="{x:Bind Name, Mode=OneTime}">
                                 <Rectangle Fill="{x:Bind Sprite, Mode=OneWay}" />
                                 <TextBlock Text="{x:Bind Display, Mode=OneWay}" FontFamily="Segoe UI Emoji" FontSize="22"
                                            Visibility="{x:Bind TextVisibility, Mode=OneWay}"
@@ -304,7 +304,7 @@
                         <GroupStyle HidesIfEmpty="True">
                             <GroupStyle.HeaderTemplate>
                                 <DataTemplate x:DataType="local:EmojiGroup">
-                                    <TextBlock Text="{x:Bind Title}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="{x:Bind Title, Mode=OneTime}" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                 </DataTemplate>
                             </GroupStyle.HeaderTemplate>
                         </GroupStyle>

@@ -6,6 +6,7 @@ namespace WinStatusBar.Core.Ai;
 /// <summary>Dados deste envio, separados do histórico e do texto não confiável da janela.</summary>
 public sealed record LocalDesktopInput(string Text, IReadOnlyList<string> Attachments, ExplorerFolder? Folder)
 {
+    public DesktopQuickScope? QuickScope { get; init; }
     public long Window { get; init; }
     public uint WindowPid { get; init; }
     public string[]? ExplorerSelection { get; init; }
@@ -42,7 +43,7 @@ internal sealed class LocalDesktopTurn(string text, string? folder, long window 
     private const string Prefix = @"^\s*(?:por favor,?\s+)?(?:pode\s+|quero que voc[eê]\s+)?(?:";
     private const string Change = FolderOrganization.Verb +
         @"|cri[ea]|criar|copi[ea]|copiar|renomei[ea]|renomear|salve|salvar|compacte|altere|edite|exclua|apague|create|rename|move|copy";
-    private const string DesktopChange = @"abr[ae]|abrir|execute|executar|cole|feche|instale|inicie|maximize|minimize|restaure|encaixe|posicione|ajuste|configure|ative|desative|aumente|diminua|reduza|silencie|open|run|close|restore";
+    private const string DesktopChange = @"abr[ae]|abrir|execute|executar|cole|feche|instale|inicie|maximize|minimize|restaure|encaixe|posicione|ajuste|configure|ative|desative|aumente|diminua|reduza|silencie|mapeie|mapear|desmapeie|desmapear|reconecte|reconectar|desconecte|desconectar|open|run|close|restore";
     private readonly bool _command = Regex.IsMatch(text, Prefix + Change + "|" + DesktopChange + @"|liste?|listar|deixe)\b", Flags);
     private readonly bool _files = Regex.IsMatch(text, @"\b(arquivos?|pastas?|subpastas?|diret[oó]rios?|fotos?|imagens|imagem|documentos?|v[ií]deos?|pdfs?)\b", Flags);
     private readonly bool _rename = Regex.IsMatch(text, Prefix + @"renomei[ea]|renomear|rename)\b", Flags);

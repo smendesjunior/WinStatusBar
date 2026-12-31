@@ -2,6 +2,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using WinStatusBar.Clip;
 using WinStatusBar.Core.Settings;
+using WinStatusBar.Core.Ai.Codex.ApiResume;
+using WinStatusBar.Core.Ai;
 using Localization = WinStatusBar.Services.Localization;
 
 namespace WinStatusBar.Views;
@@ -52,8 +54,10 @@ public sealed partial class SettingsWindow
 
         SystemExtras.Children.Add(GroupTitle(Localization.T("Cópia das preferências")));
         SystemExtras.Children.Add(Group(
-            Toggle(global::WinStatusBar.Services.Localization.T("Guardar preferências no OneDrive"), global::WinStatusBar.Services.Localization.T("Copia as configurações para o seu OneDrive pessoal (WinStatusBar\\configuracoes.json). Numa instalação limpa com a mesma conta, tudo volta sozinho. A chave da API não vai junto."),
+            Toggle(global::WinStatusBar.Services.Localization.T("Guardar preferências no OneDrive"), global::WinStatusBar.Services.Localization.T("A instalação limpa restaura o arquivo comum do OneDrive pessoal (WinStatusBar\\configuracoes.json). Cada PC mantém também as duas últimas versões em Preferencias. As chaves de API ficam neste PC."),
                 s => s.SyncSettings, (s, v) => s.SyncSettings = v)));
+        SystemExtras.Children.Add(_cloudBackupWarning);
+        UpdateCloudWarning();
         BuildOrganizedPages();
         BuildCommandSettings();
         BuildCustomApiEditor();
@@ -108,40 +112,73 @@ public sealed partial class SettingsWindow
         return Row(global::WinStatusBar.Services.Localization.T("Pasta do histórico"), global::WinStatusBar.Services.Localization.T("Por padrão no seu OneDrive pessoal: sincroniza entre PCs e volta depois de formatar. Nada é enviado para outro lugar."), panel);
     }
 
-    /// <summary>Atalho global da barra de comando: "Gravar" captura a próxima combinação pressionada (Esc cancela).</summary>
+    private void CancelHotkeyRecording() => _reloadCommandHotkey?.Invoke();
+
+    /// <summary>Captura por até 15 s, exclusivamente enquanto o botão e a janela têm foco.</summary>
     private Grid HotkeyRow()
     {
-        string Label(string combo) => string.IsNullOrWhiteSpace(combo) ? global::WinStatusBar.Services.Localization.T("Desativado") : WinStatusBar.Services.GlobalHotkey.Format(combo).Replace("Space", global::WinStatusBar.Services.Localization.T("Espaço"));
-        var current = new TextBlock { Text = Label(S.CommandHotkey), VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-        var record = new Button { Content = global::WinStatusBar.Services.Localization.T("Gravar") };
-        var off = new Button { Content = global::WinStatusBar.Services.Localization.T("Desativar") };
+        string Label(string combo)
+        {
+            string label = WinStatusBar.Services.GlobalHotkey.Format(combo);
+            return label.Length == 0 ? Localization.T("Desativado") : label.Replace("Space", Localization.T("Espaço"));
+        }
+        var current = new TextBlock { Text = Label(S.CommandHotkey), TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+        var record = new Button { Content = Localization.T("Gravar") };
+        var off = new Button { Content = Localization.T("Desativar") };
         int recording = 0;
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(15);
+        timer.IsRepeating = false;
         _reloadCommandHotkey = () =>
         {
             recording++;
+            timer.Stop();
             _app.CommandHotkey?.CancelRecording();
-            record.IsEnabled = true;
+            record.Content = Localization.T("Gravar");
             current.Text = Label(S.CommandHotkey);
         };
+        void CancelIfRecording()
+        {
+            if (timer.IsRunning) CancelHotkeyRecording();
+        }
+        timer.Tick += (_, _) => CancelHotkeyRecording();
+        Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) CancelIfRecording(); };
+        Closed += (_, _) => CancelIfRecording();
+        record.LostFocus += (_, _) => CancelIfRecording();
+        record.Unloaded += (_, _) => CancelIfRecording();
         record.Click += (_, _) =>
         {
+            if (timer.IsRunning) { CancelHotkeyRecording(); return; }
             var hotkey = _app.CommandHotkey;
-            if (hotkey is null) return;
+            nint owner = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            if (hotkey is null || owner == 0 || Interop.Win32.GetForegroundWindow() != owner || !record.Focus(FocusState.Programmatic)) return;
             int request = ++recording;
-            current.Text = global::WinStatusBar.Services.Localization.T("Pressione o atalho… (Esc cancela)");
-            record.IsEnabled = false;
-            hotkey.Record(combo => DispatcherQueue.TryEnqueue(() =>
+            long deadline = Environment.TickCount64 + 15000;
+            current.Text = Localization.T("Pressione o atalho… (Esc cancela)");
+            record.Content = Localization.T("Cancelar");
+            timer.Start();
+            hotkey.Record(owner, deadline, combo => DispatcherQueue.TryEnqueue(() =>
             {
                 if (request != recording) return;
-                record.IsEnabled = true;
-                if (combo is not null) Commit(s => s.CommandHotkey = combo);
+                CancelHotkeyRecording();
+                if (combo is null || _closingForExit || _visiblePage != "command" || !record.IsLoaded ||
+                    record.FocusState == FocusState.Unfocused || Interop.Win32.GetForegroundWindow() != owner ||
+                    Environment.TickCount64 >= deadline) return;
+                if (combo.Length == 0)
+                {
+                    current.Text = Localization.T("Atalho reservado ou inválido. Tente F9 ou Ctrl+Espaço.");
+                    return;
+                }
+                Commit(s => s.CommandHotkey = combo);
                 current.Text = Label(S.CommandHotkey);
             }));
         };
-        off.Click += (_, _) => { recording++; _app.CommandHotkey?.CancelRecording(); record.IsEnabled = true; Commit(s => s.CommandHotkey = string.Empty); current.Text = Label(S.CommandHotkey); };
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        panel.Children.Add(current); panel.Children.Add(record); panel.Children.Add(off);
-        return Row(global::WinStatusBar.Services.Localization.T("Atalho para abrir"), global::WinStatusBar.Services.Localization.T("Abre a barra de comando com o cursor pronto para digitar, de qualquer lugar. Padrão: Alt+Espaço (no lugar do menu da janela do Windows)."), panel);
+        off.Click += (_, _) => { CancelHotkeyRecording(); Commit(s => s.CommandHotkey = string.Empty); current.Text = Label(S.CommandHotkey); };
+        var panel = new StackPanel { Spacing = 6 };
+        panel.Children.Add(current);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(record); buttons.Children.Add(off); panel.Children.Add(buttons);
+        return Row(Localization.T("Atalho para abrir"), Localization.T("Abre a barra de comando com o cursor pronto para digitar, de qualquer lugar. Padrão: Alt+Espaço (no lugar do menu da janela do Windows)."), panel);
     }
 
     /// <summary>
@@ -193,6 +230,8 @@ public sealed partial class SettingsWindow
                 s => s.CommandWebDefault, (s, v) => s.CommandWebDefault = v),
             Toggle("Usar o contexto da tela por padrão", Localization.T("Ao abrir o chat, leva junto a janela em uso: o texto selecionado, o documento ou a planilha abertos (mesmo sem salvar) e, no navegador, o endereço e o texto da página. Tudo aparece em etiquetas removíveis; o botão Contexto do chat liga ou desliga em cada conversa."),
                 s => s.CommandDetectActiveFile, (s, v) => s.CommandDetectActiveFile = v),
+            Toggle("Consultar IAs auxiliares em Escolha por mim", "Para escolher o destino, até quatro IAs podem receber o início da pergunta digitada e a quantidade de anexos manuais. O contexto da janela e os anexos ficam só com a IA escolhida. Desative para escolher pela disponibilidade, sem enviar a pergunta a auxiliares.",
+                s => s.CommandAutoAssistants, (s, v) => s.CommandAutoAssistants = v),
             Toggle("Respostas organizadas", "Pede à IA, na primeira mensagem de cada conversa, título quando a resposta é longa, passos numerados, termos-chave em negrito e uma nota final quando houver ressalva. Desligado, a IA responde no formato dela.",
                 s => s.CommandFormatHint, (s, v) => s.CommandFormatHint = v)));
 
@@ -209,14 +248,16 @@ public sealed partial class SettingsWindow
 
         CommandPage.Children.Add(TopicTitle(Localization.T("Histórico")));
         CommandPage.Children.Add(Group(
-            Toggle(global::WinStatusBar.Services.Localization.T("Guardar histórico de conversas"), global::WinStatusBar.Services.Localization.T("Todas as IAs num histórico só, aberto pelo botão de relógio do painel. Cada conversa pode ser reaberta e continuada."),
+            Toggle(global::WinStatusBar.Services.Localization.T("Guardar histórico de conversas"), global::WinStatusBar.Services.Localization.T("O botão de relógio abre o histórico. O executor também guarda modelos de etapas sem parâmetros, separados por destino e pasta. Desligar suspende esse aprendizado. Apagar todas as conversas também limpa esses modelos."),
                 s => s.CommandSaveHistory, (s, v) => s.CommandSaveHistory = v),
+            Toggle("Usar IA para resumir o histórico", "Permite enviar trechos da conversa ao mesmo serviço após uma pausa. Pode consumir cota ou créditos, até três chamadas extras por conversa aberta. Desativado, o resumo é montado no PC.",
+                s => s.CommandAiHistorySummary, (s, v) => s.CommandAiHistorySummary = v),
             HistoryFolderRow(),
             Toggle(global::WinStatusBar.Services.Localization.T("Registrar no histórico do app Claude"), global::WinStatusBar.Services.Localization.T("Ao terminar, a conversa do Claude Code é importada pelo app Claude e aparece no histórico dele."),
                 s => s.CommandClaudeHistory, (s, v) => s.CommandClaudeHistory = v)));
 
         CommandPage.Children.Add(TopicTitle(Localization.T("Voz nos aplicativos oficiais"), Localization.T("Voz")));
-        CommandPage.Children.Add(Help("O botão de ondas abre ChatGPT ou Claude. Para iniciar voz pelo atalho, informe abaixo a mesma combinação configurada no aplicativo oficial (Ctrl, Alt, Shift e tecla). Sem atalho, o aplicativo é aberto e você inicia a voz nele. Não é o ditado do Windows."));
+        CommandPage.Children.Add(Help(Localization.T("Use a mesma combinação de voz do aplicativo oficial. A barra só envia o atalho se confirmar o aplicativo em primeiro plano. Se tiver dúvida, deixe o campo vazio e use o botão de ondas no aplicativo.")));
         var chatGptVoice = ShortcutBox(S.CommandChatGptVoiceHotkey, v => Commit(s => s.CommandChatGptVoiceHotkey = v));
         var claudeVoice = ShortcutBox(S.CommandClaudeVoiceHotkey, v => Commit(s => s.CommandClaudeVoiceHotkey = v));
         _extras.Add((chatGptVoice, s => s.CommandChatGptVoiceHotkey));
@@ -241,7 +282,6 @@ public sealed partial class SettingsWindow
         kind.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Compatível com OpenAI"), Tag = "openai" });
         kind.Items.Add(new ComboBoxItem { Content = "Anthropic", Tag = "anthropic" });
         kind.SelectedIndex = S.ApiKind == "anthropic" ? 1 : 0;
-        kind.SelectionChanged += (_, _) => { if (!loadingProfiles && kind.SelectedItem is ComboBoxItem { Tag: string k }) Commit(s => { s.ApiKind = k; WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s); }); };
 
         var key = new PasswordBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var keyStatus = Help("");
@@ -249,8 +289,33 @@ public sealed partial class SettingsWindow
         int profileRevision = 0;
         void RefreshKeyPlaceholder() => key.PlaceholderText = WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(S) is not null ? global::WinStatusBar.Services.Localization.T("Chave salva (digite para trocar)") : "sk-…";
         void RefreshApiState() => keyStatus.Text = "Endpoint: " + (string.IsNullOrWhiteSpace(S.ApiBaseUrl) ? "não configurado" : S.ApiBaseUrl)
-            + " · Chave: " + (WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(S) is not null ? "salva (validade não verificada)" : "ausente")
+            + " · Chave: " + (ApiCredentials.Status(S.ApiCredentialResource, S.ApiKind, S.ApiBaseUrl) switch
+            {
+                ApiCredentials.State.Available => "salva (validade não verificada)",
+                ApiCredentials.State.NeedsBinding => "confira a URL e salve a chave novamente para autorizar este endereço e tipo",
+                ApiCredentials.State.Unavailable => "cofre indisponível, tente novamente",
+                _ => "ausente"
+            })
             + " · Modelo: " + (string.IsNullOrWhiteSpace(S.ApiDefaultModel) ? "automático (primeiro do catálogo)" : S.ApiDefaultModel);
+        void EditEndpoint(AppSettings s, string url, string type)
+        {
+            if (!ApiCredentials.IsCustom(s.ApiCredentialResource)) return;
+            if (ApiCredentials.IsOpenAi(s.ApiKind, s.ApiBaseUrl)) OpenAiApiKey.RetireLegacy();
+            s.ApiKind = type;
+            s.ApiBaseUrl = url;
+            s.ApiCredentialEndpoint = string.Empty;
+            WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s);
+            profileRevision++;
+            key.Password = string.Empty;
+            modelChoices.ItemsSource = null;
+            modelChoices.Visibility = Visibility.Collapsed;
+            RefreshKeyPlaceholder(); RefreshApiState();
+        }
+        kind.SelectionChanged += (_, _) =>
+        {
+            if (!loadingProfiles && kind.SelectedItem is ComboBoxItem { Tag: string k } && k != S.ApiKind)
+                Commit(s => EditEndpoint(s, s.ApiBaseUrl, k));
+        };
         void LoadProfiles()
         {
             // Uma chave digitada ou uma consulta em andamento pertence apenas ao perfil anterior.
@@ -260,7 +325,7 @@ public sealed partial class SettingsWindow
             modelChoices.ItemsSource = null;
             modelChoices.Visibility = Visibility.Collapsed;
             profiles.Items.Clear();
-            foreach (var api in S.CustomApis)
+            foreach (var api in S.CustomApis.Where(a => ApiCredentials.IsCustom(a.Resource)))
             {
                 var item = new ComboBoxItem { Content = string.IsNullOrWhiteSpace(api.Name) ? "API sem nome" : api.Name, Tag = api };
                 profiles.Items.Add(item);
@@ -303,10 +368,10 @@ public sealed partial class SettingsWindow
             if (await confirm.ShowAsync() != ContentDialogResult.Primary || revision != profileRevision) return;
             Commit(s =>
             {
-                try { WinStatusBar.Services.ApiKeyStore.Set(null, api.Resource); } catch (Exception ex) { App.Log("API própria: " + ex.Message); }
-                s.CustomApis.RemoveAll(a => a.Resource == api.Resource);
-                if (s.CustomApis.FirstOrDefault() is { } next) WinStatusBar.Services.AdditionalAiAccounts.ActivateCustom(s, next);
-                else { s.ApiName = s.ApiBaseUrl = s.ApiDefaultModel = string.Empty; s.ApiKind = "openai"; s.ApiCredentialResource = "WinStatusBar.CommandApi"; s.ApiCredentialEndpoint = string.Empty; }
+                if (!ApiCredentials.IsCustom(api.Resource)) return;
+                if (ApiCredentials.IsOpenAi(api.Kind, api.BaseUrl)) OpenAiApiKey.RetireLegacy();
+                WinStatusBar.Services.ApiKeyStore.Set(null, api.Resource);
+                ApiProfiles.Remove(s, api);
             });
             LoadExtraValues(); LoadProfiles();
         };
@@ -322,9 +387,13 @@ public sealed partial class SettingsWindow
         save.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(key.Password)) return;
+            if (!ApiCredentials.IsCustom(S.ApiCredentialResource)) { keyStatus.Text = "Selecione ou adicione uma API própria."; return; }
+            if (ApiCredentials.Endpoint(S.ApiBaseUrl) is null) { keyStatus.Text = "Informe uma URL HTTPS sem usuário, consulta ou fragmento. HTTP só é aceito em loopback."; return; }
             Commit(s =>
             {
-                WinStatusBar.Services.ApiKeyStore.Set(key.Password, s.ApiCredentialResource);
+                if (ApiCredentials.IsOpenAi(s.ApiKind, s.ApiBaseUrl)) OpenAiApiKey.RetireLegacy();
+                WinStatusBar.Services.ApiKeyStore.Set(key.Password, s.ApiCredentialResource, s.ApiKind, s.ApiBaseUrl);
+                profileRevision++;
                 s.ApiCredentialEndpoint = s.ApiBaseUrl;
                 key.Password = string.Empty;
                 WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s);
@@ -333,13 +402,20 @@ public sealed partial class SettingsWindow
         };
         remove.Click += (_, _) =>
         {
-            Commit(s => WinStatusBar.Services.ApiKeyStore.Set(null, s.ApiCredentialResource));
+            Commit(s =>
+            {
+                if (!ApiCredentials.IsCustom(s.ApiCredentialResource)) return;
+                if (ApiCredentials.IsOpenAi(s.ApiKind, s.ApiBaseUrl)) OpenAiApiKey.RetireLegacy();
+                WinStatusBar.Services.ApiKeyStore.Set(null, s.ApiCredentialResource);
+                s.ApiCredentialEndpoint = string.Empty;
+                profileRevision++;
+            });
             RefreshKeyPlaceholder(); RefreshApiState();
         };
         verify.Click += async (_, _) =>
         {
             RefreshApiState();
-            if (!Uri.TryCreate(S.ApiBaseUrl, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https")) { keyStatus.Text += "\nInforme um endereço base HTTP/HTTPS válido."; return; }
+            if (ApiCredentials.Endpoint(S.ApiBaseUrl) is null) { keyStatus.Text += "\nInforme uma URL HTTPS válida ou HTTP em loopback."; return; }
             int revision = profileRevision;
             var api = S;
             string url = api.ApiBaseUrl, kindAtStart = api.ApiKind, resource = api.ApiCredentialResource;
@@ -348,7 +424,7 @@ public sealed partial class SettingsWindow
             try
             {
                 var catalog = await WinStatusBar.Core.Ai.AgentPrompt.CatalogAsync(WinStatusBar.Core.Ai.AgentPrompt.Target.Api,
-                    new(kindAtStart, url, WinStatusBar.Services.AdditionalAiAccounts.ActiveKey(api)), CancellationToken.None);
+                    WinStatusBar.Services.AdditionalAiAccounts.ActiveConfig(api), CancellationToken.None);
                 if (!StillCurrent()) return;
                 modelChoices.ItemsSource = catalog.Models;
                 modelChoices.Visibility = catalog.Models.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -373,7 +449,7 @@ public sealed partial class SettingsWindow
             Row("API", "Cada API cadastrada aparece no seletor do chat com o próprio nome e guarda a própria chave. Os campos abaixo editam a API escolhida.", profilePanel),
             Text(global::WinStatusBar.Services.Localization.T("Nome"), global::WinStatusBar.Services.Localization.T("Como a API aparece no balão de seleção."), "OpenRouter, Groq, Azure…", s => s.ApiName, (s, v) => { s.ApiName = v; WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s); }),
             Row(Localization.T("Tipo de API"), global::WinStatusBar.Services.Localization.T("OpenAI cobre a maioria dos serviços (OpenAI, OpenRouter, Groq, Mistral, LM Studio…)."), kind),
-            Text(Localization.T("Endereço do serviço (URL)"), global::WinStatusBar.Services.Localization.T("Ex.: https://api.openai.com/v1 · https://openrouter.ai/api/v1 · https://api.anthropic.com"), "https://…/v1", s => s.ApiBaseUrl, (s, v) => { s.ApiBaseUrl = v; WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s); }),
+            Text(Localization.T("Endereço do serviço (URL)"), global::WinStatusBar.Services.Localization.T("Ex.: https://api.openai.com/v1 · https://openrouter.ai/api/v1 · https://api.anthropic.com"), "https://…/v1", s => s.ApiBaseUrl, (s, v) => EditEndpoint(s, v, s.ApiKind)),
             keyBlock,
             Text(global::WinStatusBar.Services.Localization.T("Modelo padrão"), global::WinStatusBar.Services.Localization.T("Opcional. Em branco, o balão usa o primeiro modelo da lista do serviço."), "gpt-…", s => s.ApiDefaultModel, (s, v) => { s.ApiDefaultModel = v; WinStatusBar.Services.AdditionalAiAccounts.SaveCustom(s); })));
 
@@ -385,7 +461,7 @@ public sealed partial class SettingsWindow
         {
             bool ok = false;
             Commit(s => ok = WinStatusBar.Services.AdditionalAiAccounts.RestoreCustom(s));
-            restored.Text = ok ? "API própria anterior selecionada. Sua chave original foi preservada." : "Nenhuma configuração anterior guardada neste PC.";
+            restored.Text = ok ? "API própria anterior selecionada. Confira o vínculo da chave acima." : "Nenhuma configuração anterior guardada neste PC.";
             restored.Visibility = Visibility.Visible;
             if (ok) { LoadExtraValues(); LoadProfiles(); }
         };
@@ -466,8 +542,8 @@ public sealed partial class SettingsWindow
     /// <summary>Confirmação dentro da própria página antes de apagar (fixados são mantidos).</summary>
     private void ConfirmClear(StackPanel host, Button clear)
     {
-        var (items, pinned, _) = ClipHost.Stats();
-        int n = items - pinned;
+        var pending = ClipHost.PlanClear();
+        int n = pending.Length;
         if (n <= 0) { _clipStats!.Text = global::WinStatusBar.Services.Localization.T("Não há itens não fixados para apagar."); return; }
         var bar = new InfoBar
         {
@@ -485,7 +561,15 @@ public sealed partial class SettingsWindow
         host.Children.Add(bar);
         void Close() { host.Children.Remove(bar); clear.IsEnabled = true; UpdateClipStats(); }
         no.Click += (_, _) => Close();
-        yes.Click += (_, _) => { int removed = ClipHost.ClearUnpinned(); Close(); _clipStats!.Text = $"{removed:N0} itens apagados. " + _clipStats.Text; };
+        yes.Click += async (_, _) =>
+        {
+            yes.IsEnabled = no.IsEnabled = false;
+            var result = await ClipHost.ClearUnpinnedAsync(pending);
+            Close();
+            string detail = result.Pending > 0 ? $"{result.Pending:N0} exclusões pendentes até reabrir. " : "";
+            if (result.Failed > 0) detail += $"{result.Failed:N0} falhas ao excluir. ";
+            _clipStats!.Text = $"{result.Removed:N0} itens apagados. " + detail + _clipStats.Text;
+        };
     }
 
     private void UpdateClipStats()
@@ -510,6 +594,7 @@ public sealed partial class SettingsWindow
     /// <summary>Recarrega os controles extras quando a janela é reaberta (os valores podem ter mudado pela bandeja).</summary>
     private void LoadExtraValues(bool afterRestore = false)
     {
+        UpdateCloudWarning();
         _extrasLoading = true;
         try
         {
@@ -537,12 +622,22 @@ public sealed partial class SettingsWindow
     }
 
     // ------------------------------------------------------------------ peças (mesmo estilo das linhas em XAML)
+    private readonly TextBlock _cloudBackupWarning = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+
+    private void UpdateCloudWarning()
+    {
+        string? issue = _app.Settings.CloudBackupIssue;
+        _cloudBackupWarning.Text = issue is null ? "" : Localization.T(issue);
+        _cloudBackupWarning.Visibility = issue is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void Commit(Action<AppSettings> change)
     {
         if (_extrasLoading || _loading) return;
         try
         {
             if (!_app.Settings.TryChangeWindow(_displayedRevision, change)) return;
+            UpdateCloudWarning();
             _app.ApplySettings();
             SaveStatusIcon.Glyph = "";
             SaveStatusText.Text = global::WinStatusBar.Services.Localization.F("Alterações salvas · {0:HH:mm}", new object?[] {DateTime.Now});

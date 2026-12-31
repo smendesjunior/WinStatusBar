@@ -16,27 +16,30 @@ public sealed record SpeedTestResult(double? DownloadMbps, double? UploadMbps, d
 public sealed class SpeedTest
 {
     private const string Down = "https://speed.cloudflare.com/__down?bytes=", Up = "https://speed.cloudflare.com/__up";
-    private static readonly HttpClient Http = CreateClient();
+    private static readonly HttpClient Shared = CreateClient();
+    private readonly HttpClient Http = Shared;
     private readonly TimeSpan Duration = TimeSpan.FromSeconds(8), Warmup = TimeSpan.FromSeconds(1);
     private readonly int Poll = 200;
     private readonly long DownCap, UpCap, DownChunk = 50_000_000, UpChunk = 25_000_000;
 
     public SpeedTest() { }
 
-    private SpeedTest(TimeSpan duration, TimeSpan warmup, long downCap, long upCap)
+    private SpeedTest(TimeSpan duration, TimeSpan warmup, long downCap, long upCap, HttpClient client)
     {
+        Http = client;
         Duration = duration; Warmup = warmup; Poll = 50;
         DownCap = downCap; UpCap = upCap; DownChunk = downCap / 4; UpChunk = upCap / 4;
     }
 
-    public static SpeedTest Light() => new(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(0.5), 12_000_000, 4_000_000);
+    public static SpeedTest Light() => Light(Shared);
+    internal static SpeedTest Light(HttpClient client) => new(TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(0.5), 12_000_000, 4_000_000, client);
 
     /// <summary>Fase e valor parcial (Mbps ou ms), chamado várias vezes por segundo fora da thread de UI.</summary>
     public event Action<SpeedTestPhase, double>? Progress;
 
     private static HttpClient CreateClient()
     {
-        var handler = new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.None, PooledConnectionLifetime = TimeSpan.FromMinutes(1) };
+        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.None, PooledConnectionLifetime = TimeSpan.FromMinutes(1) };
         var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("WinStatusBar-SpeedTest/1.0");
         return client;
@@ -71,7 +74,15 @@ public sealed class SpeedTest
     }
 
     private delegate Task Worker(Counter counter, CancellationToken ct);
-    private sealed class Counter { public long Bytes; }
+    private sealed class Counter
+    {
+        public long Bytes;
+        private long _reserved;
+
+        // Cada conexão reserva seu bloco antes de iniciar o HTTP, inclusive durante o aquecimento.
+        public bool Reserve(long length, long limit)
+            => limit == 0 || Interlocked.Add(ref _reserved, length) <= limit;
+    }
 
     private async Task<double?> MeasureAsync(SpeedTestPhase phase, Worker worker, long cap, CancellationToken ct)
     {
@@ -105,15 +116,21 @@ public sealed class SpeedTest
     private async Task DownloadWorker(Counter counter, CancellationToken ct)
     {
         var buffer = new byte[64 * 1024];
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && counter.Reserve(DownChunk, DownCap))
         {
             try
             {
                 using var r = await Http.GetAsync(Down + DownChunk, HttpCompletionOption.ResponseHeadersRead, ct);
                 if (!r.IsSuccessStatusCode) return;
                 await using var s = await r.Content.ReadAsStreamAsync(ct);
-                int n;
-                while ((n = await s.ReadAsync(buffer, ct)) > 0) Interlocked.Add(ref counter.Bytes, n);
+                long remaining = DownChunk;
+                while (remaining > 0)
+                {
+                    int n = await s.ReadAsync(buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length)), ct);
+                    if (n == 0) break;
+                    remaining -= n;
+                    Interlocked.Add(ref counter.Bytes, n);
+                }
             }
             catch { return; }
         }
@@ -121,7 +138,7 @@ public sealed class SpeedTest
 
     private async Task UploadWorker(Counter counter, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        while (!ct.IsCancellationRequested && counter.Reserve(UpChunk, UpCap))
         {
             try
             {

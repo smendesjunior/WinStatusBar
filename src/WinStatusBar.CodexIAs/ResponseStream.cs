@@ -6,7 +6,7 @@ namespace CodexIAs;
 /// Escritor da resposta no formato de streaming da Responses API: um item de mensagem no índice 0, texto só crescendo
 /// (o Codex recebe só o que falta) e o item fechado no fim. Os eventos são os mesmos de antes da extração.
 /// </summary>
-internal sealed class ResponseStream(Func<JsonObject, Task> emit)
+internal sealed class ResponseStream(Func<JsonObject, Task> emit, bool appendOnly = false)
 {
     private readonly string _messageId = "msg_cdx_" + Guid.NewGuid().ToString("N");
 
@@ -19,20 +19,20 @@ internal sealed class ResponseStream(Func<JsonObject, Task> emit)
         ["item"] = new JsonObject { ["type"] = "message", ["id"] = _messageId, ["role"] = "assistant", ["status"] = "in_progress", ["content"] = new JsonArray() },
     });
 
-    /// <summary>Novo retrato do texto: manda só a parte nova quando ele estende o que já foi enviado.</summary>
-    public async Task TextAsync(string snapshot)
+    /// <summary>O protocolo só acrescenta texto. Provedores que revisam a resposta aguardam o texto confirmado.</summary>
+    public Task TextAsync(string snapshot) => appendOnly ? AppendAsync(snapshot) : Task.CompletedTask;
+
+    private async Task AppendAsync(string snapshot)
     {
-        if (snapshot.Length > Sent.Length && snapshot.StartsWith(Sent, StringComparison.Ordinal))
-            await emit(Delta(snapshot[Sent.Length..]));
+        if (snapshot.Length <= Sent.Length || !snapshot.StartsWith(Sent, StringComparison.Ordinal)) return;
+        await emit(Delta(snapshot[Sent.Length..]));
         Sent = snapshot;
     }
 
     /// <summary>Fecha a mensagem com o texto final e devolve os itens da resposta.</summary>
     public async Task<JsonArray> FinishAsync(string final)
     {
-        if (final.Length > Sent.Length && final.StartsWith(Sent, StringComparison.Ordinal))
-            await emit(Delta(final[Sent.Length..]));
-        Sent = final;
+        await AppendAsync(final);
         var item = new JsonObject
         {
             ["type"] = "message", ["id"] = _messageId, ["role"] = "assistant", ["status"] = "completed",

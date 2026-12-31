@@ -17,6 +17,24 @@ internal sealed class FrameCadence(int hz)
         return new FrameCadence(hz) { TargetFps = hz >= 59 && !modest ? hz : 30 };
     }
 
+    private static long _nextFailureLog;
+
+    // A lista imutável permite que um efeito se remova durante o próprio quadro.
+    public static void Dispatch(Action<double>? draw, double time)
+    {
+        foreach (var effect in Delegate.EnumerateInvocationList(draw))
+        {
+            try { effect(time); }
+            catch (Exception ex)
+            {
+                long now = Environment.TickCount64;
+                if (now < _nextFailureLog) continue;
+                _nextFailureLog = now + 10_000;
+                App.Log("Animação: " + ex.Message);
+            }
+        }
+    }
+
     public bool TakePulse()
     {
         if (TargetFps == hz) return true;
@@ -60,5 +78,40 @@ internal sealed class MonitorPulses(FrameCadence effects, FrameCadence charts)
     {
         int due = Interlocked.Exchange(ref _pending, 0);
         return ((due & Effects) != 0, (due & Charts) != 0);
+    }
+}
+
+/// <summary>
+/// Uma espera nativa por saída, inclusive se o driver parar de responder. Parar solta a referência
+/// à janela de imediato. Só a thread nativa, após devolver o adaptador, libera outra espera.
+/// </summary>
+internal sealed class VerticalBlankLease
+{
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, VerticalBlankLease> Waiting =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly string _device;
+    private Action? _pulse;
+    private long _lastPulse;
+
+    private VerticalBlankLease(string device, long now, Action pulse) => (_device, _lastPulse, _pulse) = (device, now, pulse);
+    public static VerticalBlankLease? TryAcquire(string device, long now, Action pulse)
+    {
+        var lease = new VerticalBlankLease(device, now, pulse);
+        return Waiting.TryAdd(device, lease) ? lease : null;
+    }
+
+    public bool Stopped => Volatile.Read(ref _pulse) is null;
+    public bool Expired(long now) => Stopped || now - Volatile.Read(ref _lastPulse) >= 500;
+    public void Pulse()
+    {
+        Volatile.Write(ref _lastPulse, Environment.TickCount64);
+        Volatile.Read(ref _pulse)?.Invoke();
+    }
+
+    public void Stop() => Interlocked.Exchange(ref _pulse, null);
+    public void Release()
+    {
+        Stop();
+        Waiting.TryRemove(new KeyValuePair<string, VerticalBlankLease>(_device, this));
     }
 }

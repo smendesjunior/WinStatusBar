@@ -19,6 +19,50 @@ public static class CodexComposerProtocol
         .Select(name => name.Value)
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+    public static (int Start, string Query)? MentionAt(string text, int caret)
+    {
+        if (caret < 1 || caret > text.Length) return null;
+        var match = Regex.Match(text[..caret], @"(?<![\w@])@([\w-]*)\z");
+        return match.Success ? (match.Index, match.Groups[1].Value) : null;
+    }
+
+    public static bool Matches(CodexPluginMention plugin, string query) =>
+        plugin.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || plugin.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+    public static (string Text, int Caret)? InsertMention(string text, int caret, CodexPluginMention plugin)
+    {
+        if (MentionAt(text, caret) is not { } mention || !Matches(plugin, mention.Query)) return null;
+        int end = caret + Regex.Match(text[caret..], @"^[\w-]*").Length;
+        string insertion = "@" + plugin.Name + (end < text.Length && char.IsWhiteSpace(text[end]) ? "" : " ");
+        return (text[..mention.Start] + insertion + text[end..], mention.Start + insertion.Length);
+    }
+
+    /// <summary>Somente confirmação sem campos. Formulários, login e formatos desconhecidos não são respondidos.</summary>
+    public static bool IsSimpleConfirmation(JsonElement args)
+    {
+        if (args.ValueKind != JsonValueKind.Object ||
+            args.TryGetProperty("mode", out var mode) && (mode.ValueKind != JsonValueKind.String || mode.GetString() != "form") ||
+            !args.TryGetProperty("requestedSchema", out var schema) || schema.ValueKind != JsonValueKind.Object ||
+            !schema.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String || type.GetString() != "object" ||
+            !schema.TryGetProperty("properties", out var fields) || fields.ValueKind != JsonValueKind.Object || fields.EnumerateObject().Any())
+            return false;
+        var names = new HashSet<string>();
+        foreach (var field in args.EnumerateObject())
+            if (!names.Add(field.Name) || field.Name is not ("mode" or "requestedSchema" or "threadId" or "turnId" or
+                "serverName" or "message" or "_meta")) return false;
+        names.Clear();
+        foreach (var field in schema.EnumerateObject())
+            if (!names.Add(field.Name) || !(field.Name switch
+            {
+                "type" or "properties" => true,
+                "required" => field.Value.ValueKind == JsonValueKind.Array && field.Value.GetArrayLength() == 0,
+                "$schema" or "title" or "description" => field.Value.ValueKind == JsonValueKind.String,
+                "additionalProperties" => field.Value.ValueKind == JsonValueKind.False,
+                _ => false
+            })) return false;
+        return true;
+    }
+
     public static IReadOnlyList<CodexPluginMention> ReadPlugins(JsonElement result)
     {
         var plugins = new List<CodexPluginMention>();

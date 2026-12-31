@@ -38,16 +38,6 @@ internal sealed class DesktopControlClient : IDisposable
             var elevated=await ExecuteAsync(new DesktopActionRequest("request_elevation"),ct);
             if(!elevated.Success)return elevated with { Text=elevated.Text+" Nada foi executado como administrador ("+DesktopAgentLoop.Describe(request)+")." };
         }
-        if(!_elevated && !wantsAdmin && !_declined && DesktopActionCatalog.RetryElevatedOnDenied(request))
-        {
-            // Operação atômica negada pelo Windows antes de qualquer efeito: repete uma vez no auxiliar elevado (UAC nativo).
-            var first=await SendAsync(request,ct);
-            if(first.Status!=DesktopStatus.Blocked||!first.Text.Contains(DesktopStatus.NeedsAdmin,StringComparison.Ordinal))return first;
-            var admin=await ExecuteAsync(new DesktopActionRequest("request_elevation"),ct);
-            if(!admin.Success)return first with { Text=first.Text+" "+admin.Text };
-            var retried=await ExecuteAsync(request with { Elevated=true },ct);
-            return retried with { Text="(repetida como administrador após o UAC) "+retried.Text };
-        }
         if(request.Action=="request_elevation")
         {
             if(_elevated)return new("O auxiliar já está elevado. As operações com \"elevated\":true rodam como administrador; as demais seguem sem elevação.");
@@ -61,34 +51,41 @@ internal sealed class DesktopControlClient : IDisposable
     }
     private async Task<DesktopActionResult> SendAsync(DesktopActionRequest request,CancellationToken ct)
     {
-        for(int attempt=0;;attempt++)
+        try
         {
-            bool written=false,wasElevated=_elevated;
-            try
-            {
-                if(_pipe is null)await ConnectAsync(false,ct);
-                if(!_enabled())return new("Controle desativado antes da execução.",Success:false,Status:DesktopStatus.Blocked);
-                if(_process is not null)AllowSetForegroundWindow((uint)_process.Id);
-                using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
-                deadline.CancelAfter(TimeSpan.FromSeconds(request.EffectiveTimeoutSeconds + 10)); // Broker deadline + bounded shutdown/reply.
-                await _writer!.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(),deadline.Token);await _writer.FlushAsync(deadline.Token);
-                written=true;
-                string? line=await _reader!.ReadLineAsync(deadline.Token);
-                if(line is null){Close();return new("O auxiliar encerrou a conexão. O resultado da ação não foi confirmado.",Success:false);}
-                var result=JsonSerializer.Deserialize<DesktopActionResult>(line)??new("Resposta inválida do auxiliar.",Success:false);
-                // Depois de estourar o prazo o auxiliar se encerra: fecha já, para o próximo pedido abrir outro sem erro de canal.
-                if(result.Text.StartsWith("A operação excedeu",StringComparison.Ordinal))Close();
-                return result;
-            }
-            catch(IOException) when(!written&&attempt==0&&!wasElevated)
-            {
-                // Canal quebrado ANTES de entregar o pedido (auxiliar encerrado): nada foi executado; reconecta e reenvia uma vez.
-                Close();
-            }
-            catch(OperationCanceledException) when(!ct.IsCancellationRequested)
-            {Close();return new("O auxiliar não respondeu no prazo e a conexão foi encerrada. O resultado da ação não foi confirmado.",Success:false);}
-            catch{Close();throw;}
+            if(_pipe is null)await ConnectAsync(false,ct);
+            if(!_enabled())return new("Controle desativado antes da execução.",Success:false,Status:DesktopStatus.Blocked);
+            if(_process is not null)AllowSetForegroundWindow((uint)_process.Id);
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(request.EffectiveTimeoutSeconds + 10));
+            var result=await ExchangeAsync(request,_writer!,_reader!,deadline.Token);
+            if(result.Method==DesktopStatus.UncertainMethod)Close();
+            return result;
         }
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested)
+        {Close();return DesktopStatus.Unconfirmed("O auxiliar não respondeu no prazo.");}
+        catch{Close();throw;}
+    }
+
+    // WriteLineAsync já pode entregar a linha, mesmo se o AutoFlush ou o Flush seguinte falhar.
+    // Há um único pedido em trânsito. A perda da resposta encerra o canal, nunca reenvia o pedido.
+    internal static async Task<DesktopActionResult> ExchangeAsync(DesktopActionRequest request, TextWriter writer,
+        TextReader reader, CancellationToken ct)
+    {
+        var delivery=new DesktopDelivery(Guid.NewGuid(),request);
+        string payload=JsonSerializer.Serialize(delivery);
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            await writer.WriteLineAsync(payload.AsMemory(),ct);
+            await writer.FlushAsync(ct);
+            string? line=await reader.ReadLineAsync(ct);
+            if(line is not null && JsonSerializer.Deserialize<DesktopReceipt>(line) is { Result.Text: not null } receipt
+                && receipt.Id==delivery.Id) return receipt.Result;
+        }
+        catch(Exception ex) when(ex is IOException or JsonException or ObjectDisposedException or InvalidOperationException)
+        { /* A linha pode ter sido recebida, inclusive quando a gravação falhou. */ }
+        return DesktopStatus.Unconfirmed("O auxiliar não confirmou a entrega ou o resultado da operação.");
     }
     private async Task ConnectAsync(bool elevated,CancellationToken ct)
     {

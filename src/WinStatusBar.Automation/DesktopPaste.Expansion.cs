@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using WinStatusBar.Core.Ai;
 using WinStatusBar.ExecutorExpansion;
 
@@ -6,59 +5,56 @@ namespace WinStatusBar.Automation;
 
 internal sealed partial class DesktopRuntime
 {
-    [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
-    private async Task<DesktopActionResult?> ExpandedPasteAsync(DesktopActionRequest r, CancellationToken ct)
+    private async Task<DesktopActionResult?> ExpandedPasteAsync(DesktopActionRequest r, CancellationToken ct, DesktopWindowGuard.Identity? observed)
     {
         if (r.Action != "paste") return null;
         IntPtr hwnd = ResolveWindow(r);
+        var original = WindowIdentity(hwnd);
         Activate(hwnd); await WaitForInputFocusAsync(hwnd, ct);
-        ClipboardPreservation snapshot;
-        try { snapshot = await RunStaAsync(ClipboardPreservation.Capture); }
+        var expected = observed ?? WindowIdentity(hwnd);
+        if (original.Pid != expected.Pid || r.ExpectedPid != 0 && expected.Pid != r.ExpectedPid)
+            return new("A janela mudou de processo.", Success: false, Status: DesktopStatus.Blocked);
+        bool? alreadyVisible = r.Text is { Length: > 0 } text ? PasteVisible(hwnd, text) : null;
+        bool sent, restored;
+        bool inputStarted = false;
+        try
+        {
+            (sent, restored) = await RunStaAsync(() =>
+            {
+                using var board = new ClipboardPreservation(r);
+                DesktopWindowGuard.Check(expected, ForegroundIdentity, ct);
+                return PasteGuard.Run(board, () =>
+                {
+                    DesktopWindowGuard.Check(expected, ForegroundIdentity, ct);
+                    inputStarted = true;
+                    // Um único pacote. A área é liberada assim que os eventos entram na fila.
+                    Send([Key(0x11,'\0',0),Key(0x56,'\0',0),Key(0x56,'\0',2),Key(0x11,'\0',2)]);
+                }, () => Thread.Sleep(500), ct);
+            }, ct);
+        }
+        catch (OperationCanceledException) { throw; }
         catch (Exception)
         {
-            return new("Não foi possível preservar todos os formatos da área de transferência. Nada foi colado; use transferência direta/API ou outra ferramenta disponível.",
-                Success: false, Status: DesktopStatus.Blocked, Method: "clipboard/preservation");
+            return inputStarted
+                ? DesktopStatus.Unconfirmed("Falha durante a colagem ou restauração da área de transferência.")
+                : new("Não foi possível preservar os formatos ou confirmar a janela. Nenhum comando de colar foi enviado.",
+                    Success: false, Status: DesktopStatus.Blocked, Method: "clipboard/preservation");
         }
-        using (snapshot)
-        {
-            uint placed = 0;
-            bool sent = false, restored = false;
-            try
-            {
-                var prepared = await new ClipboardExpansion().ExecuteAsync(r with { Action = "clipboard_set" }, ct);
-                if (!prepared.Success) return prepared;
-                placed = GetClipboardSequenceNumber();
-                ct.ThrowIfCancellationRequested(); EnsureForeground(hwnd);
-                SendKeys("Ctrl+V"); sent = true;
-                await Task.Delay(500, ct);
-            }
-            finally
-            {
-                // Never overwrite a newer clipboard value placed by the user or another application.
-                if (placed != 0 && GetClipboardSequenceNumber() == placed)
-                {
-                    try { await RunStaAsync(() => { snapshot.Restore(); return true; }); restored = true; }
-                    catch { }
-                }
-            }
-            string restoredText = restored ? "Área de transferência anterior restaurada." : "Área de transferência não restaurada (mudou ou ficou indisponível).";
-            // Conferência pela acessibilidade: o texto colado aparece no valor de algum controle da janela?
-            if (sent && r.Text is { Length: > 0 } pastedText && PasteVisible(hwnd, pastedText))
-                return new($"Colado e conferido em {Label(hwnd)} ({pastedText.Length} caracteres). {restoredText}",
-                    Status: DesktopStatus.Done, Method: "clipboard+native-input/verified-uia");
-            DesktopActionResult? observation = null;
-            try { observation = Observe(hwnd, r.Image == true); } catch { }
-            // Enviado mas não verificável (campo sem acessibilidade, arquivos, imagem): o lote segue, marcado como parcial;
-            // a IA confere antes de repetir.
-            return new((sent ? $"Ctrl+V enviado à janela correta ({Label(hwnd)}); o efeito não pôde ser lido pela acessibilidade. " : "Comando de colar não confirmado. ") +
-                restoredText + " Confira antes de repetir (não duplique)." +
-                (observation is null ? " Observação indisponível." : "\nObservação automática:\n" + observation.Text),
-                ImagePath: observation?.ImagePath, Success: sent, Status: DesktopStatus.Partial, Method: "clipboard+native-input/unverified");
-        }
+        if (!sent) return new("A área de transferência mudou ou ficou indisponível. Nenhum comando de colar foi enviado.",
+            Success: false, Status: DesktopStatus.Blocked, Method: "clipboard/changed");
+        if (!restored) return DesktopStatus.Unconfirmed("A área de transferência mudou durante a colagem. O conteúdo posterior foi preservado.");
+        if (alreadyVisible == false && r.Text is { Length: > 0 } pastedText && PasteVisible(hwnd, pastedText) == true)
+            return new($"Colado e conferido em {Label(hwnd)} ({pastedText.Length} caracteres). Área de transferência anterior restaurada.",
+                Status: DesktopStatus.Done, Method: "clipboard+native-input/verified-uia");
+        DesktopActionResult? observation = null;
+        try { observation = Observe(hwnd, r.Image == true); } catch { }
+        return new($"Ctrl+V enviado a {Label(hwnd)}. Área de transferência anterior restaurada. O efeito não pôde ser confirmado. Confira antes de repetir." +
+            (observation is null ? " Observação indisponível." : "\nObservação automática:\n" + observation.Text),
+            ImagePath: observation?.ImagePath, Status: DesktopStatus.Partial, Method: "clipboard+native-input/unverified");
     }
 
     /// <summary>Lê os controles da janela (até 2 s) e procura o início do texto colado, sem espaços e quebras.</summary>
-    private static bool PasteVisible(IntPtr hwnd, string text)
+    private static bool? PasteVisible(IntPtr hwnd, string text)
     {
         static string Norm(string s) => new(s.Where(c => !char.IsWhiteSpace(c) && c is not ('​' or '﻿')).ToArray());
         string probe = Norm(text);
@@ -67,9 +63,9 @@ internal sealed partial class DesktopRuntime
         try
         {
             var capture = Task.Run(() => WinStatusBar.Services.ContextActions.Capture(hwnd));
-            if (!capture.Wait(TimeSpan.FromSeconds(2))) return false;
+            if (!capture.Wait(TimeSpan.FromSeconds(2))) return null;
             return capture.Result.Controls.Any(c => Norm(c.Value).Contains(probe, StringComparison.Ordinal) || Norm(c.Name).Contains(probe, StringComparison.Ordinal));
         }
-        catch { return false; }
+        catch { return null; }
     }
 }

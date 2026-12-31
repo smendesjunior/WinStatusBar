@@ -35,8 +35,8 @@ internal static class GoogleUsageSession
     private static readonly string ApiCacheFile = Path.Combine(Folder, "api-usage.json");
     public sealed record ApiSnapshot(string? Tier, List<WinStatusBar.Core.Ai.AiStudioModelLimit> Models, DateTimeOffset Updated, string? Period = null)
     {
-        /// <summary>Os números "usados" valem para hoje (intervalo de um dia) ou são o pico do intervalo maior.</summary>
-        public bool Daily => WinStatusBar.Core.Ai.AiStudioUsage.IsDaily(Period);
+        /// <summary>O uso só vale para hoje quando a página indica o dia do calendário.</summary>
+        public bool Daily => WinStatusBar.Core.Ai.AiStudioUsage.IsToday(Period);
     }
     /// <summary>Último uso lido da chave de API do Gemini (null enquanto não houver leitura).</summary>
     public static ApiSnapshot? Api { get; private set; } = ReadApi();
@@ -48,7 +48,7 @@ internal static class GoogleUsageSession
     public static string ApiLimitsPage => ApiLimitUrls[_apiUrl % ApiLimitUrls.Length];
     /// <summary>"Atualizar agora": a próxima leitura inclui o AI Studio mesmo dentro do intervalo de 1 minuto.</summary>
     public static void ForceApi() => ApiTried = default;
-    /// <summary>Modelos a mostrar: os usados hoje (mais usados primeiro) e o modelo padrão da barra; no máximo 4.</summary>
+    /// <summary>Modelos a mostrar: os usados no intervalo (mais usados primeiro) e o modelo padrão da barra; no máximo 4.</summary>
     public static IReadOnlyList<WinStatusBar.Core.Ai.AiStudioModelLimit> ApiModelsToShow()
     {
         if (Api is null) return [];
@@ -93,6 +93,7 @@ internal static class GoogleUsageSession
     public static string IntervalText => _interval <= TimeSpan.FromMinutes(1) ? "Atualiza a cada minuto." : $"Atualiza a cada {_interval.TotalMinutes:0} min.";
     private static WebView2? _web;
     private static bool _interactive, _busy;
+    private static readonly Core.Ai.QuotaBrowserGate Browser = new();
     private static DispatcherQueueTimer? _timer;
 
     /// <summary>Atualiza no intervalo das cotas enquanto houver sessão (chamado uma vez pela aplicação).</summary>
@@ -114,7 +115,7 @@ internal static class GoogleUsageSession
     }
 
     /// <summary>Saída da barra: para o timer e não abre mais a janela oculta (recriada depois do Exit, ela mantinha o processo vivo).</summary>
-    public static void Stop() { _timer?.Stop(); _ui = null; }
+    public static void Stop() { _timer?.Stop(); _ui = null; Browser.CancelRefresh(); }
 
     /// <summary>
     /// Fecha a janela oculta quando ninguém precisa dela (sem leitura em andamento, sem a janela de login aberta e sem o
@@ -123,7 +124,7 @@ internal static class GoogleUsageSession
     /// </summary>
     private static void CloseIfIdle()
     {
-        if (_busy || _interactive || _live > 0 || _window is not { } window) return;
+        if (_busy || _interactive || Browser.ExclusivePending || _live > 0 || _window is not { } window) return;
         var web = _web;
         _window = null; _web = null;
         try { web?.Close(); } catch { }
@@ -144,30 +145,39 @@ internal static class GoogleUsageSession
                 bounds = new(monitor.Work.Left + (monitor.Work.Width - w) / 2, monitor.Work.Top + (monitor.Work.Height - h) / 2, w, h);
             }
             if (File.Exists(App.IconPath)) window.AppWindow.SetIcon(App.IconPath);
-            window.AppWindow.Closing += (sender, e) => { e.Cancel = true; _interactive = false; NoActivate(window, true); sender.Hide(); sender.IsShownInSwitchers = false; Refresh(); };
-            window.Closed += (_, _) => { _window = null; _web = null; };
-            _window = window; _web = web;
-            window.AppWindow.IsShownInSwitchers = false;
-            NoActivate(window, true);
-            var monitors = WinStatusBar.Interop.Win32.GetMonitors();
-            window.AppWindow.MoveAndResize(new(monitors.Select(m => m.Work.Left).DefaultIfEmpty(0).Min() - bounds.Width - 1024,
-                monitors.Select(m => m.Work.Top).DefaultIfEmpty(0).Min() - bounds.Height - 1024, bounds.Width, bounds.Height));
-            window.AppWindow.Show(false);
-            Directory.CreateDirectory(Folder);
-            var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(Folder, "Profile"), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = WinStatusBar.Core.Ai.HiddenWebPage.BrowserArguments });
-            await web.EnsureCoreWebView2Async(env);
-            web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
-            web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
-            web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
-            web.Tag = bounds;
+            window.AppWindow.Closing += (sender, e) => { if (_window != window) return; e.Cancel = true; _interactive = false; NoActivate(window, true); sender.Hide(); sender.IsShownInSwitchers = false; Refresh(); };
+            window.Closed += (_, _) => { if (_window == window) { _window = null; _web = null; _interactive = false; } };
+            try
+            {
+                window.AppWindow.IsShownInSwitchers = false;
+                NoActivate(window, true);
+                var monitors = WinStatusBar.Interop.Win32.GetMonitors();
+                window.AppWindow.MoveAndResize(new(monitors.Select(m => m.Work.Left).DefaultIfEmpty(0).Min() - bounds.Width - 1024,
+                    monitors.Select(m => m.Work.Top).DefaultIfEmpty(0).Min() - bounds.Height - 1024, bounds.Width, bounds.Height));
+                window.AppWindow.Show(false);
+                Directory.CreateDirectory(Folder);
+                var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, Path.Combine(Folder, "Profile"), new CoreWebView2EnvironmentOptions { AdditionalBrowserArguments = WinStatusBar.Core.Ai.HiddenWebPage.BrowserArguments });
+                await web.EnsureCoreWebView2Async(env);
+                web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
+                web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
+                web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
+                web.Tag = bounds;
+                _window = window; _web = web;
+            }
+            catch
+            {
+                try { web.Close(); } catch { }
+                try { window.Close(); } catch { }
+                throw;
+            }
         }
         if (visible)
         {
-            _interactive = true;
             NoActivate(_window, false);
             _window.AppWindow.IsShownInSwitchers = true;
             if (_web!.Tag is Windows.Graphics.RectInt32 b) _window.AppWindow.MoveAndResize(b);
             _window.Activate();
+            _interactive = true;
         }
         return _web!;
     }
@@ -181,51 +191,81 @@ internal static class GoogleUsageSession
         if (next != ex) WinStatusBar.Interop.Win32.SetWindowLongPtr(hwnd, WinStatusBar.Interop.Win32.GWL_EXSTYLE, next);
     }
 
-    /// <summary>Abre a página de limites numa janela visível para a pessoa entrar na conta Google.</summary>
+    /// <summary>Uma solicitação interativa tem precedência sobre a consulta em segundo plano.</summary>
     public static void ShowSignIn() => _ui?.TryEnqueue(async () =>
-    {
-        try { var web = await EnsureAsync(true); web.CoreWebView2.Navigate(UsageUrl); }
-        catch (Exception ex) { App.Log("Cotas do Gemini: " + ex.Message); }
-    });
-
-    public static void SignOut() => _ui?.TryEnqueue(async () =>
     {
         try
         {
-            var web = await EnsureAsync(false);
-            await web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
-            web.CoreWebView2.Navigate("about:blank");
+            await Browser.ExclusiveAsync(async () =>
+            {
+                if (_ui is null) return;
+                if (_interactive) { _window?.Activate(); return; }
+                var web = await EnsureAsync(true);
+                web.CoreWebView2.Navigate(UsageUrl);
+            });
         }
-        catch { }
-        try { File.Delete(CacheFile); } catch { }
-        Current = null; Changed?.Invoke();
-        CloseIfIdle();
+        catch (Exception ex)
+        {
+            _interactive = false;
+            try { _window?.AppWindow.Hide(); } catch { }
+            App.Log("Cotas do Gemini: " + ex.GetType().Name);
+        }
+        finally { CloseIfIdle(); }
     });
 
-    /// <summary>Lê a página em segundo plano (sem ativar janelas); não faz nada com a janela de login aberta.</summary>
-    public static void Refresh() => _ui?.TryEnqueue(async () =>
+    /// <summary>Executada na interface pelo cartão da conta, com o chat já inativo e bloqueado.</summary>
+    public static async Task SignOutAsync()
     {
-        if (_busy || _interactive) return;
+        if (_ui?.HasThreadAccess != true) throw new InvalidOperationException("Interface indisponível.");
+        try
+        {
+            await Browser.ExclusiveAsync(async () =>
+            {
+                if (_interactive) throw new InvalidOperationException("Feche a janela de login antes de sair.");
+                var web = await EnsureAsync(false);
+                web.CoreWebView2.Stop();
+                web.CoreWebView2.Navigate("about:blank");
+                await web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
+                File.Delete(CacheFile);
+                File.Delete(ApiCacheFile);
+                Api = null; ApiError = null; ApiTried = default; _apiUrl = 0;
+                Current = null;
+                Changed?.Invoke();
+            });
+        }
+        finally { CloseIfIdle(); }
+    }
+
+    /// <summary>Lê a página em segundo plano (sem ativar janelas); não faz nada com a janela de login aberta.</summary>
+    public static void Refresh() => _ui?.TryEnqueue(async () => await Browser.RefreshAsync(ReadAsync));
+
+    private static async Task ReadAsync(CancellationToken ct)
+    {
+        if (_busy || _interactive || _ui is null) return;
         _busy = true;
         try
         {
             var web = await EnsureAsync(false);
+            ct.ThrowIfCancellationRequested();
             web.CoreWebView2.Navigate(UsageUrl);
             string text = "";
             for (int i = 0; i < 60; i++)
             {
-                await Task.Delay(500);
+                await Task.Delay(500, ct);
                 string raw = await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
+                ct.ThrowIfCancellationRequested();
                 text = JsonSerializer.Deserialize<string>(raw) ?? "";
                 if (Regex.IsMatch(text, @"(Quantidade usada|Amount used)\s*:?\s*\d", RegexOptions.IgnoreCase)) break;
                 if (web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase) && i > 10) break;
             }
+            ct.ThrowIfCancellationRequested();
             var parsed = Parse(text);
             if (parsed is not null)
             {
                 // Conta: o botão de perfil do Google traz "Conta do Google: Nome (email)" no rótulo acessível.
                 string label = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync(
                     "(() => { const e = [...document.querySelectorAll('a[aria-label],button[aria-label]')].find(x => /@/.test(x.getAttribute('aria-label'))); return e ? e.getAttribute('aria-label') : ''; })()")) ?? "";
+                ct.ThrowIfCancellationRequested();
                 var email = Regex.Match(label, @"[\w.+-]+@[\w-]+\.[\w.-]+");
                 var name = Regex.Match(label, @":\s*([^(\r\n]+?)\s*\(");
                 parsed = parsed with { Email = email.Success ? email.Value : Current?.Email, Name = name.Success ? name.Groups[1].Value.Trim() : Current?.Name };
@@ -242,26 +282,30 @@ internal static class GoogleUsageSession
             // Limites da chave de API: no máximo 1 leitura por minuto com o menu aberto (que relê o plano a cada 2 s) e
             // 1 a cada 5 min em segundo plano, para a leitura do plano a cada minuto não dobrar as páginas abertas.
             if (parsed is not null && ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null && DateTimeOffset.Now - ApiTried > (_live > 0 ? TimeSpan.FromSeconds(60) : TimeSpan.FromMinutes(5)))
-                await ReadApiAsync(web);
+                await ReadApiAsync(web, ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { App.Log("Cotas do Gemini: " + ex.Message); }
         finally { _busy = false; CloseIfIdle(); }
-    });
+    }
 
     /// <summary>Lê a página oficial de limites do AI Studio (tabela por modelo) no mesmo WebView oculto.</summary>
-    private static async Task ReadApiAsync(WebView2 web)
+    private static async Task ReadApiAsync(WebView2 web, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         ApiTried = DateTimeOffset.Now;
         string url = ApiLimitUrls[_apiUrl % ApiLimitUrls.Length];
         web.CoreWebView2.Navigate(url);
         string text = "";
         for (int i = 0; i < 50; i++)
         {
-            await Task.Delay(500);
+            await Task.Delay(500, ct);
             text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''")) ?? "";
-            if (i > 6 && WinStatusBar.Core.Ai.AiStudioUsageText.Parse(text) is { Models.Count: > 0 }) { await Task.Delay(800); text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body.innerText")) ?? text; break; }
+            ct.ThrowIfCancellationRequested();
+            if (i > 6 && WinStatusBar.Core.Ai.AiStudioUsageText.Parse(text) is { Models.Count: > 0 }) { await Task.Delay(800, ct); text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body.innerText")) ?? text; break; }
             if (web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase) && i > 10) break;
         }
+        ct.ThrowIfCancellationRequested();
         // Diagnóstico local (endereço e início do texto), para ajustar a leitura se o Google mudar a página.
         try { File.WriteAllText(Path.Combine(Folder, "diagnostico-aistudio.txt"), web.CoreWebView2.Source + "\n\n" + (text.Length > 6000 ? text[..6000] : text)); } catch { }
         var parsed = WinStatusBar.Core.Ai.AiStudioUsageText.Parse(text);
@@ -277,7 +321,7 @@ internal static class GoogleUsageSession
         ApiError = null;
         Api = new(parsed.Tier, parsed.Models.ToList(), DateTimeOffset.Now, parsed.Period);
         // Intervalo não diário: na próxima leitura tenta outro endereço (até achar um que a página aceite como 1 dia).
-        if (!Api.Daily && _apiUrl % ApiLimitUrls.Length < ApiLimitUrls.Length - 1) { _apiUrl++; ApiTried = default; }
+        if (!WinStatusBar.Core.Ai.AiStudioUsage.IsDaily(Api.Period) && _apiUrl % ApiLimitUrls.Length < ApiLimitUrls.Length - 1) { _apiUrl++; ApiTried = default; }
         App.Log($"Cotas da API do Gemini: {parsed.Models.Count} modelo(s), intervalo {parsed.Period ?? "?"} ({new Uri(web.CoreWebView2.Source).PathAndQuery}).");
         try { File.WriteAllText(ApiCacheFile, JsonSerializer.Serialize(Api)); } catch { }
         Changed?.Invoke();

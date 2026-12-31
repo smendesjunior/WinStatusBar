@@ -7,6 +7,7 @@ public sealed record WindowsUpdateEntry(string Title, string Status, DateTime? D
 {
     public string? UpdateId { get; init; }
     public int Revision { get; init; }
+    public WindowsUpdateActivity? Activity { get; init; }
     public bool Downloaded { get; init; }
     public int? ErrorCode { get; init; }
     public bool CanInstall => Guid.TryParse(UpdateId, out _) && Revision >= 0;
@@ -144,6 +145,3 @@ public static class WindowsUpdateStatusReader
         }
     }
 }
-
-
-

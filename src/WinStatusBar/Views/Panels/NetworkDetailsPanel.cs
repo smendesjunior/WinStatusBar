@@ -26,6 +26,7 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     private readonly Dictionary<string, TextBlock> _fields = new();
     private readonly Grid _specs = new();
     private string? _alias;
+    private long _detailsGeneration;
     private int _topTicks;
     private long _nextDetailsMs;
     private readonly NetworkTopApps _top = new();
@@ -170,6 +171,8 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     {
         if (!_open) return;
         _open = false;
+        _detailsGeneration++;
+        _nextDetailsMs = 0;
         var watcher = _bluetoothWatcher;
         _bluetoothWatcher = null;
         if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop();
@@ -197,9 +200,10 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
         if (!(_open || _warming) || _disposed || _hub.LastNetwork is not { } net) return;
         try
         {
-            double up = net.UploadBytesPerSec ?? 0, down = net.DownloadBytesPerSec ?? 0;
-            _recvValue.Text = PanelKit.Bits(down); _sendValue.Text = PanelKit.Bits(up);
-            _fields[global::WinStatusBar.Services.Localization.T("Enviar")].Text = PanelKit.Bits(up); _fields[global::WinStatusBar.Services.Localization.T("Receber")].Text = PanelKit.Bits(down);
+            string up = net.UploadBytesPerSec is double u ? PanelKit.Bits(u) : "—";
+            string down = net.DownloadBytesPerSec is double d ? PanelKit.Bits(d) : "—";
+            _recvValue.Text = down; _sendValue.Text = up;
+            _fields[global::WinStatusBar.Services.Localization.T("Enviar")].Text = up; _fields[global::WinStatusBar.Services.Localization.T("Receber")].Text = down;
             var recv = _hub.NetDownHistory.ChartSnapshot(); var send = _hub.NetUpHistory.ChartSnapshot();
             static double Peak(ChartHistory h) => h.Values.TakeLast(ChartHistory.Window).DefaultIfEmpty(0).Max();
             double max = Math.Max(12_500, Math.Max(Peak(recv), Peak(send)) * 1.2);
@@ -281,6 +285,7 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
                 if (_bluetoothDevices.TryGetValue(change.Id, out var device)) device.Update(change);
             });
             watcher.Removed += (_, change) => Update(() => _bluetoothDevices.Remove(change.Id));
+            watcher.Stopped += (_, _) => Update(() => { _bluetoothWatcher = null; _bluetoothDevices.Clear(); });
             watcher.Start();
         }
         catch (Exception ex) { App.Log("Estado Bluetooth: " + ex.Message); }
@@ -289,9 +294,11 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     private void RenderBluetoothButton()
     {
         if (_bluetoothButton is null || _bluetoothLabel is null) return;
-        var names = _bluetoothDevices.Values.Where(BluetoothConnections.IsConnected)
-            .Select(d => string.IsNullOrWhiteSpace(d.Name) ? "Dispositivo Bluetooth" : d.Name)
-            .Distinct(StringComparer.CurrentCultureIgnoreCase).OrderBy(n => n).ToArray();
+        var connected = _bluetoothDevices.Values.Where(d => BluetoothConnections.IsConnected(d) == true).ToList();
+        var names = connected.Select(d => string.IsNullOrWhiteSpace(d.Name) ||
+                connected.Count(x => string.Equals(x.Name, d.Name, StringComparison.CurrentCultureIgnoreCase)) > 1
+                ? BluetoothPairing.Label(d.Name, d.Id) : d.Name)
+            .OrderBy(n => n).ToArray();
         _bluetoothLabel.Text = names.Length == 0 ? "Bluetooth" : names[0] + (names.Length > 1 ? $" +{names.Length - 1}" : "");
         ToolTipService.SetToolTip(_bluetoothButton, names.Length == 0 ? "Escolher dispositivo Bluetooth" : "Bluetooth · conectado: " + string.Join(", ", names));
         if (names.Length > 0) _bluetoothButton.Style = _accentStyle;
@@ -300,9 +307,17 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
 
     private async Task LoadDetailsAsync(string? alias)
     {
+        long generation = ++_detailsGeneration;
         if (alias is null) { _title.Text = global::WinStatusBar.Services.Localization.T("Rede"); _subtitle.Text = global::WinStatusBar.Services.Localization.T("Sem conexão"); PanelKit.FillSpecs(_specs, []); return; }
         var d = await Task.Run(() => NetworkDetails.Read(alias));
-        if (_disposed || alias != _alias || d is null) return;
+        if (_disposed || generation != _detailsGeneration || alias != _alias) return;
+        if (d is null)
+        {
+            _title.Text = alias;
+            _subtitle.Text = Localization.T("Detalhes indisponíveis");
+            PanelKit.FillSpecs(_specs, []);
+            return;
+        }
         _title.Text = d.IsWireless ? "Wi-Fi" : d.Alias;
         _subtitle.Text = d.Description;
         var rows = new List<(string, string)> { (global::WinStatusBar.Services.Localization.T("Nome do adaptador"), d.Alias) };

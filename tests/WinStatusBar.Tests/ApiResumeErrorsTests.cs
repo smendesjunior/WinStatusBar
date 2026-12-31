@@ -23,6 +23,7 @@ public class ApiResumeErrorsTests
     [InlineData(ApiResumeProblem.ExtraFolderMissing, "pasta extra ausente", @"A unidade Z:\ não está conectada; a IA não vai conseguir ler arquivos de lá.")]
     [InlineData(ApiResumeProblem.CodexNotFound, "Codex não encontrado", "A barra não achou o programa do Codex (codex.exe) neste PC. Abra o app do Codex uma vez para ele se instalar e tente de novo.")]
     [InlineData(ApiResumeProblem.ForcedChatGptLogin, "login obrigatório pelo ChatGPT", "O config.toml do Codex obriga o login pelo ChatGPT; assim a continuação não pode usar a chave da API.")]
+    [InlineData(ApiResumeProblem.InvalidConfig, "configuração indisponível", "Não foi possível conferir o config.toml do Codex. Verifique o acesso ao arquivo e as regras de ambiente antes de continuar.")]
     [InlineData(ApiResumeProblem.WriterConflict, "conversa aberta no app", "Feche o app do Codex para continuar. Nada é cobrado.")]
     [InlineData(ApiResumeProblem.ApiNoCredits, "API sem créditos", "A sua conta da API da OpenAI está sem saldo (separado do plano do Codex). Adicione créditos em platform.openai.com › Settings › Billing e clique em Tentar de novo.")]
     [InlineData(ApiResumeProblem.ThreadNotFound, "conversa não encontrada", "O Codex não achou esta conversa (pode ter sido apagada ou arquivada).")]
@@ -39,7 +40,7 @@ public class ApiResumeErrorsTests
 
     [Fact]
     public void EveryProblemIsCovered() =>
-        Assert.Equal(18, Enum.GetValues<ApiResumeProblem>().Length);
+        Assert.Equal(19, Enum.GetValues<ApiResumeProblem>().Length);
 
     [Fact]
     public void ModelNotInApiNeverSuggestsAnotherModel()

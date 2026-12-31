@@ -1,4 +1,5 @@
 using System.Text.Json;
+using WinStatusBar.Core.Ai;
 using WinStatusBar.Core.Settings;
 namespace WinStatusBar.Services;
 
@@ -21,8 +22,7 @@ internal static class AdditionalAiAccounts
     {
         WinStatusBar.Core.Ai.Gemini.GeminiCli.AuthMode = settings.GeminiAuth;
         WinStatusBar.Core.Ai.Gemini.GeminiCli.CloudProject = settings.GeminiCloudProject;
-        if (ApiKeyStore.Get(Gemini.Resource) is { Length: > 0 } key)
-            Environment.SetEnvironmentVariable("GEMINI_API_KEY", key, EnvironmentVariableTarget.Process);
+        WinStatusBar.Core.Ai.Gemini.GeminiCli.SavedKey = static () => ApiKeyStore.Get(Gemini.Resource);
     }
 
     /// <summary>Provedores com chave salva pela barra (configurados), na ordem da lista.</summary>
@@ -59,34 +59,21 @@ internal static class AdditionalAiAccounts
     }
 
     /// <summary>A API ativa é uma API própria (e não um serviço da lista, como DeepSeek ou Grok).</summary>
-    public static bool CustomActive(AppSettings s) => (s.ApiCredentialResource ?? "").StartsWith("WinStatusBar.CommandApi", StringComparison.Ordinal);
+    public static bool CustomActive(AppSettings s) => ApiCredentials.IsCustom(s.ApiCredentialResource);
 
-    /// <summary>Guarda os campos da API própria ativa na lista (cria a entrada na primeira vez).</summary>
-    public static void SaveCustom(AppSettings s)
-    {
-        if (!CustomActive(s)) return;
-        var entry = s.CustomApis.FirstOrDefault(a => a.Resource == s.ApiCredentialResource);
-        if (entry is null)
-        {
-            if (string.IsNullOrWhiteSpace(s.ApiBaseUrl) && string.IsNullOrWhiteSpace(s.ApiName)) return;
-            entry = new CustomApi { Resource = s.ApiCredentialResource }; s.CustomApis.Add(entry);
-        }
-        entry.Name = s.ApiName; entry.Kind = s.ApiKind; entry.BaseUrl = s.ApiBaseUrl; entry.DefaultModel = s.ApiDefaultModel;
-    }
+    public static void SaveCustom(AppSettings s) => ApiProfiles.Save(s);
 
-    /// <summary>Torna ativa uma API própria da lista (a anterior fica guardada).</summary>
     public static void ActivateCustom(AppSettings s, CustomApi api)
     {
-        SaveCustom(s);
-        s.ApiName = api.Name; s.ApiKind = api.Kind; s.ApiBaseUrl = api.BaseUrl; s.ApiDefaultModel = api.DefaultModel;
-        s.ApiCredentialResource = api.Resource; s.ApiCredentialEndpoint = api.BaseUrl;
-        s.CommandModels.Remove("api"); s.CommandEfforts.Remove("api");
+        if (!ApiCredentials.IsCustom(api.Resource)) return;
+        if (s.ApiCredentialResource != api.Resource) SaveCustom(s);
+        ApiProfiles.Select(s, api);
     }
 
     /// <summary>Migração: a API própria única de antes (campos ativos ou cópia guardada) vira a primeira da lista.</summary>
     public static void MigrateCustom(AppSettings s)
     {
-        if (s.CustomApis.Count > 0) return;
+        if (s.CustomApisMigrated || s.CustomApis.Count > 0) return;
         SaveCustom(s);
         if (s.CustomApis.Count > 0 || !File.Exists(FilePath + ".custom")) return;
         try
@@ -97,10 +84,12 @@ internal static class AdditionalAiAccounts
         }
         catch { }
     }
-    public static string? ActiveKey(AppSettings settings)
+
+    public static AgentPrompt.ApiConfig ActiveConfig(AppSettings settings)
     {
-        string resource = settings.ApiCredentialResource ?? "WinStatusBar.CommandApi";
-        if (!resource.StartsWith("WinStatusBar.CommandApi", StringComparison.Ordinal) && !string.Equals(settings.ApiCredentialEndpoint?.TrimEnd('/'), settings.ApiBaseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) return null;
-        return ApiKeyStore.Get(resource);
+        string resource = settings.ApiCredentialResource, kind = settings.ApiKind, url = settings.ApiBaseUrl;
+        return ApiCredentials.Resolve(resource, kind, url) ?? new(kind, url, null);
     }
+
+    public static string? ActiveKey(AppSettings settings) => ActiveConfig(settings).Key;
 }

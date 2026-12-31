@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using WinStatusBar.Services;
+using WinStatusBar.Core.Metrics;
 using WinStatusBar.Views.Panels;
 
 namespace WinStatusBar.Views;
@@ -20,12 +21,17 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
     private readonly TextBlock _usageValue = AreaChart.Text("—"), _idleValue = AreaChart.Text("—"), _usageState = AreaChart.Text();
     private readonly Dictionary<string, TextBlock> _fields = new();
     private readonly Grid _specs = new();
-    private bool _open, _disposed;
+    private bool _open, _disposed, _loadingSpecs;
+    private readonly WinStatusBar.Core.Settings.SettingsService _settings;
+    private static readonly HardwareCache<List<(string, string)>> Specs = new(TimeSpan.FromHours(1), rows => rows.Count > 1);
+    private int _generation;
+    private long _retrySpecs;
     public FrameworkElement Content { get; }
 
     public CpuDetailsPanel(MonitoringHub hub, WinStatusBar.Core.Settings.SettingsService settings)
     {
         _hub = hub;
+        _settings = settings;
         var body = new StackPanel { Spacing = 4 };
         body.Children.Add(PanelKit.Header(global::WinStatusBar.Services.Localization.T("CPU"), _name));
 
@@ -45,6 +51,16 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
 
 
         Content = PanelKit.Body(body);
+    }
+
+    public void Prewarm()
+    {
+        if (!_disposed && !_open && !_settings.Current.HiddenModules.Contains("cpu")) EnsureSpecs();
+    }
+
+    private void EnsureSpecs()
+    {
+        if (_loadingSpecs || (_generation == HardwareCache.Generation && Environment.TickCount64 < _retrySpecs)) return;
         _ = LoadSpecsAsync();
     }
 
@@ -75,6 +91,7 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
     {
         try
         {
+            EnsureSpecs();
             var cpu = _hub.LastCpu;
             var history = _hub.CoreHistory;
             _name.Text = cpu?.ProcessorName ?? global::WinStatusBar.Services.Localization.T("Processador");
@@ -83,6 +100,10 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
                 ? (cpu.PeakCoreGHz is double pk ? global::WinStatusBar.Services.Localization.F("{0} (pico: {1})",new object?[] {$"{g:0.00} GHz", $"{pk:0.00} GHz"}) : $"{g:0.00} GHz") // número e unidade nunca se separam na quebra de linha
                 : "—";
             _fields[global::WinStatusBar.Services.Localization.T("Temperatura")].Text = _hub.LastTemperature?.Cpu is double t ? $"{t:0} °C" : "—";
+            ToolTipService.SetToolTip(_fields[Localization.T("Utilização")], cpu?.Source ?? "—");
+            ToolTipService.SetToolTip(_fields[Localization.T("Velocidade")], cpu?.FrequencySource ?? "—");
+            ToolTipService.SetToolTip(_fields[Localization.T("Temperatura")], _hub.LastTemperature?.CpuSource ?? "—");
+            ToolTipService.SetToolTip(_idleValue, "GetSystemTimes");
             var up = TimeSpan.FromMilliseconds(Environment.TickCount64);
             _fields[global::WinStatusBar.Services.Localization.T("Tempo de atividade")].Text = $"{up.Days}:{up.Hours:00}:{up.Minutes:00}:{up.Seconds:00}";
             _fields[global::WinStatusBar.Services.Localization.T("Processos")].Text = Count(history.ProcessCount);
@@ -91,7 +112,7 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
             var total = history.TotalChartSnapshot();
             if (cpu?.UsagePercent is double now)
             {
-                _usageValue.Text = $"{now:0}%"; _idleValue.Text = $"{100 - now:0}%";
+                _usageValue.Text = $"{now:0}%"; _idleValue.Text = cpu.IdlePercent is double idle ? $"{idle:0}%" : "—";
                 _usageState.Text = now >= 85 ? global::WinStatusBar.Services.Localization.T("Alto") : now >= 50 ? global::WinStatusBar.Services.Localization.T("Moderado") : global::WinStatusBar.Services.Localization.T("Normal");
             }
             else _usageState.Text = _usageValue.Text = _idleValue.Text = "—";
@@ -104,13 +125,15 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
 
     private async Task LoadSpecsAsync()
     {
-        var rows = await Task.Run(() =>
+        _loadingSpecs = true;
+        _generation = HardwareCache.Generation;
+        var rows = await Specs.GetAsync(() => Task.Run(() =>
         {
             var list = new List<(string, string)>();
             try
             {
                 int sockets = 0, cores = 0, logical = 0; double mhz = 0; ulong l2 = 0, l3 = 0, l1 = 0;
-                using (var search = new ManagementObjectSearcher("SELECT NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed,L2CacheSize,L3CacheSize FROM Win32_Processor"))
+                using (var search = new ManagementObjectSearcher("SELECT NumberOfCores,NumberOfLogicalProcessors,MaxClockSpeed,L2CacheSize,L3CacheSize FROM Win32_Processor") { Options = { Timeout = TimeSpan.FromSeconds(3) } })
                 using (var found = search.Get())
                     foreach (ManagementObject p in found)
                         using (p)
@@ -120,7 +143,7 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
                             l2 += Convert.ToUInt64(p["L2CacheSize"] ?? 0); l3 += Convert.ToUInt64(p["L3CacheSize"] ?? 0);
                         }
                 // L1 não existe em Win32_Processor; Win32_CacheMemory lista um item por tipo de núcleo (Level 3 = L1).
-                using (var search = new ManagementObjectSearcher("SELECT Level,InstalledSize FROM Win32_CacheMemory"))
+                using (var search = new ManagementObjectSearcher("SELECT Level,InstalledSize FROM Win32_CacheMemory") { Options = { Timeout = TimeSpan.FromSeconds(3) } })
                 using (var found = search.Get())
                     foreach (ManagementObject c in found)
                         using (c) if (Convert.ToInt32(c["Level"] ?? 0) == 3) l1 += Convert.ToUInt64(c["InstalledSize"] ?? 0);
@@ -129,17 +152,18 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
                 bool? virt = null;
                 try
                 {
-                    using (var s = new ManagementObjectSearcher("SELECT HypervisorPresent FROM Win32_ComputerSystem"))
+                    using (var s = new ManagementObjectSearcher("SELECT HypervisorPresent FROM Win32_ComputerSystem") { Options = { Timeout = TimeSpan.FromSeconds(3) } })
                     using (var f = s.Get())
                         foreach (ManagementObject o in f) using (o) if (o["HypervisorPresent"] is bool h && h) virt = true;
                     if (virt is null)
-                        using (var s = new ManagementObjectSearcher("SELECT VirtualizationFirmwareEnabled FROM Win32_Processor"))
+                        using (var s = new ManagementObjectSearcher("SELECT VirtualizationFirmwareEnabled FROM Win32_Processor") { Options = { Timeout = TimeSpan.FromSeconds(3) } })
                         using (var f = s.Get())
                             foreach (ManagementObject o in f) using (o) if (o["VirtualizationFirmwareEnabled"] is bool e) virt = e;
                 }
                 catch { }
                 static string Cache(ulong kb) => kb == 0 ? "—" : kb < 1024 ? $"{kb} KB" : $"{kb / 1024.0:0.0} MB";
-                list.Add((global::WinStatusBar.Services.Localization.T("Velocidade base"), mhz > 0 ? $"{mhz / 1000:0.00} GHz" : "—"));
+                if (sockets == 0) return list;
+                list.Add((Localization.T("Velocidade") + " · " + Localization.T("Máximo"), mhz > 0 ? $"{mhz / 1000:0.00} GHz" : "—"));
                 list.Add((global::WinStatusBar.Services.Localization.T("Soquetes"), sockets.ToString()));
                 list.Add((global::WinStatusBar.Services.Localization.T("Núcleos"), cores.ToString()));
                 list.Add((global::WinStatusBar.Services.Localization.T("Processadores lógicos"), logical.ToString()));
@@ -150,8 +174,10 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
             }
             catch { list.Add((global::WinStatusBar.Services.Localization.T("Detalhes do processador"), global::WinStatusBar.Services.Localization.T("indisponíveis"))); }
             return list;
-        });
-        if (_disposed) return;
+        }));
+        _loadingSpecs = false;
+        if (_disposed || _generation != HardwareCache.Generation) return;
+        _retrySpecs = Environment.TickCount64 + (rows.Count > 1 ? 3_600_000 : 30_000);
         PanelKit.FillSpecs(_specs, rows);
     }
 

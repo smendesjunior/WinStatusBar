@@ -15,6 +15,11 @@ public static class AutoDestinationRouter
 
     public static bool Available(AgentPrompt.Catalog catalog) => catalog.Error is null && catalog.Models.Count > 0;
 
+    /// <summary>Uma cota desconhecida não bloqueia. Apenas o catálogo executável chega aos auxiliares e ao fallback.</summary>
+    public static Dictionary<AgentPrompt.Target, AgentPrompt.Catalog> Executable(
+        IReadOnlyDictionary<AgentPrompt.Target, AgentPrompt.Catalog> catalogs, Func<AgentPrompt.Target, bool> blocked) =>
+        catalogs.Where(x => Available(x.Value) && !blocked(x.Key)).ToDictionary();
+
     /// <summary>Contas e APIs: os destinos normais da escolha automática e os únicos que servem de fallback comum.</summary>
     public static bool Eligible(AgentPrompt.Target target, AgentPrompt.Catalog catalog) => target is not (AgentPrompt.Target.Local or AgentPrompt.Target.Qira) && Available(catalog);
 

@@ -140,14 +140,15 @@ public static class ClaudeEventExtractor
         e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static double? Num(JsonElement e, string n) =>
-        e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var value)
+            && value is >= 0 and <= 100 ? value : null;
 
     /// <summary>resets_at pode vir como epoch (s/ms) ou ISO-8601.</summary>
     private static long? Epoch(JsonElement e, string n)
     {
-        if (!e.TryGetProperty(n, out var v)) return null;
+        if (!e.TryGetProperty(n, out var v) || v.ValueKind == JsonValueKind.Null) return null;
         if (v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var l)) return l > 100_000_000_000 ? l / 1000 : l;
         if (v.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(v.GetString(), out var dto)) return dto.ToUnixTimeSeconds();
-        return null;
+        return -1; // declarado e inválido: rejeitar a janela, sem confundir com uma renovação ausente
     }
 }

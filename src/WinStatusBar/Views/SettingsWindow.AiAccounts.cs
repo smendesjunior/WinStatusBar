@@ -56,7 +56,21 @@ public sealed partial class SettingsWindow
         // Créditos na linha de baixo (o nome grande fica curto, como nos outros cartões).
         if (QiraBridge.CurrentQuota is { } qq)
             qira.Identity(QiraAppBridge.IsInstalled ? "Aplicativo Lenovo instalado" : "Não instalado neste PC", "Créditos da nuvem: " + QiraBridge.QuotaText(qq), "");
-        qira.Action.Visibility = Visibility.Collapsed;
+        qira.Action.Content = "Restaurar preferências";
+        qira.Action.Visibility = QiraAppBridge.IsInstalled ? Visibility.Visible : Visibility.Collapsed;
+        qira.Action.Click += async (_, _) =>
+        {
+            if (!await ConfirmAsync("Restaurar preferências do Qira?",
+                "Se o Qira estiver com os valores de fábrica, a barra vai restaurar as últimas preferências gerais deste PC, como idioma e voz. Os demais grupos devem estar inalterados.", "Restaurar")) return;
+            qira.Action.IsEnabled = false;
+            try
+            {
+                qira.SetNote(await QiraHubSession.RestoreSettingsAsync()
+                    ? "Preferências do Qira restauradas e conferidas."
+                    : "A restauração não foi confirmada. Confira se o Qira está aberto na barra e se as preferências gerais voltaram ao padrão.");
+            }
+            finally { qira.Action.IsEnabled = true; }
+        };
         accounts.Children.Add(qira.Root);
 
         _customApiSection = GroupTitle(Localization.T("Outra IA por chave (API própria)"));
@@ -207,7 +221,15 @@ public sealed partial class SettingsWindow
         {
             if (!CopilotWebSession.SignedIn) { CopilotWebSession.ShowSignIn(); card.SetNote("Entre na janela do Copilot que foi aberta. O cartão se atualiza quando você voltar."); return; }
             if (!await ConfirmAsync("Sair do Copilot da barra?", "Apaga a sessão do Copilot guardada pela barra neste PC. O app Copilot do Windows e sua conta Microsoft não são alterados.", "Sair")) return;
-            await CopilotWebSession.SignOutAsync(); Refresh(); card.SetNote("Sessão do Copilot da barra encerrada.");
+            card.Action.IsEnabled = false;
+            try
+            {
+                await CopilotWebSession.SignOutAsync();
+                Refresh();
+                card.SetNote("Sessão do Copilot da barra encerrada.");
+            }
+            catch { Refresh(); card.SetNote("Não foi possível confirmar a saída. Feche o login ou aguarde o fim da resposta e tente novamente."); }
+            finally { card.Action.IsEnabled = true; }
         };
         Refresh(); _accountRefreshers.Add(Refresh);
         accounts.Children.Add(card.Root);
@@ -234,6 +256,7 @@ public sealed partial class SettingsWindow
         {
             bool installed = AntigravityQuotaSession.Installed;
             var s = AntigravityQuotaSession.Current;
+            var fresh = AntigravityQuotaSession.Fresh;
             bool signed = installed && s?.SignedIn == true && (s.Account is not null || s.Groups.Count > 0);
             card.Identity(signed ? s!.Account : null, signed ? s!.Plan : null,
                 !installed ? "Não instalado neste PC" : signed ? "Conta Google conectada no agy" : s?.SignedIn == false ? "Sem login no agy" : "Login ainda não conferido");
@@ -244,7 +267,9 @@ public sealed partial class SettingsWindow
             setBadge(signed, !installed ? "Não instalado" : signed ? "Conectado" : "Não conectado");
             quota.Text = AntigravityQuotaSession.Busy ? "Lendo…"
                 : s is { SignedIn: true, Groups.Count: > 0 }
-                    ? string.Join("\n", s.Groups.Select(g => $"{WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.GroupLabel(g)}: {g.RemainingPercent:0.#} % restantes" + (g.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
+                    ? string.Join("\n", s.Groups.Select(g => fresh?.Groups.Contains(g) != true
+                        ? $"{WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.GroupLabel(g)} · aguardando leitura (último saldo de {g.RemainingPercent:0.#} %)"
+                        : $"{WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.GroupLabel(g)}: {g.RemainingPercent:0.#} % restantes" + (g.Refresh is { } r ? $" · renova em {WinStatusBar.Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r)}" : "")))
                       + $"\nLido às {s.Updated.LocalDateTime:HH:mm}"
                     : installed ? "Ainda não lida" : "—";
         }

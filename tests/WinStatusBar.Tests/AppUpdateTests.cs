@@ -399,13 +399,15 @@ public class AppUpdateTests
     {
         string source = RepoSource.Read("src", "WinStatusBar", "Services", "AppUpdater.cs");
         int At(string text) => source.IndexOf(text, StringComparison.Ordinal);
-        int clear = At("UpdateRules.ClearFinishedUpdate(UpdatesDir)"), installable = At("UpdateRules.IsInstallable(");
+        int clear = At("UpdateRules.ClearFinishedUpdate(updatesDir)"), installable = At("UpdateRules.IsInstallable(");
         int gate = At("!manual && !UpdateRules.MayInstall("), reuse = At("UpdateRules.CanReuse(");
-        int defer = At("!manual && UpdateRules.ShouldDeferInstall("), save = At("UpdateRules.SaveInstallAttempts("), launch = At("Process.Start(start)");
-        Assert.True(clear >= 0 && clear < installable, "em dia: apaga o instalador usado e o registro de tentativas");
+        int defer = At("!manual && UpdateRules.ShouldDeferInstall("), save = At("UpdateRules.SaveInstallAttempts("), launch = At("await run.Launch(start)");
+        Assert.True(At("UpdateRules.ValidManifest(") >= 0 && At("UpdateRules.ValidManifest(") < installable && installable < clear,
+            "valida a publicação inteira antes de limpar os dados de uma atualização concluída");
         Assert.True(gate > installable && gate < reuse, "o limite de tentativas vale só para a consulta automática e antes de baixar");
         Assert.True(defer > reuse && defer < save, "a espera pela barra livre vale só para a consulta automática, com o instalador já conferido");
-        Assert.True(save < launch, "a tentativa é gravada antes de o instalador abrir (ele fecha esta barra)");
+        Assert.True(defer < At("UpdateRules.OpenVerified(") && At("UpdateRules.OpenVerified(") < save && save < launch,
+            "confere o arquivo e grava a tentativa antes de abrir o instalador");
         Assert.Equal(save, source.LastIndexOf("UpdateRules.SaveInstallAttempts(", StringComparison.Ordinal)); // a falha não conta de novo
         Assert.Contains("Task.Run(() => RunAsync(manual))", source);
     }

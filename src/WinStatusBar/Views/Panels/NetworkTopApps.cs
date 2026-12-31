@@ -15,8 +15,8 @@ internal sealed class NetworkTopApps
 {
     private readonly StackPanel _rows = new() { Spacing = 0 };
     private readonly TextBlock _note = PanelKit.Caption("", 11);
-    private readonly Dictionary<uint, (string Key, string Name, string? Icon)> _names = new();
     private bool _busy;
+    private readonly Button _retry = new() { Content = Localization.T("Tentar de novo"), Visibility = Visibility.Collapsed };
     private readonly Button _enable = new() { FontSize = 12, Padding = new Thickness(10, 4, 10, 5), Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
 
     public StackPanel Root { get; } = new() { Spacing = 1, Margin = new Thickness(0, 12, 0, 0) };
@@ -27,6 +27,8 @@ internal sealed class NetworkTopApps
         _note.TextWrapping = TextWrapping.Wrap;
         Root.Children.Add(_note);
         Root.Children.Add(_enable);
+        Root.Children.Add(_retry);
+        _retry.Click += async (_, _) => await RefreshAsync();
         Root.Children.Add(_rows);
         _note.Text = Localization.T("Lendo…");
         _enable.Click += async (_, _) => await EnableAsync();
@@ -42,9 +44,13 @@ internal sealed class NetworkTopApps
             if (!File.Exists(helper)) { _note.Text = Localization.T("Componente de sensores ausente nesta instalação."); return; }
             var info = new ProcessStartInfo(helper) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
             info.ArgumentList.Add("--enable");
+            info.ArgumentList.Add(WinStatusBar.Core.Integration.SensorPermissionTask.CurrentSid);
             using var process = Process.Start(info);
             if (process is null) return;
             await process.WaitForExitAsync();
+            if (process.ExitCode == WinStatusBar.Core.Integration.SensorPermissionTask.DifferentAccount)
+            { _note.Text = Localization.T(WinStatusBar.Core.Integration.SensorPermissionTask.AccountMessage); return; }
+            if (process.ExitCode != 0) { _note.Text = Localization.T("O Windows não concluiu a autorização."); return; }
             _note.Text = Localization.T("Lendo…");
             await Task.Delay(2500);
             await RefreshAsync();
@@ -64,52 +70,70 @@ internal sealed class NetworkTopApps
         try
         {
             var reading = await NetUsagePipe.ReadAsync(CancellationToken.None);
-            if (reading is null)
+            if (reading is null || reading.State is not (NetUsageState.Measured or NetUsageState.Partial))
             {
-                _rows.Children.Clear();
-                bool enabled = await Task.Run(WinStatusBar.Core.Integration.SensorPermissionTask.IsEnabled);
-                _note.Text = enabled
-                    ? Localization.T("O auxiliar de sensores desta instalação ainda é o da versão anterior, sem a leitura da rede. Renove a autorização uma vez (o Windows pede confirmação).")
-                    : Localization.T("O Windows só mostra o uso da rede por aplicativo com permissão de administrador. Autorize o auxiliar de sensores da barra uma vez (o mesmo da temperatura da CPU).");
+                bool enabled = reading is not null || await Task.Run(WinStatusBar.Core.Integration.SensorPermissionTask.IsEnabled);
+                bool legacy = reading?.State == NetUsageState.Unconfirmed;
+                Unavailable(!enabled
+                    ? Localization.T("O Windows só mostra o uso da rede por aplicativo com permissão de administrador. Autorize o auxiliar de sensores da barra uma vez (o mesmo da temperatura da CPU).")
+                    : legacy ? Localization.T("O auxiliar não informa o estado da coleta. Renove a autorização para atualizá-lo.")
+                    : reading is null ? Localization.T("Sem resposta atual do auxiliar de rede.")
+                    : Localization.T("A coleta de rede por aplicativo foi interrompida."));
                 _enable.Content = enabled ? Localization.T("Renovar autorização…") : Localization.T("Autorizar…");
-                _note.Visibility = _enable.Visibility = Visibility.Visible;
+                _enable.Visibility = !enabled || legacy ? Visibility.Visible : Visibility.Collapsed;
+                _retry.Visibility = enabled && !legacy ? Visibility.Visible : Visibility.Collapsed;
                 return;
             }
-            var groups = await Task.Run(() => reading.Top
-                .Select(e => (Info: Identify(e.Pid), e))
-                .GroupBy(x => x.Info.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(g => (g.First().Info.Name, g.First().Info.Icon, Recv: g.Sum(x => x.e.RecvPerSec), Send: g.Sum(x => x.e.SendPerSec), Count: g.Count()))
-                .Where(g => g.Recv + g.Send > 0)
-                .OrderByDescending(g => g.Recv + g.Send).Take(5).ToList());
+            var groups = await Task.Run(() => reading.Rank(Identify)
+                .Select(g => (Info: Describe(g.Key), g.Recv, g.Send, g.Count)).ToList());
+            if (!reading.IsCurrent(DateTimeOffset.UtcNow))
+            {
+                Unavailable(Localization.T("Sem resposta atual do auxiliar de rede."));
+                return;
+            }
             _rows.Children.Clear();
-            _enable.Visibility = Visibility.Collapsed;
-            _note.Visibility = groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            _note.Text = Localization.T("Nenhum aplicativo usando a rede agora.");
-            foreach (var g in groups) _rows.Children.Add(Row(g.Name, g.Icon, g.Recv, g.Send, g.Count));
+            _enable.Visibility = _retry.Visibility = Visibility.Collapsed;
+            _note.Visibility = Visibility.Visible;
+            _note.Text = Localization.F("Todos os adaptadores · últimos 3 s · {0}", reading.ObservedAt.ToLocalTime().ToString("T"));
+            if (reading.State == NetUsageState.Partial) _note.Text += " · " + Localization.T("Leitura parcial");
+            else if (groups.Count == 0) _note.Text += "\n" + Localization.T("Nenhum aplicativo usando a rede agora.");
+            foreach (var g in groups) _rows.Children.Add(Row(g.Info.Name, g.Info.Icon, g.Recv, g.Send, g.Count));
         }
-        catch (Exception ex) { App.Log("Painel rede (aplicativos): " + ex.Message); }
+        catch (Exception ex)
+        {
+            Unavailable(Localization.T("Sem resposta atual do auxiliar de rede."));
+            App.Log("Painel rede (aplicativos): " + ex.Message);
+        }
         finally { _busy = false; }
     }
 
-    /// <summary>Nome do programa (descrição do executável, como no Gerenciador de Tarefas) e ícone; guardado por processo.</summary>
-    private (string Key, string Name, string? Icon) Identify(uint pid)
+    private void Unavailable(string message)
     {
-        lock (_names)
-            if (_names.TryGetValue(pid, out var known)) return known;
-        (string, string, string?) info;
+        _rows.Children.Clear();
+        _enable.Visibility = Visibility.Collapsed;
+        _note.Visibility = _retry.Visibility = Visibility.Visible;
+        _note.Text = message;
+    }
+
+    private static string Identify(NetUsageEntry entry)
+    {
         try
         {
-            using var p = Process.GetProcessById((int)pid);
-            string? path = null;
-            try { path = p.MainModule?.FileName; } catch { }
-            string? description = null;
-            try { if (path is not null) description = FileVersionInfo.GetVersionInfo(path).FileDescription; } catch { }
-            string name = !string.IsNullOrWhiteSpace(description) ? description.Trim() : p.ProcessName;
-            info = (p.ProcessName, name, path);
+            using var p = Process.GetProcessById(checked((int)entry.Pid));
+            if (entry.FirstEvent is { } first && p.StartTime.ToUniversalTime() <= first.UtcDateTime &&
+                p.MainModule?.FileName is { Length: > 0 } path && !p.HasExited)
+                return Path.GetFullPath(path);
         }
-        catch { info = ($"pid{pid}", pid == 4 ? "Sistema" : $"Processo {pid}", null); }
-        lock (_names) { if (_names.Count > 500) _names.Clear(); _names[pid] = info; }
-        return info;
+        catch { /* Sem acesso ou PID reciclado: não atribuir dados a outro aplicativo. */ }
+        return $"#{entry.Pid}";
+    }
+
+    private static (string Name, string? Icon) Describe(string key)
+    {
+        if (key.StartsWith('#')) return (key == "#4" ? Localization.T("Sistema") : Localization.F("Processo {0}", key[1..]), null);
+        string? description = null;
+        try { description = FileVersionInfo.GetVersionInfo(key).FileDescription; } catch { }
+        return (string.IsNullOrWhiteSpace(description) ? Path.GetFileNameWithoutExtension(key) : description.Trim(), key);
     }
 
     private static FrameworkElement Row(string name, string? icon, long recv, long send, int count)
@@ -119,8 +143,7 @@ internal sealed class NetworkTopApps
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var image = icon is not null ? IconService.ShellIcon(icon, 32) : null;
-        FrameworkElement glyph = image is not null ? new Image { Source = image, Width = 18, Height = 18 } : new FontIcon { Glyph = "", FontSize = 15 };
+        var glyph = IconService.ShellGlyph(icon, "");
         row.Children.Add(glyph);
         var label = new TextBlock { Text = count > 1 ? $"{name} ({count})" : name, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
         Grid.SetColumn(label, 1); row.Children.Add(label);

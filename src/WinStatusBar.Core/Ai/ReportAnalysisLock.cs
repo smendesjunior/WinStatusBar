@@ -22,22 +22,25 @@ public static class ReportAnalysisLock
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string? folder in folders)
         {
-            string? dir = folder;
+            if (string.IsNullOrWhiteSpace(folder) || !Path.IsPathFullyQualified(folder)) continue;
+            string? dir;
+            try { dir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)); }
+            catch (Exception e) when (e is IOException or ArgumentException or NotSupportedException) { continue; }
             for (int level = 0; level <= MaxLevels && !string.IsNullOrWhiteSpace(dir); level++)
             {
                 try
                 {
-                    dir = dir.TrimEnd('\\', '/');
-                    if (!seen.Add(dir)) break; // já conferida (e os níveis acima dela também)
+                    // Só a pasta foi verificada. Outra origem pode alcançar ancestrais fora do limite anterior.
+                    if (!seen.Add(dir)) { dir = Path.GetDirectoryName(dir); continue; }
                     // Pasta oculta "<kit>-ai" do Editor (o nome do kit não fica no código).
                     foreach (string hidden in Directory.EnumerateDirectories(dir, ".*-ai"))
                     {
                         string file = Path.Combine(hidden, "editor", "execucao.lock");
                         if (File.Exists(file) && Alive(file)) return file;
                     }
-                    dir = Path.GetDirectoryName(dir);
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { break; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+                dir = Path.GetDirectoryName(dir);
             }
         }
         return null;

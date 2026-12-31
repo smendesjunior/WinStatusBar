@@ -24,7 +24,9 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
     private readonly Dictionary<string, TextBlock> _fields = new();
     private readonly Grid _dedicatedField;
     private readonly Grid _specs = new();
-    private long _specsFor;
+    private GpuAdapterInfo? _specsFor;
+    private long _specsRetry;
+    private int _generation;
     private bool _open, _disposed, _filling;
     private IReadOnlyList<GpuAdapterInfo> _listedAdapters = [];
     public FrameworkElement Content { get; }
@@ -79,9 +81,10 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
         _adapterBox.Items.Add(new ComboBoxItem { Content = global::WinStatusBar.Services.Localization.T("Automático"), Tag = "" });
         _listedAdapters = _hub.LastGpu?.Adapters ?? _hub.Gpu.Adapters;
         foreach (var a in _listedAdapters)
-            _adapterBox.Items.Add(new ComboBoxItem { Content = $"{(a.IsIntegrated ? "iGPU" : "dGPU")} · {a.Name}", Tag = a.Name });
+            _adapterBox.Items.Add(new ComboBoxItem { Content = $"{(a.IsIntegrated ? "iGPU" : "dGPU")} · {a.DisplayName(_listedAdapters)}", Tag = a.SelectionKey });
         string preferred = _settings.Current.GpuAdapter ?? string.Empty;
-        if (preferred.Length > 0 && !_listedAdapters.Any(a => a.Name.Equals(preferred, StringComparison.OrdinalIgnoreCase)))
+        preferred = GpuMetricsProvider.ResolvePreference(_listedAdapters, preferred);
+        if (preferred.Length > 0 && !_listedAdapters.Any(a => a.SelectionKey.Equals(preferred, StringComparison.OrdinalIgnoreCase)))
             _adapterBox.Items.Add(new ComboBoxItem { Content = preferred + " — indisponível", Tag = preferred, IsEnabled = false });
         _adapterBox.SelectedItem = _adapterBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => string.Equals((string)i.Tag, preferred, StringComparison.OrdinalIgnoreCase))
                                    ?? _adapterBox.Items[0];
@@ -102,7 +105,7 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
     private bool _warming;
     public void Prewarm()
     {
-        if (_open || _disposed) return;
+        if (_open || _disposed || _settings.Current.HiddenModules.Contains("gpu")) return;
         _warming = true; try { FillAdapters(); Render(); } finally { _warming = false; }
     }
 
@@ -114,27 +117,46 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
             var gpu = _hub.LastGpu;
             if (gpu is not null && !_listedAdapters.SequenceEqual(gpu.Adapters)) FillAdapters();
             var a = gpu?.Adapter;
-            if (a is null) { _specsFor = 0; PanelKit.FillSpecs(_specs, []); }
-            _subtitle.Text = a?.Name ?? global::WinStatusBar.Services.Localization.T("Nenhuma GPU detectada");
-            RenderEngines();
-
-            bool integrated = a?.IsIntegrated == true;
-            _dedicated.Root.Visibility = _dedicatedField.Visibility = integrated ? Visibility.Collapsed : Visibility.Visible;
-            double dedTotal = a?.DedicatedVideoMemory ?? 0, shTotal = a?.SharedSystemMemory ?? 0;
-            double dedUsed = gpu?.DedicatedUsedBytes ?? 0, shUsed = gpu?.SharedUsedBytes ?? 0;
-            string Pair(double used, double total) => $"{used / 1073741824.0:0.0}/{total / 1073741824.0:0.0} GB";
+            if (_specsFor != a || _generation != HardwareCache.Generation)
+            {
+                _specsFor = a;
+                _generation = HardwareCache.Generation;
+                _specsRetry = 0;
+                PanelKit.FillSpecs(_specs, []);
+            }
+            _subtitle.Text = a?.DisplayName(_listedAdapters) ?? global::WinStatusBar.Services.Localization.T("Nenhuma GPU detectada");
+            bool currentHistory = a is not null && a.Luid == _hub.GpuHistoryLuid;
+            _engines.Visibility = currentHistory ? Visibility.Visible : Visibility.Collapsed;
+            _shared.Root.Visibility = a is null ? Visibility.Collapsed : Visibility.Visible;
+            _dedicated.Root.Visibility = _dedicatedField.Visibility = a is { IsIntegrated: false } ? Visibility.Visible : Visibility.Collapsed;
+            if (a is null || gpu is null)
+            {
+                foreach (var field in _fields.Values) field.Text = "—";
+                _dedicatedValue.Text = _sharedValue.Text = "—";
+                return;
+            }
+            if (currentHistory) RenderEngines();
+            double dedTotal = a.DedicatedVideoMemory, shTotal = a.SharedSystemMemory;
+            double? dedUsed = gpu.DedicatedUsedBytes, shUsed = gpu.SharedUsedBytes;
+            string Pair(double? used, double total) => used is double value && total > 0
+                ? $"{value / 1073741824.0:0.0}/{total / 1073741824.0:0.0} GB" : "—";
             _dedicatedValue.Text = Pair(dedUsed, dedTotal);
             _sharedValue.Text = Pair(shUsed, shTotal);
-            _dedicated.Update(new ChartSeries(_hub.GpuDedicatedHistory.ChartSnapshot(), dedTotal));
-            _shared.Update(new ChartSeries(_hub.GpuSharedHistory.ChartSnapshot(), shTotal));
+            var empty = new ChartHistory([], 0, 0, 0, 0);
+            _dedicated.Update(new ChartSeries(currentHistory ? _hub.GpuDedicatedHistory.ChartSnapshot() : empty, dedTotal));
+            _shared.Update(new ChartSeries(currentHistory ? _hub.GpuSharedHistory.ChartSnapshot() : empty, shTotal));
 
-            _fields[global::WinStatusBar.Services.Localization.T("Utilização")].Text = gpu?.UtilizationPercent is double u ? $"{u:0}%" : "—";
-            _fields[global::WinStatusBar.Services.Localization.T("Temperatura")].Text = _hub.LastTemperature?.Gpu is double t ? $"{t:0} °C" : "N/D";
-            _fields[global::WinStatusBar.Services.Localization.T("Memória da GPU")].Text = Pair(dedUsed + shUsed, dedTotal + shTotal);
-            _fields[global::WinStatusBar.Services.Localization.T("Dedicada")].Text = Pair(dedUsed, dedTotal);
-            _fields[global::WinStatusBar.Services.Localization.T("Compartilhada")].Text = Pair(shUsed, shTotal);
+            _fields[Localization.T("Utilização")].Text = gpu.UtilizationPercent is double u ? $"{u:0}%" : "—";
+            _fields[Localization.T("Temperatura")].Text = _hub.LastTemperature is { Gpu: double t } temp && temp.GpuLuid == a.Luid ? $"{t:0} °C" : "N/D";
+            _fields[Localization.T("Memória da GPU")].Text = Pair(dedUsed + shUsed, dedTotal + shTotal);
+            _fields[Localization.T("Dedicada")].Text = _dedicatedValue.Text;
+            _fields[Localization.T("Compartilhada")].Text = _sharedValue.Text;
 
-            if (a is not null && a.Luid != _specsFor) { _specsFor = a.Luid; _ = LoadSpecsAsync(a); }
+            if (Environment.TickCount64 >= _specsRetry)
+            {
+                _specsRetry = Environment.TickCount64 + 300_000;
+                _ = LoadSpecsAsync(a, _generation);
+            }
         }
         catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Painel GPU: ") + ex.Message); }
     }
@@ -166,7 +188,7 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
         {
             if (!history.TryGetValue(key, out var h)) continue;
             var samples = h.ChartSnapshot();
-            value.Text = samples.Values.Length > 0 ? $"{samples.Values[^1]:0}%" : "0%";
+            value.Text = samples.Values.Length > 0 && double.IsFinite(samples.Values[^1]) ? $"{samples.Values[^1]:0}%" : "—";
             chart.Update(new ChartSeries(samples, 100));
         }
     }
@@ -182,10 +204,10 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
         return sb.ToString();
     }
 
-    private async Task LoadSpecsAsync(GpuAdapterInfo adapter)
+    private async Task LoadSpecsAsync(GpuAdapterInfo adapter, int generation)
     {
-        var info = await Task.Run(() => GpuDetails.Read(adapter));
-        if (_disposed || adapter.Luid != _specsFor) return;
+        var info = await GpuDetails.ReadAsync(adapter);
+        if (_disposed || adapter != _specsFor || generation != HardwareCache.Generation) return;
         var rows = new List<(string, string)>();
         if (info.DriverVersion is { } v) rows.Add((global::WinStatusBar.Services.Localization.T("Versão do driver"), v));
         if (info.DriverDate is { } d) rows.Add((global::WinStatusBar.Services.Localization.T("Data do driver"), d.ToString("dd/MM/yyyy")));

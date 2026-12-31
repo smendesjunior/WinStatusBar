@@ -32,7 +32,7 @@ public sealed record ClipLink(string Host, string Title, string Address)
         string path = WithoutParameters(Uri.UnescapeDataString(uri.AbsolutePath));
         if (path.Any(char.IsControl) || path.Contains("://") || path.Contains('@')) path = "";
         string address = SecretMask.Mask(server + path);
-        string title = HtmlTitle(html) ?? PathTitle(path, host);
+        string title = HtmlTitle(html, value) ?? PathTitle(path, host);
         return new(host, title, address);
     }
 
@@ -55,21 +55,49 @@ public sealed record ClipLink(string Host, string Title, string Address)
 
     private const RegexOptions Options = RegexOptions.NonBacktracking | RegexOptions.Singleline |
                                          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
-    private static readonly Regex Anchor = new(@"<a\b[^>]*>(.*?)</a\s*>", Options);
+    private static readonly Regex Anchor = new(@"<a\b([^>]*)>(.*?)</a\s*>", Options);
+    private static readonly Regex Attribute = new("""\s+([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))""", Options);
     private static readonly Regex PageTitle = new(@"<title\b[^>]*>(.*?)</title\s*>", Options);
     private static readonly Regex Markup = new(@"<[^>]*>", Options);
 
-    private static string? HtmlTitle(string? html)
+    private static string? HtmlTitle(string? html, string address)
     {
-        if (string.IsNullOrEmpty(html)) return null;
-        string fragment = html[..Math.Min(html.Length, 16_384)];
-        var match = Anchor.Match(fragment);
-        if (!match.Success) match = PageTitle.Match(fragment);
-        if (!match.Success) return null;
-        string text = WebUtility.HtmlDecode(Markup.Replace(match.Groups[1].Value, "")).Trim();
+        if (string.IsNullOrEmpty(html) || !Uri.TryCreate(address, UriKind.Absolute, out var copied)) return null;
+        const string start = "<!--StartFragment-->", end = "<!--EndFragment-->";
+        int from = html.IndexOf(start, StringComparison.OrdinalIgnoreCase);
+        from = from < 0 ? 0 : from + start.Length;
+        int length = Math.Min(html.Length - from, 16_384);
+        int until = html.IndexOf(end, from, length, StringComparison.OrdinalIgnoreCase);
+        string fragment = html.Substring(from, until < 0 ? length : until - from);
+        string? label = null;
+        bool hasAnchor = false;
+        foreach (Match anchor in Anchor.Matches(fragment))
+        {
+            hasAnchor = true;
+            foreach (Match attr in Attribute.Matches(anchor.Groups[1].Value))
+            {
+                if (!attr.Groups[1].Value.Equals("href", StringComparison.OrdinalIgnoreCase)) continue;
+                var href = WebUtility.HtmlDecode(attr.Groups[2].Value + attr.Groups[3].Value + attr.Groups[4].Value);
+                if (Uri.TryCreate(href, UriKind.Absolute, out var link) && SameAddress(copied, link))
+                    label = anchor.Groups[2].Value;
+                break;
+            }
+            if (label != null) break;
+        }
+        if (!hasAnchor) label = PageTitle.Match(fragment).Groups[1].Value;
+        if (string.IsNullOrWhiteSpace(label)) return null;
+        string text = WebUtility.HtmlDecode(Markup.Replace(label, "")).Trim();
         // Alguns navegadores repetem o endereço completo como rótulo, inclusive credenciais e parâmetros.
         if (text.Length is 0 or > 160 || text.Contains("://") || text.IndexOfAny(['?', '#', '@']) >= 0)
             return null;
         return SecretMask.Mask(string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+    }
+
+    private static bool SameAddress(Uri copied, Uri link)
+    {
+        if (copied.AbsoluteUri == link.AbsoluteUri) return true;
+        // O texto copiado também pode vir como www.exemplo.org, sem esquema.
+        return copied.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) &&
+               new UriBuilder(copied) { Host = copied.Host[4..] }.Uri.AbsoluteUri == link.AbsoluteUri;
     }
 }

@@ -7,12 +7,26 @@ internal static partial class ContextActions
 {
     private static readonly JsonSerializerOptions CaseInsensitive = new() { PropertyNameCaseInsensitive = true };
     internal sealed record Control(int Id, string Runtime, string Name, string Value, string[] Actions);
-    internal sealed record Snapshot(IntPtr Window, uint Process, string Title, DateTimeOffset Time, List<Control> Controls);
+    internal sealed record Snapshot(IntPtr Window, uint Process, string Title, DateTimeOffset Time, List<Control> Controls, bool Truncated = false);
     internal sealed record Operation(int Id, string Action, string? Text, string? Find);
     private static string Title(IntPtr hwnd) { var b = new StringBuilder(2048); GetWindowText(hwnd, b, b.Capacity); return b.ToString(); }
     private static string Runtime(IUIAutomationElement e) => string.Join(".", e.GetRuntimeId());
     private static string Value(IUIAutomationElement e) => e.GetCurrentPattern(10002) is IUIAutomationValuePattern p ? p.get_CurrentValue() : "";
     private static bool Eligible(IUIAutomationElement e) => e.GetCurrentPropertyValue(30019) is not true && e.GetCurrentPropertyValue(30022) is not true && e.GetCurrentPropertyValue(30010) is true;
+    /// <summary>Lê apenas a seleção do elemento focado na janela solicitada, sem tocar na área de transferência.</summary>
+    internal static string? FocusedSelection(IntPtr window)
+    {
+        var uia = (IUIAutomation)new CUIAutomation();
+        var focused = uia.ElementFromHandle(window).FindAll(7, uia.CreatePropertyCondition(30008, true));
+        if (focused?.get_Length() != 1) return null;
+        var element = focused.GetElement(0);
+        if (element.GetCurrentPropertyValue(30019) is not false || !Eligible(element)
+            || element.GetCurrentPattern(10014) is not IUIAutomationTextPattern text
+            || text.GetSelection() is not { } selection || selection.get_Length() != 1) return null;
+        string result = selection.GetElement(0).GetText(4001);
+        return element.GetCurrentPropertyValue(30008) is true && result.Length > 0 ? result : null;
+    }
+
     internal static Snapshot Capture(IntPtr window)
     {
         if (!IsWindow(window)) throw new InvalidOperationException("A janela de contexto foi fechada.");
@@ -20,6 +34,7 @@ internal static partial class ContextActions
         var uia = (IUIAutomation)new CUIAutomation();
         var elements = uia.ElementFromHandle(window).FindAll(4, uia.CreateTrueCondition());
         var controls = new List<Control>();
+        bool truncated = elements?.get_Length() > 1500;
         for (int i = 0; i < Math.Min(elements?.get_Length() ?? 0, 1500); i++)
         {
             try
@@ -35,11 +50,11 @@ internal static partial class ContextActions
                 string value = actions.Contains("fill") ? Value(e) : "";
                 if (value.Length > 12000) continue;
                 controls.Add(new(controls.Count + 1, Runtime(e), e.GetCurrentPropertyValue(30005)?.ToString() ?? "", value, actions.ToArray()));
-                if (controls.Count == 80) break;
+                if (controls.Count == 80) { truncated |= i + 1 < elements.get_Length(); break; }
             }
             catch { /* Some providers don't implement optional patterns. */ }
         }
-        return new(window, pid, Title(window), DateTimeOffset.Now, controls);
+        return new(window, pid, Title(window), DateTimeOffset.Now, controls, truncated);
     }
     /// <summary>
     /// O número de um controle é a posição dele num retrato; quando a tela muda, o mesmo número passa a ser outro controle.
@@ -50,11 +65,22 @@ internal static partial class ContextActions
     {
         if (shown.Window != fresh.Window || shown.Process != fresh.Process) return null;
         var seen = shown.Controls.FirstOrDefault(c => c.Id == id);
-        if (seen is null) return null;
-        var same = fresh.Controls.Where(c => c.Runtime == seen.Runtime && c.Name == seen.Name).ToList();
-        // Identidade repetida (provedor sem identificador próprio): só vale o que ficou no mesmo número.
-        return same.Count == 1 ? same[0].Id : same.FirstOrDefault(c => c.Id == id)?.Id;
+        if (seen is null || !UniqueRuntime(shown, seen.Runtime) || !UniqueRuntime(fresh, seen.Runtime)) return null;
+        return fresh.Controls.SingleOrDefault(c => c.Runtime == seen.Runtime && c.Name == seen.Name)?.Id;
     }
+
+    private static bool UniqueRuntime(Snapshot snapshot, string runtime) => !string.IsNullOrWhiteSpace(runtime)
+        && snapshot.Controls.Count(c => c.Runtime == runtime) == 1;
+
+    internal static int? ByName(Snapshot snapshot, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || snapshot.Truncated) return null;
+        var found = snapshot.Controls.Where(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        if (found.Count == 0)
+            found = snapshot.Controls.Where(c => c.Name.Contains(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
+        return found.Count == 1 && UniqueRuntime(snapshot, found[0].Runtime) ? found[0].Id : null;
+    }
+
     internal static string Instructions(Snapshot snapshot) => """
 
         [Ações disponíveis na janela do contexto]
@@ -95,16 +121,32 @@ internal static partial class ContextActions
                 if (!IsWindow(snapshot.Window) || pid != snapshot.Process || Title(snapshot.Window) != snapshot.Title || requireForeground && GetForegroundWindow() != snapshot.Window)
                     throw new InvalidOperationException("A janela mudou; capture o contexto novamente.");
                 var expected = snapshot.Controls.Single(c => c.Id == op.Id);
+                if (!UniqueRuntime(snapshot, expected.Runtime)) throw new InvalidOperationException("Controle sem identificação única.");
                 if (!expected.Actions.Contains(op.Action)) throw new InvalidOperationException("Ação não disponível nesse controle.");
                 var elements = uia.ElementFromHandle(snapshot.Window).FindAll(4, uia.CreateTrueCondition());
+                int count = elements?.get_Length() ?? 0;
+                if (count > 1500) throw new InvalidOperationException("Não foi possível confirmar a unicidade do controle.");
                 IUIAutomationElement? target = null;
-                for (int i = 0; i < Math.Min(elements?.get_Length() ?? 0, 1500); i++)
+                for (int i = 0; i < count; i++)
                 {
+                    ct.ThrowIfCancellationRequested();
                     var e = elements!.GetElement(i);
-                    if (Runtime(e) == expected.Runtime) { target = e; break; }
+                    if (Runtime(e) != expected.Runtime) continue;
+                    if (target is not null) throw new InvalidOperationException("O identificador do controle é ambíguo.");
+                    target = e;
                 }
                 if (target is null || !Eligible(target) || target.GetCurrentPropertyValue(30005)?.ToString() != expected.Name)
                     throw new InvalidOperationException("O controle mudou ou não está disponível.");
+                void CheckTarget()
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (GetWindowThreadProcessId(snapshot.Window, out uint owner) == 0 || owner != snapshot.Process
+                        || Title(snapshot.Window) != snapshot.Title || requireForeground && GetForegroundWindow() != snapshot.Window
+                        || Runtime(target) != expected.Runtime || !Eligible(target)
+                        || target.GetCurrentPropertyValue(30005)?.ToString() != expected.Name)
+                        throw new InvalidOperationException("A janela ou o controle mudou.");
+                    ct.ThrowIfCancellationRequested();
+                }
                 switch (op.Action)
                 {
                     case "fill":
@@ -118,18 +160,22 @@ internal static partial class ContextActions
                             next = old.Remove(at, find.Length).Insert(at, next);
                         }
                         if (target.GetCurrentPattern(10002) is not IUIAutomationValuePattern value) throw new InvalidOperationException("Este aplicativo não permite preencher o campo pela acessibilidade.");
-                        value.SetValue(next);
+                        CheckTarget(); value.SetValue(next);
                         if (Value(target) != next) throw new InvalidOperationException("O aplicativo não confirmou o novo texto.");
                         break;
-                    case "click": ((IInvoke)target.GetCurrentPattern(10000)!).Invoke(); break;
+                    case "click":
+                        var invoke = (IInvoke)target.GetCurrentPattern(10000)!;
+                        CheckTarget(); invoke.Invoke(); break;
                     case "toggle":
                         var toggle = (IToggle)target.GetCurrentPattern(10015)!;
                         int before = toggle.get_CurrentToggleState();
-                        toggle.Toggle();
+                        CheckTarget(); toggle.Toggle();
                         for (int attempt = 0; attempt < 20 && toggle.get_CurrentToggleState() == before; attempt++) { ct.ThrowIfCancellationRequested(); Thread.Sleep(50); }
                         if (toggle.get_CurrentToggleState() == before) throw new InvalidOperationException("O aplicativo não confirmou a alteração da opção.");
                         break;
-                    case "select": ((ISelect)target.GetCurrentPattern(10010)!).Select(); break;
+                    case "select":
+                        var select = (ISelect)target.GetCurrentPattern(10010)!;
+                        CheckTarget(); select.Select(); break;
                 }
                 done++;
             }

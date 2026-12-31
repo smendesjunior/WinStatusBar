@@ -113,7 +113,7 @@ public sealed partial class SettingsWindow
             try
             {
                 int n = await Task.Run(() => titles.RunOnceAsync());
-                var retryAt = titles.RetryAtUtc;
+                var retryAt = titles.NextRetryAtUtc;
                 string count = Localization.F("{0} chat(s) renomeado(s).", new object?[] { n });
                 renameStatus.Text = retryAt > DateTimeOffset.UtcNow
                     ? $"{count} {Localization.F("Próxima tentativa a partir de {0:g}.", retryAt.ToLocalTime())}"

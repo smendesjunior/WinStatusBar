@@ -14,7 +14,7 @@ internal static class ChatProbeSchedule
     public static bool ShouldProbe(DateTime now, DateTime lastProbe, DateTime lastUsed, bool running)
         => running || now - lastUsed < RecentUse || now - lastProbe >= Calm;
 
-    /// <summary>O título da janela é o de uma conversa do Codex: igual, ou o título seguido de espaço
+    /// <summary>Indício de associação com o Codex, nunca uma identidade: título igual ou seguido de espaço
     /// (a barra lateral cola a mensagem pendente no nome). Ignora maiúsculas e espaços nas pontas.</summary>
     public static bool MatchesThread(string? windowTitle, IEnumerable<string?> codexTitles)
     {
@@ -30,14 +30,4 @@ internal static class ChatProbeSchedule
         }
         return false;
     }
-
-    /// <summary>O indicador "Processando" sumiu: o registro do Codex manda; sem registro e com o Codex bloqueado, foi a cota;
-    /// senão, o comportamento de antes (conclusão não confirmada).</summary>
-    public static IndicatorGoneAction OnIndicatorGone(bool trackedByCodex, string? blockedReason) =>
-        trackedByCodex ? IndicatorGoneAction.Remove
-        : !string.IsNullOrEmpty(blockedReason) ? IndicatorGoneAction.BlockedByQuota
-        : IndicatorGoneAction.Unconfirmed;
 }
-
-/// <summary>O que fazer com uma conversa do app quando o indicador de andamento some.</summary>
-internal enum IndicatorGoneAction { Remove, BlockedByQuota, Unconfirmed }

@@ -5,15 +5,18 @@ using WinStatusBar.Core.Ipc;
 using System.Security.Principal;
 namespace WinStatusBar.Core.Metrics;
 
-public sealed record TemperatureSample(double? Cpu, double? Gpu, string CpuSource = "Sensor indisponível");
+public sealed record TemperatureSample(double? Cpu, double? Gpu, string CpuSource = "Sensor indisponível")
+{
+    public long? GpuLuid { get; init; }
+}
 internal sealed record CpuTemperatureReading(string Name, double Value, bool IsCpu);
 public sealed class TemperatureProvider : IDisposable
 {
     internal static CpuTemperatureReading? SelectCpu(IEnumerable<CpuTemperatureReading> readings) => readings
         .Where(r => double.IsFinite(r.Value) && r.Value > 0 && r.Value < 130)
-        .Where(r => r.IsCpu || r.Name.Equals(global::WinStatusBar.Core.LocalizedText.T("CPU Proximity"), StringComparison.OrdinalIgnoreCase))
-        .OrderBy(r => r.Name.Equals(global::WinStatusBar.Core.LocalizedText.T("CPU Proximity"), StringComparison.OrdinalIgnoreCase) ? 0
-            : r.Name.Equals(global::WinStatusBar.Core.LocalizedText.T("CPU Package"), StringComparison.OrdinalIgnoreCase) ? 1 : 2)
+        .Where(r => r.IsCpu || r.Name.Equals("CPU Proximity", StringComparison.OrdinalIgnoreCase))
+        .OrderBy(r => r.Name.Equals("CPU Proximity", StringComparison.OrdinalIgnoreCase) ? 0
+            : r.Name.Equals("CPU Package", StringComparison.OrdinalIgnoreCase) ? 1 : 2)
         .ThenByDescending(r => r.Value).FirstOrDefault();
 
     public void Dispose() { }
@@ -74,17 +77,36 @@ public sealed class TemperatureProvider : IDisposable
     /// </summary>
     private static readonly SemaphoreSlim NvidiaGate = new(1, 1);
     private static DateTime _nvidiaSmiAt = DateTime.MinValue;
-    private static double? _nvidiaSmiLast;
+    // Uma execução lista todas as placas. Em cada consulta selecione novamente pelo nome, só quando inequívoco.
+    private static string _nvidiaSmiLast = "";
+    private static int _nvidiaGeneration;
+    internal static double? NvidiaReading(string data, GpuAdapterInfo adapter)
+    {
+        if (adapter.VendorId != 0x10de || adapter.AmbiguousName) return null;
+        double? reading = null;
+        bool found = false;
+        foreach (string line in data.Split('\n'))
+        {
+            int comma = line.LastIndexOf(',');
+            if (comma <= 0 || !line[..comma].Trim().Equals(adapter.Name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (found) return null;
+            found = true;
+            reading = ValidateTemperature(line[(comma + 1)..].Trim());
+        }
+        return reading;
+    }
     private static readonly TimeSpan NvidiaSmiInterval = TimeSpan.FromMinutes(1);
 
-    private static async Task<double?> NvidiaSmiAsync(string gpuName, CancellationToken ct)
+    private static async Task<double?> NvidiaSmiAsync(GpuAdapterInfo adapter, CancellationToken ct)
     {
         await NvidiaGate.WaitAsync(ct);
         try
         {
-            if (DateTime.UtcNow - _nvidiaSmiAt < NvidiaSmiInterval) return _nvidiaSmiLast;
+            if (_nvidiaGeneration == HardwareCache.Generation && DateTime.UtcNow - _nvidiaSmiAt < NvidiaSmiInterval)
+                return NvidiaReading(_nvidiaSmiLast, adapter);
+            _nvidiaGeneration = HardwareCache.Generation;
             _nvidiaSmiAt = DateTime.UtcNow;
-            double? gpu = null;
+            _nvidiaSmiLast = "";
             try
             {
                 var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe"))
@@ -100,19 +122,13 @@ public sealed class TemperatureProvider : IDisposable
                     {
                         var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
                         await process.WaitForExitAsync(timeout.Token);
-                        foreach (string line in output.Split('\n'))
-                        {
-                            int comma = line.LastIndexOf(',');
-                            if (comma > 0 && line[..comma].Trim().Equals(gpuName, StringComparison.OrdinalIgnoreCase)
-                                && double.TryParse(line[(comma + 1)..].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-                                && value > 0 && value < 130) gpu = value;
-                        }
+                        if (process.ExitCode == 0) _nvidiaSmiLast = output;
                     }
                     finally { if (!process.HasExited) process.Kill(true); }
                 }
             }
             catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or OperationCanceledException or InvalidOperationException) { }
-            return _nvidiaSmiLast = gpu;
+            return NvidiaReading(_nvidiaSmiLast, adapter);
         }
         finally { NvidiaGate.Release(); }
     }
@@ -159,11 +175,13 @@ public sealed class TemperatureProvider : IDisposable
             // Pelo kernel gráfico, sem abrir programas (WDDM 2.4+, a mesma leitura do Gerenciador de Tarefas).
             var (supported, celsius) = GpuKernelStats.Temperature(adapter.Luid);
             if (supported) gpu = celsius;
-            else if (adapter.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase)) gpu = await NvidiaSmiAsync(adapter.Name, ct);
+            else if (adapter.VendorId == 0x10de && !adapter.AmbiguousName) gpu = await NvidiaSmiAsync(adapter, ct);
         }
         var selected = SelectCpu(readings);
         cpu = selected?.Value;
-        string source = selected?.Name ?? global::WinStatusBar.Core.LocalizedText.T("Sensor indisponível");
+        string source = selected?.Name is "CPU Proximity" or "CPU Package"
+            ? global::WinStatusBar.Core.LocalizedText.T(selected.Name)
+            : selected?.Name ?? global::WinStatusBar.Core.LocalizedText.T("Sensor indisponível");
         if (selected is null)
         {
             using var identity = WindowsIdentity.GetCurrent();
@@ -171,6 +189,6 @@ public sealed class TemperatureProvider : IDisposable
             source += admin ? global::WinStatusBar.Core.LocalizedText.T(": hardware ou driver não disponibilizou leitura") : global::WinStatusBar.Core.LocalizedText.T(": sensor Lenovo requer executar como administrador; nenhum driver é instalado");
 
         }
-        return new(cpu, gpu, source);
+        return new(cpu, gpu, source) { GpuLuid = adapter?.Luid };
     }
 }

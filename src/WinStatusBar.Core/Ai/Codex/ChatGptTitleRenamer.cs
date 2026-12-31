@@ -25,7 +25,16 @@ public sealed class ChatGptTitleRenamer : IDisposable
     private readonly Func<bool> _blocked;
     private readonly Action<string> _log;
     private readonly HashSet<string> _done = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _failures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (int Count, DateTimeOffset RetryAt)> _failures = new(StringComparer.Ordinal);
+    private string? _generation, _codexCursor;
+    private int _chatOffset;
+    private bool _automatic, _codexNext;
+    private const int PageBudget = 2;
+    internal Func<Auth?>? Credentials { get; init; }
+    internal Func<string, JsonNode, CancellationToken, Task<JsonElement>>? Rpc { get; init; }
+    internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
+    internal HttpClient Client { get; init; } = Http;
+    internal TimeSpan Spacing { get; init; } = RequestSpacing;
     private readonly Dictionary<string, DateTimeOffset> _deferredReads = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private CancellationTokenSource? _cts;
@@ -33,6 +42,8 @@ public sealed class ChatGptTitleRenamer : IDisposable
     private int _consecutiveRateLimits;
 
     private sealed class RenameRateLimitedException : Exception { }
+    private sealed class RoundPausedException : Exception { }
+    private sealed record Candidate(string Id, string? Title, DateTimeOffset Created, DateTimeOffset? Updated, string? Preview = null);
 
     /// <param name="enabled">Opção ligada nas Configurações.</param>
     /// <param name="blocked">Cota do Codex esgotada: a rodada espera.</param>
@@ -42,6 +53,7 @@ public sealed class ChatGptTitleRenamer : IDisposable
     public int RenamedCount { get; private set; }
     public DateTimeOffset? LastRun { get; private set; }
     public DateTimeOffset RetryAtUtc { get; private set; }
+    public DateTimeOffset NextRetryAtUtc { get; private set; }
 
     public void Start()
     {
@@ -54,7 +66,7 @@ public sealed class ChatGptTitleRenamer : IDisposable
             while (await SafeTick(timer, ct))
             {
                 if (_enabled() && !Presence.Away && !_blocked())
-                    try { await RunOnceAsync(ct); } catch (OperationCanceledException) { return; } catch (Exception ex) { _log("Títulos do ChatGPT: " + ex.Message); }
+                    try { await RunRoundAsync(automatic: true, ct); } catch (OperationCanceledException) { return; } catch (Exception ex) { _log("Títulos do ChatGPT: " + ex.Message); }
             }
         }, ct);
     }
@@ -65,20 +77,43 @@ public sealed class ChatGptTitleRenamer : IDisposable
     public void Dispose() => Stop();
 
     /// <summary>Processa até cinco conversas por rodada, compartilhadas entre ChatGPT e Codex.</summary>
-    public async Task<int> RunOnceAsync(CancellationToken ct = default)
+    public Task<int> RunOnceAsync(CancellationToken ct = default) => RunRoundAsync(automatic: false, ct);
+
+    private bool Paused => _blocked() || (_automatic && (!_enabled() || Presence.Away));
+
+    private void Guard(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Paused) throw new RoundPausedException();
+    }
+
+    internal async Task<int> RunRoundAsync(bool automatic, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
         {
-            if (DateTimeOffset.UtcNow < RetryAtUtc || ReadAuth() is not { } auth) return 0;
-            LastRun = DateTimeOffset.Now;
+            _automatic = automatic;
+            if (Paused || UtcNow() < RetryAtUtc || ReadAuth() is not { } auth) return 0;
+            string generation = Generation(auth);
+            if (_generation != generation)
+            {
+                _generation = generation;
+                _done.Clear();
+                _failures.Clear();
+                _deferredReads.Clear();
+                _chatOffset = 0;
+                _codexCursor = null;
+            }
+            LastRun = UtcNow().ToLocalTime();
             int initialCount = RenamedCount;
-            int budget = RoundLimit;
             try
             {
-                await RenameChatGptAsync(auth, () => budget, () => budget--, ct);
-                await RenameCodexAsync(auth, () => budget, () => budget--, ct);
+                await RenameBatchAsync(auth, ct);
                 _consecutiveRateLimits = 0;
+            }
+            catch (RoundPausedException)
+            {
+                _log("Títulos: rodada suspensa após mudança da configuração, da conta ou da cota.");
             }
             catch (RenameRateLimitedException)
             {
@@ -86,106 +121,182 @@ public sealed class ChatGptTitleRenamer : IDisposable
             }
             return RenamedCount - initialCount;
         }
-        finally { _gate.Release(); }
-    }
-
-    private async Task RenameChatGptAsync(Auth auth, Func<int> left, Action spend, CancellationToken ct)
-    {
-        var now = DateTimeOffset.UtcNow;
-        var pending = new List<(string Id, string? Title, DateTimeOffset Created)>();
-        for (int page = 0, offset = 0; page < 50; page++)
+        finally
         {
-            using var list = await SendAsync(auth, HttpMethod.Get, $"{Api}/conversations?offset={offset}&limit=100&order=updated", null, ct);
-            if (list is null || !list.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) break;
-            int count = 0;
-            foreach (var item in items.EnumerateArray())
-            {
-                count++;
-                string? id = Str(item, "id"), title = Str(item, "title");
-                if (id is null || _done.Contains(id) || _failures.GetValueOrDefault(id) >= 3) continue;
-                var created = Time(item, "create_time");
-                if (IsFormatted(title)) { _done.Add(id); continue; }
-                if (_deferredReads.GetValueOrDefault(id) > now) continue;
-                _deferredReads.Remove(id);
-                if (ShouldRename(title, created, now)) pending.Add((id, title, created!.Value));
-            }
-            offset += count;
-            if (count < 100) break;
-        }
-        foreach (var (id, title, created) in pending)
-        {
-            if (left() <= 0) break;
-            spend();
-            using var conv = await SendAsync(auth, HttpMethod.Get, $"{Api}/conversation/{id}", null, ct);
-            string excerpt = conv is null ? "" : Excerpt(conv.RootElement);
-            if (excerpt.Length < 20)
-            {
-                // Deixa as outras conversas avançarem e volta à leitura em um dia.
-                _deferredReads[id] = now.AddDays(1);
-                continue;
-            }
-            string? subject = await GenerateAsync(auth, excerpt, ct);
-            if (subject is null) { _failures[id] = _failures.GetValueOrDefault(id) + 1; continue; }
-            string newTitle = Compose(created, subject);
-            using var ok = await SendAsync(auth, HttpMethod.Patch, $"{Api}/conversation/{id}", new JsonObject { ["title"] = newTitle }.ToJsonString(), ct);
-            if (ok is null) { _failures[id] = _failures.GetValueOrDefault(id) + 1; continue; }
-            _done.Add(id); RenamedCount++;
-            _log($"Títulos do ChatGPT: «{title}» → «{newTitle}»");
+            var now = UtcNow();
+            NextRetryAtUtc = RetryAtUtc > now ? RetryAtUtc
+                : _failures.Values.Select(x => x.RetryAt).Where(t => t > now).DefaultIfEmpty().Min();
+            _gate.Release();
         }
     }
 
-    /// <summary>
-    /// Conversas locais do Codex (app e CLI, inclusive as de projetos e as fixadas): lista e renomeia pelo servidor
-    /// oficial do Codex (thread/list e thread/name/set), nunca editando os arquivos. Subagentes, exec e conversas da
-    /// barra ficam de fora.
-    /// </summary>
-    private async Task RenameCodexAsync(Auth auth, Func<int> left, Action spend, CancellationToken ct)
+    private static string Generation(Auth auth)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes($"{auth.Account}\n{auth.Token}\n{auth.Model}")));
+
+    private void GuardAccount(CancellationToken ct)
     {
-        if (left() <= 0 || CodexAppServerClient.FindCodexExecutable() is null) return;
+        if (ReadAuth() is not { } current || Generation(current) != _generation) throw new RoundPausedException();
+        Guard(ct);
+    }
+
+    private bool Waiting(string key) => _done.Contains(key) || _failures.GetValueOrDefault(key).RetryAt > UtcNow()
+        || _deferredReads.GetValueOrDefault(key) > UtcNow();
+
+    private void Retry(string key)
+    {
+        int failures = Math.Min(6, _failures.GetValueOrDefault(key).Count + 1);
+        var retryAt = UtcNow().AddMinutes(5 * (1 << (failures - 1)));
+        _failures[key] = (failures, retryAt);
+        _log($"Títulos: falha na conversa. Nova tentativa permitida a partir de {retryAt.ToLocalTime():g}.");
+    }
+
+    private async Task RenameBatchAsync(Auth auth, CancellationToken ct)
+    {
+        var chat = await ListChatGptAsync(auth, ct);
+        var codex = new Queue<Candidate>();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(30));
+        CodexComposerConnection? connection = null;
+        var call = Rpc;
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct); timeout.CancelAfter(TimeSpan.FromMinutes(30));
-            await using var rpc = await CodexComposerConnection.OpenAsync(timeout.Token);
-            var now = DateTimeOffset.UtcNow;
-            var pending = new List<(string Id, string? Title, DateTimeOffset Created, string Excerpt)>();
-            string? cursor = null;
-            for (int page = 0; page < 40; page++)
+            Guard(ct);
+            try
             {
-                var request = new JsonObject { ["archived"] = false, ["sortKey"] = "updated_at", ["limit"] = 50 };
-                if (cursor is not null) request["cursor"] = cursor;
-                var result = await rpc.CallAsync("thread/list", request, timeout.Token);
-                if (!result.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) break;
-                foreach (var item in data.EnumerateArray())
+                if (call is null && CodexAppServerClient.FindCodexExecutable() is not null)
                 {
-                    var info = CodexThreadInfo.FromThreadList(item);
-                    string key = "codex:" + info.Id;
-                    if (info.Id.Length == 0 || _done.Contains(key) || _failures.GetValueOrDefault(key) >= 3) continue;
-                    if (!CodexQuotaStops.IsUserThread(info) || IsFormatted(info.Title)) { _done.Add(key); continue; }
-                    var created = Time(item, "createdAt");
-                    if (!ShouldRename(info.Title, created, now)) continue;
-                    string excerpt = Str(item, "preview") is { } p ? (p.Length > 3000 ? p[..3000] : p) : "";
-                    // Conversa que começa com "oi": o nome dado pelo Codex basta para o título.
-                    if (excerpt.Trim().Length + (info.Title?.Length ?? 0) >= 2) pending.Add((info.Id, info.Title, created!.Value, excerpt));
+                    connection = await CodexComposerConnection.OpenAsync(timeout.Token);
+                    call = connection.CallAsync;
                 }
-                cursor = Str(result, "nextCursor");
-                if (string.IsNullOrEmpty(cursor)) break;
+                if (call is not null) await ListCodexAsync(codex, call, timeout.Token);
             }
-            foreach (var (id, title, created, excerpt) in pending)
+            catch (Exception ex) when (ex is not RoundPausedException && !ct.IsCancellationRequested)
             {
-                if (left() <= 0) break;
-                string key = "codex:" + id;
-                spend();
-                // O nome que o Codex deu entra junto: ajuda quando o início da conversa é só a lista de arquivos anexados.
-                string? subject = await GenerateAsync(auth, (title is { Length: > 0 } ? "título atual: " + title + "\n" : "") + "user: " + excerpt, timeout.Token);
-                if (subject is null) { _failures[key] = _failures.GetValueOrDefault(key) + 1; continue; }
-                string newTitle = Compose(created, subject);
-                await rpc.CallAsync("thread/name/set", new JsonObject { ["threadId"] = id, ["name"] = newTitle }, timeout.Token);
-                _done.Add(key); RenamedCount++;
-                _log($"Títulos do Codex: «{title}» → «{newTitle}»");
+                _codexCursor = null;
+                _log("Títulos do Codex: " + ex.Message);
+            }
+            // Alterna a fonte inclusive entre rodadas ímpares. Se uma fila acabar, a outra usa o saldo.
+            for (int spent = 0; spent < RoundLimit && (chat.Count > 0 || codex.Count > 0); spent++)
+            {
+                Guard(ct);
+                bool local = codex.Count > 0 && (_codexNext || chat.Count == 0);
+                _codexNext = !local;
+                var candidate = (local ? codex : chat).Dequeue();
+                string key = local ? "codex:" + candidate.Id : candidate.Id;
+                if (Waiting(key)) continue;
+                try
+                {
+                    if (local) await RenameCodexAsync(auth, candidate, call!, timeout.Token);
+                    else await RenameChatGptAsync(auth, candidate, ct);
+                }
+                catch (Exception ex) when (ex is not (RoundPausedException or RenameRateLimitedException) && !ct.IsCancellationRequested)
+                {
+                    Retry(key);
+                    _log("Títulos: " + ex.Message);
+                }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception ex) when (ex is not RenameRateLimitedException) { _log("Títulos do Codex: " + ex.Message); }
+        finally { if (connection is not null) await connection.DisposeAsync(); }
+    }
+
+    private async Task<Queue<Candidate>> ListChatGptAsync(Auth auth, CancellationToken ct)
+    {
+        var pending = new Queue<Candidate>();
+        for (int page = 0; page < PageBudget; page++)
+        {
+            using var list = await SendAsync(auth, HttpMethod.Get, $"{Api}/conversations?offset={_chatOffset}&limit=100&order=updated", null, ct);
+            if (list is null || !list.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+            { _chatOffset = 0; break; }
+            foreach (var item in items.EnumerateArray())
+            {
+                string? id = Str(item, "id"), title = Str(item, "title");
+                if (string.IsNullOrEmpty(id) || Waiting(id)) continue;
+                var created = Time(item, "create_time");
+                if (ShouldRename(title, created, UtcNow()))
+                    pending.Enqueue(new(id, title, created!.Value, Time(item, "update_time")));
+            }
+            if (pending.Count >= RoundLimit) break;
+            _chatOffset += items.GetArrayLength();
+            if (items.GetArrayLength() < 100 || _chatOffset >= 5000) { _chatOffset = 0; break; }
+        }
+        return pending;
+    }
+
+    private async Task ListCodexAsync(Queue<Candidate> pending, Func<string, JsonNode, CancellationToken, Task<JsonElement>> call, CancellationToken ct)
+    {
+        for (int page = 0; page < PageBudget; page++)
+        {
+            Guard(ct);
+            var request = new JsonObject { ["archived"] = false, ["sortKey"] = "updated_at", ["limit"] = 50 };
+            if (_codexCursor is not null) request["cursor"] = _codexCursor;
+            var result = await call("thread/list", request, ct);
+            if (!result.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array) { _codexCursor = null; break; }
+            foreach (var item in data.EnumerateArray())
+            {
+                var info = CodexThreadInfo.FromThreadList(item);
+                if (info.Id.Length == 0 || Waiting("codex:" + info.Id) || !CodexQuotaStops.IsUserThread(info)) continue;
+                var created = Time(item, "createdAt");
+                if (!ShouldRename(info.Title, created, UtcNow())) continue;
+                string preview = Str(item, "preview") ?? "";
+                if (preview.Trim().Length + (info.Title?.Length ?? 0) >= 2)
+                    pending.Enqueue(new(info.Id, info.Title, created!.Value, info.UpdatedAt, preview.Length > 3000 ? preview[..3000] : preview));
+            }
+            if (pending.Count >= RoundLimit) break;
+            _codexCursor = Str(result, "nextCursor");
+            if (string.IsNullOrEmpty(_codexCursor)) { _codexCursor = null; break; }
+        }
+    }
+
+    private static bool SameChat(JsonElement current, Candidate candidate)
+        => current.ValueKind == JsonValueKind.Object && (Str(current, "conversation_id") ?? Str(current, "id")) == candidate.Id
+            && current.TryGetProperty("title", out var title) && title.ValueKind is JsonValueKind.Null or JsonValueKind.String
+            && Str(current, "title") == candidate.Title
+            && (candidate.Updated is null || Time(current, "update_time")?.ToUnixTimeMilliseconds() == candidate.Updated.Value.ToUnixTimeMilliseconds());
+
+    private async Task RenameChatGptAsync(Auth auth, Candidate candidate, CancellationToken ct)
+    {
+        string id = candidate.Id, url = $"{Api}/conversation/{Uri.EscapeDataString(id)}";
+        using var conv = await SendAsync(auth, HttpMethod.Get, url, null, ct);
+        if (conv is null) { Retry(id); return; }
+        if (!SameChat(conv.RootElement, candidate)) return;
+        string excerpt = Excerpt(conv.RootElement);
+        if (excerpt.Length < 20) { _deferredReads[id] = UtcNow().AddDays(1); return; }
+        string? subject = await GenerateAsync(auth, excerpt, ct);
+        if (subject is null) { Retry(id); return; }
+        string newTitle = Compose(candidate.Created, subject);
+
+        EntityTagHeaderValue? tag = null;
+        using var fresh = await SendAsync(auth, HttpMethod.Get, url, null, ct, onTag: value => tag = value);
+        if (fresh is null) { Retry(id); return; }
+        var expected = candidate with { Updated = Time(conv.RootElement, "update_time") };
+        if (!SameChat(fresh.RootElement, expected)
+            || Str(fresh.RootElement, "current_node") != Str(conv.RootElement, "current_node")) return;
+        using var ok = await SendAsync(auth, HttpMethod.Patch, url, new JsonObject { ["title"] = newTitle }.ToJsonString(), ct, condition: tag);
+        if (ok is null) { Retry(id); return; }
+        _done.Add(id);
+        _failures.Remove(id);
+        RenamedCount++;
+        _log($"Títulos do ChatGPT: «{candidate.Title}» → «{newTitle}»");
+    }
+
+    private async Task RenameCodexAsync(Auth auth, Candidate candidate, Func<string, JsonNode, CancellationToken, Task<JsonElement>> call, CancellationToken ct)
+    {
+        string id = candidate.Id, key = "codex:" + id;
+        string prompt = (candidate.Title is { Length: > 0 } ? "título atual: " + candidate.Title + "\n" : "") + "user: " + candidate.Preview;
+        string? subject = await GenerateAsync(auth, prompt, ct);
+        if (subject is null) { Retry(key); return; }
+        GuardAccount(ct);
+        var fresh = await call("thread/read", new JsonObject { ["threadId"] = id, ["includeTurns"] = false }, ct);
+        if (!fresh.TryGetProperty("thread", out var thread) || !thread.TryGetProperty("name", out _)) return;
+        var info = CodexThreadInfo.FromThreadList(thread);
+        if (info.Id != id || info.Title != candidate.Title || info.UpdatedAt != candidate.Updated) return;
+        string newTitle = Compose(candidate.Created, subject);
+        GuardAccount(ct);
+        await call("thread/name/set", new JsonObject { ["threadId"] = id, ["name"] = newTitle }, ct);
+        _done.Add(key);
+        _failures.Remove(key);
+        RenamedCount++;
+        _log($"Títulos do Codex: «{candidate.Title}» → «{newTitle}»");
     }
 
     // ------------------------------------------------------------------ regras (testadas)
@@ -220,20 +331,53 @@ public sealed class ChatGptTitleRenamer : IDisposable
     /// <summary>Início da conversa (até 4 mensagens de texto, 3000 caracteres) a partir do JSON de /conversation/{id}.</summary>
     public static string Excerpt(JsonElement conv)
     {
-        if (!conv.TryGetProperty("mapping", out var mapping) || mapping.ValueKind != JsonValueKind.Object) return "";
-        var msgs = new List<(double T, string Line)>();
-        foreach (var node in mapping.EnumerateObject())
+        if (conv.ValueKind != JsonValueKind.Object || !conv.TryGetProperty("mapping", out var mapping)
+            || mapping.ValueKind != JsonValueKind.Object) return "";
+        var nodes = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        bool linked = false;
+        foreach (var item in mapping.EnumerateObject())
         {
-            if (!node.Value.TryGetProperty("message", out var m) || m.ValueKind != JsonValueKind.Object) continue;
-            string? role = m.TryGetProperty("author", out var a) ? Str(a, "role") : null;
-            if (role is not ("user" or "assistant")) continue;
-            if (!m.TryGetProperty("content", out var c) || !c.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array) continue;
-            string text = string.Join(" ", parts.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString()));
-            if (string.IsNullOrWhiteSpace(text)) continue;
-            double t = m.TryGetProperty("create_time", out var ct) && ct.ValueKind == JsonValueKind.Number ? ct.GetDouble() : 0;
-            msgs.Add((t, role + ": " + text.Trim()));
+            if (item.Value.ValueKind != JsonValueKind.Object || !nodes.TryAdd(item.Name, item.Value)) return "";
+            linked |= item.Value.TryGetProperty("parent", out _) || item.Value.TryGetProperty("children", out _);
         }
-        string all = string.Join("\n", msgs.OrderBy(x => x.T).Take(4).Select(x => x.Line));
+        IEnumerable<JsonElement> ordered;
+        if (Str(conv, "current_node") is { Length: > 0 } current)
+        {
+            var lineage = new Stack<JsonElement>();
+            while (true)
+            {
+                // Remover a cada passo detecta ciclos e pais ausentes sem visitar irmãos.
+                if (!nodes.Remove(current, out var node) || !node.TryGetProperty("parent", out var parent)) return "";
+                lineage.Push(node);
+                if (parent.ValueKind == JsonValueKind.Null) break;
+                if (parent.ValueKind != JsonValueKind.String || parent.GetString() is not { Length: > 0 } id) return "";
+                current = id;
+            }
+            ordered = lineage;
+        }
+        else
+        {
+            // Compatibilidade com registros antigos, sem metadados de árvore.
+            if (linked || conv.TryGetProperty("current_node", out _)) return "";
+            ordered = nodes.Values.OrderBy(n => n.TryGetProperty("message", out var m) ? Time(m, "create_time") : null);
+        }
+        var lines = new List<string>();
+        foreach (var node in ordered)
+        {
+            if (!node.TryGetProperty("message", out var m) || m.ValueKind != JsonValueKind.Object) continue;
+            string? role = m.TryGetProperty("author", out var a) ? Str(a, "role") : null;
+            if (role is not ("user" or "assistant") || Str(m, "recipient") is not (null or "all")
+                || Str(m, "channel") is "analysis" or "commentary") continue;
+            if (m.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object
+                && meta.TryGetProperty("is_visually_hidden_from_conversation", out var hidden) && hidden.ValueKind == JsonValueKind.True) continue;
+            if (!m.TryGetProperty("content", out var c) || c.ValueKind != JsonValueKind.Object
+                || !c.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array) continue;
+            string text = string.Join(" ", parts.EnumerateArray().Where(p => p.ValueKind == JsonValueKind.String).Select(p => p.GetString())).Trim();
+            if (text.Length == 0) continue;
+            lines.Add(role + ": " + text);
+            if (lines.Count == 4) break;
+        }
+        string all = string.Join("\n", lines);
         return all.Length > 3000 ? all[..3000] : all;
     }
 
@@ -256,10 +400,11 @@ public sealed class ChatGptTitleRenamer : IDisposable
 
     // ------------------------------------------------------------------ rede
 
-    private sealed record Auth(string Token, string? Account, string? Model);
+    internal sealed record Auth(string Token, string? Account, string? Model);
 
     private Auth? ReadAuth()
     {
+        if (Credentials is not null) return Credentials();
         try
         {
             string home = CodexAppServerClient.CodexHome();
@@ -282,20 +427,25 @@ public sealed class ChatGptTitleRenamer : IDisposable
 
     private async Task<HttpResponseMessage> SendPacedAsync(HttpRequestMessage request, HttpCompletionOption completion, CancellationToken ct)
     {
-        var delay = _nextRequestUtc - DateTimeOffset.UtcNow;
+        Guard(ct);
+        var delay = _nextRequestUtc - UtcNow();
         if (delay > TimeSpan.Zero) await Task.Delay(delay, ct);
-        _nextRequestUtc = DateTimeOffset.UtcNow + RequestSpacing;
-        var response = await Http.SendAsync(request, completion, ct);
+        if (request.Method == HttpMethod.Get) Guard(ct);
+        else GuardAccount(ct);
+        _nextRequestUtc = UtcNow() + Spacing;
+        var response = await Client.SendAsync(request, completion, ct);
         if (response.StatusCode != HttpStatusCode.TooManyRequests) return response;
 
         using (response)
-            RetryAtUtc = RateLimitRetryAt(DateTimeOffset.UtcNow, response.Headers.RetryAfter, ++_consecutiveRateLimits);
+            RetryAtUtc = RateLimitRetryAt(UtcNow(), response.Headers.RetryAfter, ++_consecutiveRateLimits);
         throw new RenameRateLimitedException();
     }
 
-    private async Task<JsonDocument?> SendAsync(Auth auth, HttpMethod method, string url, string? json, CancellationToken ct)
+    private async Task<JsonDocument?> SendAsync(Auth auth, HttpMethod method, string url, string? json, CancellationToken ct,
+        Action<EntityTagHeaderValue?>? onTag = null, EntityTagHeaderValue? condition = null)
     {
         using var req = Request(auth, method, url, json);
+        if (condition is { IsWeak: false }) req.Headers.IfMatch.Add(condition);
         using var resp = await SendPacedAsync(req, HttpCompletionOption.ResponseContentRead, ct);
         if (!resp.IsSuccessStatusCode)
         {
@@ -303,6 +453,7 @@ public sealed class ChatGptTitleRenamer : IDisposable
                 + (resp.StatusCode == HttpStatusCode.Unauthorized ? " (login do Codex expirado; abra o Codex para renovar)" : ""));
             return null;
         }
+        onTag?.Invoke(resp.Headers.ETag);
         string text = await resp.Content.ReadAsStringAsync(ct);
         try { return JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text); } catch { return JsonDocument.Parse("{}"); }
     }

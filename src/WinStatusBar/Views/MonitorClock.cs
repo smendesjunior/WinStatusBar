@@ -13,7 +13,8 @@ internal sealed class MonitorClock
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueHandler _draw;
     private readonly FrameCadence _cadence, _chartCadence;
-    private DispatcherQueueTimer? _timer;
+    private DispatcherQueueTimer? _timer, _watch;
+    private VerticalBlankLease? _lease;
     private bool _rendering;
     private readonly MonitorPulses _pulses;
     private volatile bool _stopped;
@@ -29,18 +30,39 @@ internal sealed class MonitorClock
         _chartCadence = FrameCadence.ForCharts(hz, Environment.ProcessorCount, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
         _pulses = new MonitorPulses(_cadence, _chartCadence);
         _draw = Draw;
-        if (_cadence.UseVerticalBlank)
-        {
-            new Thread(() => Listen(device, hz)) { IsBackground = true, Name = "WinStatusBar VBlank" }.Start();
-        }
-        else StartTimer();
+        if (!_cadence.UseVerticalBlank) { StartTimer(); return; }
+        var lease = _lease = VerticalBlankLease.TryAcquire(device, Environment.TickCount64, OnPulse);
+        if (lease is null) { Fallback(); return; }
+        // O driver pode não devolver nem erro nem pulso. A vigia roda no dispatcher, sem bloquear a UI.
+        _watch = _queue.CreateTimer();
+        _watch.Interval = TimeSpan.FromMilliseconds(250);
+        _watch.IsRepeating = true;
+        _watch.Tick += CheckSignal;
+        _watch.Start();
+        try { new Thread(() => Listen(device, hz, lease)) { IsBackground = true, Name = "WinStatusBar VBlank" }.Start(); }
+        catch (Exception ex) { lease.Release(); App.Log("Sincronismo do monitor: " + ex.Message); Fallback(); }
     }
 
-    private void Listen(string device, int hz)
+    private static void Listen(string device, int hz, VerticalBlankLease lease)
     {
-        try { DisplayTiming.Listen(device, hz, () => _stopped, OnPulse); }
+        try { DisplayTiming.Listen(device, hz, () => lease.Stopped, lease.Pulse); }
         catch (Exception ex) { App.Log("Sincronismo do monitor indisponível: " + ex.Message); }
-        if (!_stopped) _queue.TryEnqueue(Fallback);
+        finally { lease.Release(); }
+    }
+
+    private void CheckSignal(DispatcherQueueTimer sender, object args)
+    {
+        if (_lease?.Expired(Environment.TickCount64) == true) Fallback();
+    }
+
+    private void StopWaiting()
+    {
+        _lease?.Stop();
+        _lease = null;
+        if (_watch is null) return;
+        _watch.Stop();
+        _watch.Tick -= CheckSignal;
+        _watch = null;
     }
 
     private void OnPulse()
@@ -51,6 +73,7 @@ internal sealed class MonitorClock
 
     private void Draw()
     {
+        if (_rendering) return; // pulso enfileirado antes da perda do sinal
         var (effects, charts) = _pulses.Take();
         Dispatch(FrameClock.Now, effects, charts);
     }
@@ -58,13 +81,14 @@ internal sealed class MonitorClock
     private void Dispatch(double now, bool effects, bool charts)
     {
         if (_stopped) return;
-        if (effects) Frame?.Invoke(now);
-        if (charts) ChartFrame?.Invoke(now);
+        if (effects) FrameCadence.Dispatch(Frame, now);
+        if (charts) FrameCadence.Dispatch(ChartFrame, now);
     }
 
     private void Fallback()
     {
-        if (_stopped) return;
+        StopWaiting();
+        if (_stopped || _rendering) return;
         _rendering = true;
         CompositionTarget.Rendering += OnRendering;
     }
@@ -94,6 +118,7 @@ internal sealed class MonitorClock
     {
         // Sem Join na thread de UI. A espera libera o adaptador em seu próprio finally.
         _stopped = true;
+        StopWaiting();
         if (_rendering) CompositionTarget.Rendering -= OnRendering;
         if (_timer is not null) { _timer.Stop(); _timer.Tick -= OnTimer; }
         Frame = ChartFrame = null;

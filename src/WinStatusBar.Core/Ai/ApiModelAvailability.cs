@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
+using WinStatusBar.Core.Ai.Codex;
 using System.Text.RegularExpressions;
 
 namespace WinStatusBar.Core.Ai;
@@ -8,9 +11,8 @@ namespace WinStatusBar.Core.Ai;
 /// aposentados ("no longer available to new users"), inexistentes ou sem acesso no plano (cota zero). Eles ficam fora
 /// dos seletores da barra, do Codex e do suplemento do Office. Caso real (12/11/2026): o Gemini 2.5 Pro continuava na
 /// lista da API do Google e respondia HTTP 404 a qualquer pedido.
-/// A verificação de modelos testa cada um com um pedido mínimo e regrava o registro (um modelo que volta a responder
-/// sai dele). Um pedido normal recusado do mesmo jeito também marca o modelo na hora. Cota temporária esgotada (HTTP 429
-/// sem "limit: 0") e falhas de rede não tiram o modelo.
+/// O catálogo usa as recusas recentes da mesma API, perfil e chave. Os pedidos reais atualizam o registro.
+/// Cota temporária e falhas de rede não tiram o modelo.
 /// O registro fica em %LOCALAPPDATA%\WinStatusBar\api-modelos-recusados.json, lido pela barra e pelo encaminhador.
 /// </summary>
 public static partial class ApiModelAvailability
@@ -38,13 +40,27 @@ public static partial class ApiModelAvailability
         RegexOptions.IgnoreCase)]
     private static partial Regex ModelGone();
 
-    /// <summary>Serviço (host do endereço) e modelo, sem o prefixo "models/" do Google e sem diferenciar maiúsculas.</summary>
+    // O arquivo é compartilhado por dois processos. O identificador opaco muda quando a chave é trocada.
+    private static string Digest(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static string Endpoint(string url)
+    {
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u)) return url.Trim();
+        string path = u.AbsolutePath.TrimEnd('/');
+        if (u.Host == "generativelanguage.googleapis.com" && path.Equals("/v1beta/openai", StringComparison.OrdinalIgnoreCase))
+            path = "/v1beta/openai";
+        return $"{u.Scheme}://{u.IdnHost}:{u.Port}{path}";
+    }
+
+    public static string Scope(AgentPrompt.ApiConfig api) =>
+        Digest($"{Endpoint(api.BaseUrl)}\n{api.Kind}\n{api.Profile}\n{api.Key}");
+
+    /// <summary>O endereço normalizado ou o escopo da conta, e o identificador de modelo sem o prefixo do Google.</summary>
     public static string Key(string baseUrl, string model)
     {
-        string host = Uri.TryCreate(baseUrl?.Trim(), UriKind.Absolute, out var u) ? u.Host : (baseUrl ?? string.Empty).Trim();
         string id = (model ?? string.Empty).Trim();
         if (id.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) id = id["models/".Length..];
-        return (host + "|" + id).ToLowerInvariant();
+        return "v2-" + Digest(Endpoint(baseUrl ?? "") + "\n" + id.ToLowerInvariant());
     }
 
     /// <summary>O que uma resposta HTTP diz sobre o modelo.</summary>
@@ -78,67 +94,74 @@ public static partial class ApiModelAvailability
         return (int.Parse(match.Groups[1].Value), match.Groups[2].Success ? match.Groups[2].Value : null);
     }
 
-    private static Dictionary<string, Entry> Load()
+    private static Dictionary<string, Entry> Load(bool refresh = false)
     {
         lock (Gate)
         {
             string file = FilePath;
-            DateTime stamp;
-            try { stamp = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue; } catch { stamp = DateTime.MinValue; }
-            if (_cache is { } c && c.File == file && c.Stamp == stamp) return c.Map;
-            Dictionary<string, Entry> map = [];
             try
             {
+                DateTime stamp = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : DateTime.MinValue;
+                if (!refresh && _cache is { } c && c.File == file && c.Stamp == stamp) return c.Map;
+                Dictionary<string, Entry> map = [];
                 if (stamp != DateTime.MinValue)
-                    map = JsonSerializer.Deserialize<Dictionary<string, Entry>>(File.ReadAllText(file)) ?? [];
+                {
+                    using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    map = JsonSerializer.Deserialize<Dictionary<string, Entry>>(stream) ?? [];
+                }
+                _cache = (file, stamp, map);
+                return map;
             }
-            catch { map = []; }
-            map = new Dictionary<string, Entry>(map, StringComparer.OrdinalIgnoreCase);
-            _cache = (file, stamp, map);
-            return map;
+            catch (JsonException) { return []; }
+            catch when (!refresh) { return []; }
         }
     }
 
-    private static void Save(Dictionary<string, Entry> map)
+    private static bool Recent(Entry? entry)
     {
-        lock (Gate)
-        {
-            string file = FilePath;
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                string tmp = file + "." + Environment.ProcessId + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(map, Pretty));
-                File.Move(tmp, file, overwrite: true);
-                _cache = (file, File.GetLastWriteTimeUtc(file), new Dictionary<string, Entry>(map, StringComparer.OrdinalIgnoreCase));
-            }
-            catch { }
-        }
+        if (entry is null) return false;
+        var age = DateTime.UtcNow - entry.At.ToUniversalTime();
+        return age >= TimeSpan.Zero && age < TimeSpan.FromHours(6);
     }
 
-    /// <summary>O serviço recusou este modelo na última vez que foi testado ou usado.</summary>
-    public static bool IsRefused(string baseUrl, string model) => Load().ContainsKey(Key(baseUrl, model));
+    /// <summary>Uma leitura do arquivo por catálogo, independentemente do número de modelos.</summary>
+    public static Func<string, string?> Refusals(string scope)
+    {
+        var map = Load();
+        return model => map.TryGetValue(Key(scope, model), out var entry) && Recent(entry) ? entry.Reason : null;
+    }
 
-    /// <summary>Motivo da recusa (null: não está recusado).</summary>
-    public static string? RefusedReason(string baseUrl, string model) => Load().TryGetValue(Key(baseUrl, model), out var e) ? e.Reason : null;
+    public static bool IsRefused(string baseUrl, string model) => RefusedReason(baseUrl, model) is not null;
 
-    /// <summary>Grava o resultado de um teste ou pedido: recusado entra no registro, disponível sai; os demais não mudam nada.</summary>
+    public static string? RefusedReason(string baseUrl, string model) =>
+        Load().TryGetValue(Key(baseUrl, model), out var entry) && Recent(entry) ? entry.Reason : null;
+
+    /// <summary>A barra e o encaminhador releem o arquivo dentro do mesmo bloqueio antes de atualizar uma entrada.</summary>
     public static void Record(string baseUrl, string model, Verdict verdict, string? reason = null)
     {
         if (verdict is not (Verdict.Refused or Verdict.Available)) return;
         lock (Gate)
         {
-            var map = new Dictionary<string, Entry>(Load(), StringComparer.OrdinalIgnoreCase);
-            string key = Key(baseUrl, model);
-            bool changed;
-            if (verdict == Verdict.Refused)
+            try
             {
-                string text = reason ?? "recusado pelo serviço";
-                changed = !(map.TryGetValue(key, out var old) && old.Reason == text);
-                if (changed) map[key] = new(text, DateTime.Now);
+                string file = FilePath;
+                using var gate = new Mutex(false, @"Local\WinStatusBar.ApiModelAvailability." + Digest(Path.GetFullPath(file).ToUpperInvariant()));
+                try { if (!gate.WaitOne(TimeSpan.FromSeconds(3))) return; }
+                catch (AbandonedMutexException) { }
+                try
+                {
+                    var map = new Dictionary<string, Entry>(Load(refresh: true));
+                    string key = Key(baseUrl, model);
+                    if (verdict == Verdict.Available && !map.Remove(key)) return;
+                    foreach (var stale in map.Where(p => !p.Key.StartsWith("v2-", StringComparison.Ordinal) || !Recent(p.Value)).ToArray())
+                        map.Remove(stale.Key);
+                    if (verdict == Verdict.Refused) map[key] = new(reason ?? "recusado pelo serviço", DateTime.UtcNow);
+                    CodexIntegration.WriteAtomic(file, JsonSerializer.Serialize(map, Pretty));
+                    _cache = (file, File.GetLastWriteTimeUtc(file), map);
+                }
+                finally { gate.ReleaseMutex(); }
             }
-            else changed = map.Remove(key);
-            if (changed) Save(map);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException) { }
         }
     }
 

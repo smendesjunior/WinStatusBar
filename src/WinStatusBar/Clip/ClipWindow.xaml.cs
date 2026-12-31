@@ -34,7 +34,10 @@ public sealed partial class ClipWindow : Window
     readonly ClipWheel clipWheel = new();
     long focusRequest;
     bool panelVisible, suppressHide;
-    IntPtr prevHwnd;
+    ClipWindowId previous;
+    bool sending;
+    uint captureSequence;
+    long captureEpoch;
     string tab = "clip";
     List<EmojiGroup> emojiGroups;
 
@@ -61,7 +64,7 @@ public sealed partial class ClipWindow : Window
         // Monitor da area de transferencia (WM_CLIPBOARDUPDATE)
         clipDebounce = DispatcherQueue.CreateTimer();
         clipDebounce.Interval = TimeSpan.FromMilliseconds(150); clipDebounce.IsRepeating = false;
-        clipDebounce.Tick += (_, _) => clip.RequestCapture(); // lê numa thread própria: um app lento não trava o painel
+        clipDebounce.Tick += (_, _) => clip.RequestCapture(captureSequence, captureEpoch); // lê numa thread própria: um app lento não trava o painel
         subclass = SubclassProc;
         Native.SetWindowSubclass(hwnd, subclass, (UIntPtr)1, UIntPtr.Zero);
         Interop.Win32.EnforceChromeless(hwnd);
@@ -122,7 +125,7 @@ public sealed partial class ClipWindow : Window
     {
         double scale = Root.XamlRoot?.RasterizationScale is > 0 and var s ? s : Native.GetDpiForWindow(hwnd) / 96.0;
         if (scale <= 0) scale = 1;
-        EmojiAtlas.Ensure(EmojiCatalog.AllGlyphs(), scale, DispatcherQueue);
+        EmojiAtlas.Ensure(EmojiCatalog.AllGlyphs(), scale);
     }
 
     IntPtr SubclassProc(IntPtr h, uint msg, IntPtr w, IntPtr l, UIntPtr id, UIntPtr data)
@@ -140,7 +143,13 @@ public sealed partial class ClipWindow : Window
             }
             return result;
         }
-        if (msg == 0x031D) { clipDebounce.Stop(); clipDebounce.Start(); }
+        if (msg == 0x031D)
+        {
+            clipDebounce.Stop();
+            captureSequence = Native.GetClipboardSequenceNumber();
+            captureEpoch = clip.Epoch;
+            if (!clip.Paused) clipDebounce.Start();
+        }
         if (msg == 0x0021 /* WM_MOUSEACTIVATE */ && panelVisible && tab == "clip" && keepOpen && !suppressHide)
             TrackTarget(Native.GetForegroundWindow());
         // MoveAndResize já passa pixels do monitor de destino, inclusive com o painel oculto.
@@ -183,8 +192,8 @@ public sealed partial class ClipWindow : Window
         if (suppressHide) return;
         Root.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
         var fg = PasteTarget(Native.GetForegroundWindow());
-        if (fg != hwnd) prevHwnd = fg;
-        monitorPoint = anchor is { } a ? new Native.POINT { X = a.X, Y = a.Y } : Native.CaretOrCursor(prevHwnd);
+        if (fg != hwnd) previous = Native.Identify(fg);
+        monitorPoint = anchor is { } a ? new Native.POINT { X = a.X, Y = a.Y } : Native.CaretOrCursor(previous.Handle);
         Place();
         bool opening = !panelVisible;
         long current = ++presentation;
@@ -265,8 +274,8 @@ public sealed partial class ClipWindow : Window
     void TrackTarget(IntPtr target)
     {
         target = PasteTarget(target);
-        if (target == hwnd || target == IntPtr.Zero || target == prevHwnd || Native.GetAncestor(target, 3) == hwnd) return;
-        prevHwnd = target;
+        if (target == hwnd || target == IntPtr.Zero || target == previous.Handle || Native.GetAncestor(target, 3) == hwnd) return;
+        previous = Native.Identify(target);
     }
 
     void Visible_Tick(DispatcherQueueTimer sender, object args)
@@ -333,6 +342,7 @@ public sealed partial class ClipWindow : Window
         ArrangeHeader();
         if (emoji) { if (emojiDirty) RefreshEmoji(); }
         else if (clipDirty) RefreshClip(false);
+        if (switched) ++presentation;
         if (switched) ClipMotion.Slide(emoji ? EmojiView : ClipView, emoji ? 28 : -28, 0, 185, true);
     }
 
@@ -949,7 +959,7 @@ public sealed partial class ClipWindow : Window
                         return $"{link.Title}\n{link.Address}";
                     }
                     string text = it.Text ?? "";
-                    return SecretMask.Mask(text.Length > 100_000 ? text[..100_000] + "…" : text);
+                    return SecretMask.Preview(text, 100_000) + (text.Length > 100_000 ? "…" : "");
                 });
                 if (previewItem == vm) PreviewContent.Text = content;
                 return;
@@ -1009,6 +1019,7 @@ public sealed partial class ClipWindow : Window
         // O salvamento de um item com formatação pode ser demorado. Aguardar a saída inteira,
         // inclusive se for interrompida por outra abertura, sem reter o texto copiado.
         var use = DateTime.Now;
+        ++item.Revision; // Proteger a recópia mesmo durante a animação de saída.
         while (shelfMotion.Active) await Task.Delay(50);
         if (!store.Items.Contains(item) || item.LastUsed > use) return;
         try { clip.Bump(item); }
@@ -1017,74 +1028,76 @@ public sealed partial class ClipWindow : Window
 
     async Task Choose(ClipItem it, bool plain, bool paste)
     {
-        var target = prevHwnd;
+        if (sending || !panelVisible || !store.Items.Contains(it)) return;
+        sending = true;
+        var target = previous;
         long session = presentation;
+        bool Active() => panelVisible && session == presentation && previous == target && store.Items.Contains(it);
         try
         {
-            if (!await clip.PutAsync(it, plain))
-            {
-                await Info(global::WinStatusBar.Services.Localization.T("Arquivos não encontrados"), global::WinStatusBar.Services.Localization.T("Os arquivos deste item não existem mais e não há cópia salva."));
-                return;
-            }
-        }
-        catch (Exception ex) { Log.Write(global::WinStatusBar.Services.Localization.T("Colar: ") + ex); return; }
-        if (!panelVisible || session != presentation || target != prevHwnd) return;
-        if (!paste || !ClipHost.Options.ClipboardAutoPaste || target == IntPtr.Zero || !Native.IsWindow(target) || Native.IsShellWindow(target))
-        {
+            var receipt = await clip.PutAsync(it, plain, Active);
+            if (receipt == null || !Active()) return;
+            bool automatic = paste && ClipHost.Options.ClipboardAutoPaste && target.Known &&
+                !Native.IsShellWindow(target.Handle) && !Native.IsElevatedAboveUs(target.Handle) &&
+                target == Native.Identify(target.Handle) && receipt.Value.Matches(Native.ReadClipboardStamp());
+            // Enquanto o painel ainda tem o foco, o Windows pode devolvê-lo ao destino.
+            bool focused = automatic && (Native.GetForegroundWindow() == target.Handle || Native.SetForegroundWindow(target.Handle));
             HidePanel();
             _ = RecordUse(it);
-            return;
+            if (!focused) return;
+            var send = new ClipSend(presentation, target, receipt);
+            for (int i = 0; i < 20 && Native.GetForegroundWindow() != target.Handle; i++)
+            {
+                var fg = Native.GetForegroundWindow();
+                if (presentation != send.Session || fg != hwnd && fg != 0) return;
+                await Task.Delay(25);
+            }
+            await Task.Delay(60);
+            bool Current()
+            {
+                if (!ClipHost.Options.ClipboardEnabled || !ClipHost.Options.ClipboardAutoPaste) return false;
+                var stamp = Native.ReadClipboardStamp();
+                return send.CanSend(presentation, Native.ForegroundIdentity(), stamp) && Native.GetClipboardSequenceNumber() == stamp.Sequence;
+            }
+            if (!Native.SendCtrlV(Current)) Log.Write("Colagem automática cancelada ou incompleta.");
         }
-        // Devolve o foco ANTES de esconder o painel: enquanto o painel está em primeiro plano o Windows deixa a barra
-        // escolher a próxima janela. Escondendo antes, o Windows ativava outra janela (às vezes a errada), recusava a
-        // troca e o Ctrl+V caía no lugar errado ou em lugar nenhum.
-        Native.SetForegroundWindow(target);
-        HidePanel();
-        _ = RecordUse(it);
-        long closing = presentation;
-        for (int i = 0; i < 20 && !Native.IsForeground(target); i++)
+        catch (FileNotFoundException)
         {
-            await Task.Delay(25);
-            if (closing != presentation) return;
-            if (i == 4) Native.ForceForeground(target);
+            if (Active()) await Info(Localization.T("Arquivos não encontrados"),
+                Localization.T("Os arquivos deste item não existem mais e não há cópia salva."));
         }
-        if (!Native.IsForeground(target))
-        {
-            Log.Write($"Colar: o app de destino não voltou ao primeiro plano ({Native.Describe(target)}; em primeiro plano: {Native.Describe(Native.GetForegroundWindow())}). O item ficou na área de transferência.");
-            return;
-        }
-        if (Native.IsElevatedAboveUs(target))
-        {
-            Log.Write($"Colar: {Native.Describe(target)} roda como administrador; o Windows bloqueia o Ctrl+V automático. O item ficou na área de transferência.");
-            return;
-        }
-        await Task.Delay(60); // o app de destino termina de receber o foco antes das teclas
-        if (closing != presentation || !Native.IsForeground(target)) return;
-        if (Native.SendCtrlV() == 0)
-        {
-            int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-            Log.Write($"Colar: o Windows recusou o Ctrl+V para {Native.Describe(target)} (erro {error}).");
-        }
+        catch (Exception ex) { Log.Write(Localization.T("Colar: ") + ex); }
+        finally { sending = false; }
     }
 
     public void TogglePin(ClipVM vm)
     {
         int index = vm.Focused ? ClipList.Items.IndexOf(vm) : -1;
-        vm.Item.Pinned = !vm.Item.Pinned;
-        store.Save(vm.Item);
+        if (!store.TryTogglePin(vm.Item))
+        {
+            _ = Info(Localization.T("Área de transferência"), Localization.T("Não foi possível salvar a fixação. Tente novamente."));
+            return;
+        }
         store.Sort();
         vm.RaisePin();
         RefreshClip(false);
         FocusAfterRemoval(index);
     }
 
-    void DeleteItem(ClipItem it)
+    async void DeleteItem(ClipItem it)
     {
         int index = vms.TryGetValue(it.Id, out var vm) && vm.Focused ? ClipList.Items.IndexOf(vm) : -1;
-        store.Delete(it);
-        vms.Remove(it.Id);
-        RefreshClip(false);
-        FocusAfterRemoval(index);
+        long session = presentation;
+        var deletion = store.DeleteAsync(it);
+        if (!store.Items.Contains(it))
+        {
+            vms.Remove(it.Id);
+            RefreshClip(false);
+            FocusAfterRemoval(index);
+        }
+        var result = await deletion;
+        if (panelVisible && presentation == session && !suppressHide && result is ClipDeletion.Failed or ClipDeletion.Pending)
+            await ReportDeletion(result == ClipDeletion.Pending ? 1 : 0, result == ClipDeletion.Failed ? 1 : 0);
     }
 
     void FocusAfterRemoval(int index)
@@ -1103,7 +1116,7 @@ public sealed partial class ClipWindow : Window
 
     async void ClearAll_Click(object sender, RoutedEventArgs e)
     {
-        var pending = store.Items.Where(i => !i.Pinned).Select(i => (Item: i, i.LastUsed)).ToArray();
+        var pending = store.PlanClear();
         int n = pending.Length;
         if (n == 0) return;
         var dlg = new ContentDialog
@@ -1119,19 +1132,28 @@ public sealed partial class ClipWindow : Window
         try
         {
             if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-            foreach (var (item, lastUsed) in pending)
-                if (!item.Pinned && item.LastUsed == lastUsed) store.Delete(item);
+            var result = await store.ClearUnpinnedAsync(pending);
             ClosePreview();
             vms.Clear();
             RefreshClip(true);
+            if (panelVisible && (result.Pending > 0 || result.Failed > 0)) await ReportDeletion(result.Pending, result.Failed);
         }
         finally { suppressHide = false; }
+    }
+
+    Task ReportDeletion(int pending, int failed)
+    {
+        var lines = new List<string>();
+        if (pending > 0) lines.Add(Localization.F("{0:N0} exclusões pendentes. O histórico tentará novamente ao reabrir.", pending));
+        if (failed > 0) lines.Add(Localization.F("{0:N0} itens não puderam ser excluídos.", failed));
+        return Info(Localization.T("Área de transferência"), string.Join("\n", lines));
     }
 
     async Task Info(string title, string text)
     {
         suppressHide = true;
         try { await new ContentDialog { Title = title, Content = text, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync(); }
+        catch (Exception ex) { Log.Write("Aviso indisponível: " + ex.Message); }
         finally { suppressHide = false; }
     }
 
@@ -1266,26 +1288,33 @@ public sealed partial class ClipWindow : Window
 
     async void EmojiGrid_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is not EmojiVM vm) return;
-        string text = vm.Display;
-        EmojiCatalog.AddRecent(vm.Base);
-        emojiDirty = true; // "Usados recentemente" e atualizado na proxima abertura (como no nativo)
-        if (prevHwnd == IntPtr.Zero || Native.IsShellWindow(prevHwnd))
-        {
-            // Sem um app de destino: copia o emoji
-            await clip.PutTextAsync(text);
-            return;
-        }
-        // Digita o emoji no app de origem e mantem o painel aberto (como o nativo)
+        if (e.ClickedItem is not EmojiVM vm || !panelVisible || sending || suppressHide) return;
+        sending = true;
         suppressHide = true;
+        var send = new ClipSend(presentation, previous);
+        bool Current() => panelVisible && tab == "emoji" && ClipHost.Options.ClipboardEnabled &&
+            send.CanSend(presentation, Native.ForegroundIdentity());
         try
         {
-            Native.SetForegroundWindow(prevHwnd);
+            string text = vm.Display;
+            EmojiCatalog.AddRecent(vm.Base);
+            emojiDirty = true;
+            var target = send.Target;
+            if (!target.Known || Native.IsShellWindow(target.Handle) || Native.IsElevatedAboveUs(target.Handle) ||
+                target != Native.Identify(target.Handle) || !Native.SetForegroundWindow(target.Handle))
+            {
+                // Sem foco confirmado, conservar o comportamento de copiar para colagem manual.
+                if (panelVisible && send.Session == presentation) await clip.PutTextAsync(text);
+                return;
+            }
             await Task.Delay(50);
-            Native.SendText(text);
+            bool sent = Native.SendText(text, Current);
             await Task.Delay(60);
-            Native.ForceForeground(hwnd);
+            if (Current()) Native.SetForegroundWindow(hwnd);
+            if (!sent && send.Session == presentation && panelVisible && Native.GetForegroundWindow() == hwnd)
+                await Info(Localization.T("Emoji"), Localization.T("O Windows não confirmou o envio completo do emoji."));
         }
-        finally { suppressHide = false; }
+        catch (Exception ex) { Log.Write("Envio do emoji: " + ex.Message); }
+        finally { suppressHide = false; sending = false; }
     }
 }

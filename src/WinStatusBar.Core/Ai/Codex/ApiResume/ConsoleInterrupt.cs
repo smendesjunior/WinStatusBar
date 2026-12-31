@@ -32,20 +32,29 @@ public static class ConsoleInterrupt
         catch (ArgumentOutOfRangeException) { return false; }
         if (args.Length == 4)
         {
-            if (string.IsNullOrWhiteSpace(args[3]) || args[3].IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
+            if (string.IsNullOrWhiteSpace(args[3]) || args[3].IndexOfAny(Path.GetInvalidPathChars()) >= 0 ||
+                !Path.IsPathFullyQualified(args[3]) && args[3].IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
             image = args[3];
         }
         return true;
     }
 
     /// <summary>Só no auxiliar: entra no console do processo, ignora o próprio Ctrl+C e manda o Ctrl+C a todos daquele console.</summary>
-    public static InterruptOutcome Send(int pid)
+    public static InterruptOutcome Send(int pid, DateTimeOffset createdAt, string image)
     {
+        using var held = DetachedProcess.OpenForQuery(pid);
+        if (held.IsInvalid || DetachedProcess.Inspect(held.DangerousGetHandle(), createdAt, image) != ProcessIdentity.Same)
+            return InterruptOutcome.NotSame;
         FreeConsole();
         if (!AttachConsole((uint)pid)) return InterruptOutcome.AttachFailed;
         try
         {
-            SetConsoleCtrlHandler(IntPtr.Zero, true);
+            var members = new uint[256];
+            uint count = GetConsoleProcessList(members, (uint)members.Length);
+            if (count == 0 || count > members.Length || !members.AsSpan(0, (int)count).Contains((uint)pid)
+                || DetachedProcess.Inspect(held.DangerousGetHandle(), createdAt, image) != ProcessIdentity.Same)
+                return InterruptOutcome.NotSame;
+            if (!SetConsoleCtrlHandler(IntPtr.Zero, true)) return InterruptOutcome.GenerateFailed;
             if (!GenerateConsoleCtrlEvent(CtrlCEvent, 0)) return InterruptOutcome.GenerateFailed;
             Thread.Sleep(1000); // o evento é entregue em outra thread; soltar o console antes perderia o Ctrl+C
             return InterruptOutcome.Sent;
@@ -72,6 +81,7 @@ public static class ConsoleInterrupt
     };
 
     private const uint CtrlCEvent = 0;
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetConsoleProcessList([Out] uint[] members, uint size);
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AttachConsole(uint pid);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool FreeConsole();

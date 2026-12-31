@@ -57,10 +57,14 @@ internal static class AiRepair
             steps.AddRange(await WebSitesAsync(force));
             steps.Add(await Task.Run(WebView2Runtime, ct));
             progress("Verificando os modelos de novo (Gemini e Copilot são lidos dos próprios sites)…");
+            var checkStarted = DateTime.Now;
             var result = await CodexIasComponent.RunAsync(["--verificar"], ct);
             CodexIasComponent.NotifyModelsChanged();
             if (!result.Ok) steps.Add(new("Listas de modelos", Outcome.Failed, "A verificação dos modelos falhou: " + result.Mensagem));
-            steps.AddRange(FromReport(steps).ToList()); // lista pronta antes de acrescentar (FromReport lê as etapas)
+            else if (CodexIntegration.LoadReport() is { Servicos: not null } report &&
+                     report.VerificadoEm >= checkStarted && report.VerificadoEm <= DateTime.Now)
+                steps.AddRange(FromReport(steps, report).ToList());
+            else steps.Add(new("Listas de modelos", Outcome.Failed, "A verificação terminou sem um relatório atualizado."));
             App.Log($"Correção das IAs: {steps.Count(s => s.Outcome == Outcome.Fixed)} corrigidos, {steps.Count(s => s.Outcome == Outcome.NeedsYou)} pendências, {steps.Count(s => s.Outcome == Outcome.Failed)} falhas");
             return steps;
         }
@@ -81,6 +85,8 @@ internal static class AiRepair
     private static Step ClaudeHooks(bool force)
     {
         const string area = "Claude Code";
+        if (App.Current.Settings.Current.ClaudeIntegrationDeclined)
+            return new(area, Outcome.Skipped, "Integração desativada nas configurações.");
         if (AgentPrompt.FindClaudeExecutable() is null) return new(area, Outcome.Skipped, "Não instalado neste PC.");
         string collector = Path.Combine(AppContext.BaseDirectory, "WinStatusBar.Collector.exe");
         try
@@ -203,10 +209,8 @@ internal static class AiRepair
 
     // ------------------------------------------------------------------ relatório da verificação
     /// <summary>IAs que falharam ou pedem algo na verificação dos modelos (sem repetir o que já está na lista).</summary>
-    private static IEnumerable<Step> FromReport(List<Step> done)
+    private static IEnumerable<Step> FromReport(List<Step> done, CodexIntegration.Report report)
     {
-        var report = CodexIntegration.LoadReport();
-        if (report is null) yield break;
         foreach (var s in report.Servicos)
         {
             if (s.Falhou)
@@ -217,7 +221,7 @@ internal static class AiRepair
                 yield return new(s.Nome, Outcome.NeedsYou, char.ToUpper(s.Motivo![0]) + s.Motivo[1..] + ".", "login-" + s.Login);
         }
         int ok = report.Servicos.Count(s => s.Total > 0 && !s.Falhou);
-        yield return new("Listas de modelos", Outcome.Ok, $"Modelos verificados: {ok} IAs com opções nas listas da barra.");
+        yield return new("Listas de modelos", report.Servicos.Any(s => s.Falhou) ? Outcome.Skipped : Outcome.Ok, $"Modelos verificados: {ok} IAs com opções nas listas da barra.");
     }
 
     /// <summary>Ativa a ponte do Qira (administrador) e confere o Qira de novo.</summary>

@@ -7,6 +7,23 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.16.3] - 2026-12-31 · compilação 20261231122903
+
+### Corrigido
+
+- O executor verifica o arquivo que foi autorizado e protege o destino durante uma substituição. O Word preserva a seleção ao inserir conteúdo e a barra recusa o fechamento de documentos com alterações pendentes.
+- O chat separa respostas de conversas diferentes, avisa quando uma resposta chega incompleta e preserva cópias em conflito no histórico. Arquivos de mídia são verificados antes de abrir.
+- O envio de chaves de API respeita o serviço e o endereço configurados. A retomada do Codex confere a sessão e a autorização antes de iniciar uma execução paga.
+- A barra reaproveita as janelas dos monitores que permaneceram conectados. A coleta de rede diferencia uma leitura parcial, falta de resposta e ausência de tráfego.
+- Ajustes no histórico da área de transferência, nos atalhos, na identificação de processos, nos indicadores de uso e no tratamento de falhas de atualização.
+- O brilho externo do arco-íris acompanha o contorno e se ajusta a fundos escuros, como os do Word e do Edge. Ele permanece visível durante a animação e se apaga antes de atingir as abas ou o título da janela.
+
+## [2.16.1] - 2026-12-30 · compilação 20261231022258
+
+### Corrigido
+
+- O brilho do arco-íris acompanha todo o contorno da pílula e continua sobre a barra de título ao trocar de janela. A barra desenha o brilho em uma única camada para evitar a emenda sobre o título e reforça o contorno em fundos próximos do preto, como o das abas do Edge.
+
 ## [2.16.0] - 2026-12-29 · compilação 20261230024153
 
 ### Adicionado

@@ -18,7 +18,7 @@ public sealed class CpuCoreHistory : IDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Queue<double>> _history = new();
     private string[] _order = [];
-    private readonly RateHistory _total = new();
+    private readonly RingHistory _total = new();
 
     /// <summary>Uso total da CPU nos últimos 60 s (mais antigo primeiro).</summary>
     public double[] TotalSnapshot() => _total.Snapshot();
@@ -44,7 +44,7 @@ public sealed class CpuCoreHistory : IDisposable
         lock (_gate)
         {
             UpdateCounts();
-            if (percent is double value) _total.Add(Math.Clamp(value, 0, 100), nowMs);
+            _total.AddInstant(percent is double value ? Math.Clamp(value, 0, 100) : null, nowMs);
         }
     }
 
@@ -71,7 +71,7 @@ public sealed class CpuCoreHistory : IDisposable
             var total = all.FirstOrDefault(x => x.Key.Equals("_Total", StringComparison.OrdinalIgnoreCase));
             if (total.Key is not null)
             {
-                _total.Add(Math.Clamp(total.Value, 0, 100), Environment.TickCount64);
+                _total.AddInstant(Math.Clamp(total.Value, 0, 100), Environment.TickCount64);
             }
             if (cores.Length == 0) return;
             foreach (var core in cores)

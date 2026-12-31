@@ -2,7 +2,11 @@
 
 namespace WinStatusBar.Core.Metrics;
 
-public sealed record RecentFolderItem(string Path, string Name, bool IsDirectory, DateTime Modified);
+public sealed record RecentFolderItem(string Path, string Name, bool IsDirectory, DateTime Modified)
+{
+    public DateTime Created { get; init; }
+    public long? Length { get; init; }
+}
 
 public static class RecentFolderItems
 {
@@ -27,7 +31,7 @@ public static class RecentFolderItems
                 // Pastas e arquivos de configuração de programas (.dotnet, .gemini, .claude.json…): mudam o tempo todo e
                 // empurravam os arquivos da pessoa para baixo na lista "mais recentes primeiro".
                 if (entry.Name.StartsWith('.')) continue;
-                items.Add(new(entry.FullName, entry.Name, (entry.Attributes & FileAttributes.Directory) != 0, entry.LastWriteTimeUtc));
+                items.Add(Describe(entry));
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -35,6 +39,19 @@ public static class RecentFolderItems
         cancellationToken.ThrowIfCancellationRequested();
         items.Sort((a, b) => { int date = b.Modified.CompareTo(a.Modified); return date != 0 ? date : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name); });
         return items;
+    }
+
+    private static RecentFolderItem Describe(FileSystemInfo entry) =>
+        new(entry.FullName, entry.Name, (entry.Attributes & FileAttributes.Directory) != 0, entry.LastWriteTimeUtc)
+        {
+            Created = entry.CreationTimeUtc,
+            Length = (entry as FileInfo)?.Length,
+        };
+
+    public static bool IsCurrent(RecentFolderItem item)
+    {
+        FileSystemInfo entry = item.IsDirectory ? new DirectoryInfo(item.Path) : new FileInfo(item.Path);
+        return entry.Exists && Describe(entry) == item;
     }
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

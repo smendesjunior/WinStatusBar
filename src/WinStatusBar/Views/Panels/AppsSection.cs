@@ -1,5 +1,8 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using WinStatusBar.Services;
 
@@ -27,12 +30,11 @@ internal sealed class AppsSection
     private int _searchVersion;
     private string Query => _search.Text.Trim();
     private readonly CpuTracker _cpu = new();
-    private Dictionary<uint, double?> _cpuNow = new();
-    private double? CpuOf(IEnumerable<AppProcess> processes)
-    {
-        var values = processes.Select(p => p.Pid).Distinct().Select(pid => _cpuNow.GetValueOrDefault(pid)).ToList();
-        return values.All(v => v is null) ? null : values.Sum(v => v ?? 0);
-    }
+    private readonly AppListState _state = new();
+    private readonly Microsoft.UI.Dispatching.DispatcherQueue _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+    private bool _refreshRequested;
+    private Action? _removeConfirmation;
+    private int _permissionVersion;
 
     /// <summary>Título, pesquisa e lista, para pôr no corpo do painel.</summary>
     public StackPanel Root { get; } = new();
@@ -41,10 +43,11 @@ internal sealed class AppsSection
     public AppsSection(WinStatusBar.Core.Settings.SettingsService settings)
     {
         _settings = settings;
+        _settings.Changed += SettingsChanged;
         _appsSection = Section(_appsTitle);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_search, _search.PlaceholderText);
         ((StackPanel)_appsSection).Children.Add(_search);
-        _search.TextChanged += (_, _) => { _searchVersion++; int v = _searchVersion; _ = SearchSoonAsync(v); };
+        _search.TextChanged += (_, _) => { InvalidateList(); _ = SearchSoonAsync(++_searchVersion); };
         _search.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape && _search.Text.Length > 0) { _search.Text = ""; e.Handled = true; } };
         Root.Children.Add(_appsSection);
         Root.Children.Add(_apps);
@@ -64,7 +67,32 @@ internal sealed class AppsSection
         if (_open && !_disposed && Enabled) await RefreshAppsAsync();
     }
 
-    public void Stop() => _open = false;
+    private void InvalidateList()
+    {
+        _state.Invalidate();
+        _removeConfirmation?.Invoke();
+        _removeConfirmation = null;
+    }
+
+    private void SettingsChanged(object? sender, EventArgs args)
+    {
+        if (_settings.Current.AllowEndTask && Enabled) return;
+        // Revogue antes de despachar para a UI, inclusive se a preferência for religada em seguida.
+        Interlocked.Increment(ref _permissionVersion);
+        _dispatcher.TryEnqueue(() =>
+        {
+            if (_disposed) return;
+            InvalidateList();
+            if (_open) _ = RefreshAppsAsync();
+        });
+    }
+
+    public void Stop()
+    {
+        _open = false;
+        _searchVersion++;
+        InvalidateList();
+    }
 
     /// <summary>Painel fechado: uma leitura dos processos guarda a base da CPU, então a 1ª lista ao abrir já traz o uso.</summary>
     public void Prewarm() { if (Enabled && !_open) _ = RefreshAppsAsync(); }
@@ -72,7 +100,13 @@ internal sealed class AppsSection
     /// <summary>Chamado a cada amostra (1 s): a lista se refaz a cada 5.</summary>
     public void Tick(int ticks) { if (_open && Enabled && ticks % 5 == 0) _ = RefreshAppsAsync(); }
 
-    public void Dispose() { _disposed = true; _open = false; }
+    public void Dispose()
+    {
+        _disposed = true;
+        _settings.Changed -= SettingsChanged;
+        Stop();
+    }
+
     private async Task SearchSoonAsync(int version)
     {
         await Task.Delay(250);
@@ -82,55 +116,67 @@ internal sealed class AppsSection
 
     private async Task RefreshAppsAsync()
     {
-        if (Query.Length > 0) { await RefreshSearchAsync(); return; }
-        if (_loadingApps || _disposed) return;
+        int generation = _state.Generation;
+        if (_disposed || !Enabled || !_state.CanRender(generation)) return;
+        if (_loadingApps) { _refreshRequested = true; return; }
         _loadingApps = true;
+        string query = Query;
+        bool Current() => !_disposed && _open && Enabled && _state.CanRender(generation) && query == Query;
         try
         {
-            var apps = await Task.Run(() => { var a = RunningApps.Capture(); _cpuNow = _cpu.Sample(a.SelectMany(x => x.Processes).Select(x => x.Pid)); return a; });
-            if (_disposed || !_open || Query.Length > 0) return;
-            if (_apps.Children.OfType<FrameworkElement>().Any(e => e.Tag is "confirm")) return; // não reconstrói durante uma confirmação
+            // A pesquisa e a captura compartilham uma única fila. Cada lista carrega sua própria medição.
+            if (query.Length > 0)
+            {
+                var (found, usage) = await Task.Run(() =>
+                {
+                    var result = RunningApps.Search(query);
+                    return (result, _cpu.Sample(result.SelectMany(g => g.Processes)));
+                });
+                if (!Current()) return;
+                _appsTitle.Text = Localization.T("Aplicativos");
+                ToolTipService.SetToolTip(_appsTitle, null);
+                _apps.Children.Clear();
+                if (found.Count == 0) _apps.Children.Add(Caption(Localization.F("Nenhum processo com \"{0}\".", query), 12));
+                foreach (var group in found) _apps.Children.Add(ProcessRow(group, usage));
+                return;
+            }
+
+            var (apps, cpu) = await Task.Run(() =>
+            {
+                var result = RunningApps.Capture();
+                return (result, _cpu.Sample(result.SelectMany(g => g.Processes)));
+            });
+            if (!Current()) return;
             long totalMemory = apps.SelectMany(app => app.Processes).DistinctBy(process => process.Pid)
                 .Sum(process => Math.Max(0, process.WorkingSet));
-            double? totalCpu = CpuOf(apps.SelectMany(app => app.Processes));
+            double? totalCpu = cpu.For(apps.SelectMany(app => app.Processes));
             _appsTitle.Text = global::WinStatusBar.Services.Localization.F("Aplicativos ({0}) · {1} de RAM", new object?[] { apps.Count, FormatAppMemory(totalMemory) })
                 + (totalCpu is null ? "" : " · CPU " + CpuTracker.Text(totalCpu));
             ToolTipService.SetToolTip(_appsTitle, global::WinStatusBar.Services.Localization.T(
                 "Soma da memória residente dos processos dos aplicativos listados. Memória compartilhada pode ser contada em mais de um processo; não representa toda a RAM usada pelo Windows."));
+            var focused = Root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is ToggleButton
+                { Tag: ProcessIdentity identity, FocusState: FocusState.Keyboard } ? identity : null;
             _apps.Children.Clear();
             if (apps.Count == 0) { _apps.Children.Add(Caption(global::WinStatusBar.Services.Localization.T("Nenhum aplicativo com janela aberta."), 12)); return; }
-            foreach (var app in apps) _apps.Children.Add(AppRow(app));
+            foreach (var app in apps)
+            {
+                _apps.Children.Add(AppRow(app, cpu, out var toggle));
+                if (focused is not null && focused == app.Root.Identity) toggle.Focus(FocusState.Keyboard);
+            }
         }
         catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Painel CPU (aplicativos): ") + ex.Message); }
-        finally { _loadingApps = false; }
-    }
-
-    private bool _searching;
-
-    /// <summary>Com texto na pesquisa, a lista mostra todos os processos que casam (com ou sem janela) no lugar dos aplicativos.</summary>
-    private async Task RefreshSearchAsync()
-    {
-        if (_searching || _disposed) return;
-        _searching = true;
-        string query = Query;
-        try
-        {
-            var found = await Task.Run(() => { var f = RunningApps.Search(query); _cpuNow = _cpu.Sample(f.SelectMany(x => x.Processes).Select(x => x.Pid)); return f; });
-            if (_disposed || !_open || query != Query) return;
-            if (_apps.Children.OfType<FrameworkElement>().Any(e => e.Tag is "confirm")) return;
-            _apps.Children.Clear();
-            if (found.Count == 0) { _apps.Children.Add(Caption(global::WinStatusBar.Services.Localization.F("Nenhum processo com \"{0}\".", query), 12)); return; }
-            foreach (var group in found) _apps.Children.Add(ProcessRow(group));
-        }
-        catch (Exception ex) { App.Log("Painel CPU (pesquisa): " + ex.Message); }
         finally
         {
-            _searching = false;
-            if (query != Query && _open && !_disposed) _ = RefreshAppsAsync(); // o texto mudou durante a busca
+            _loadingApps = false;
+            if (_refreshRequested)
+            {
+                _refreshRequested = false;
+                if (_open && !_disposed) _ = RefreshAppsAsync();
+            }
         }
     }
 
-    private FrameworkElement ProcessRow(ProcessGroup group)
+    private FrameworkElement ProcessRow(ProcessGroup group, AppCpuSample usage)
     {
         var container = new StackPanel();
         var header = new Grid { Height = 36, Padding = new Thickness(2, 0, 6, 0), CornerRadius = new CornerRadius(4), ColumnSpacing = 8 };
@@ -139,73 +185,31 @@ internal sealed class AppsSection
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var icon = group.IconSource is { } src ? IconService.ShellIcon(src, 32) : null;
-        FrameworkElement glyph = icon is not null ? new Image { Source = icon, Width = 18, Height = 18 } : new FontIcon { Glyph = "", FontSize = 15 };
+        var glyph = IconService.ShellGlyph(group.IconSource, "");
         header.Children.Add(glyph);
         var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         names.Children.Add(new TextBlock { Text = group.Name, FontSize = 13, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
         string kind = group.HasWindow ? global::WinStatusBar.Services.Localization.T("com janela") : global::WinStatusBar.Services.Localization.T("segundo plano");
         string count = group.Processes.Count > 1 ? " · " + global::WinStatusBar.Services.Localization.F("{0} processos", group.Processes.Count) : "";
-        names.Children.Add(Caption(group.Image + count + " · " + kind, 10));
-        ToolTipService.SetToolTip(names, string.Join("\n", group.Processes.Take(15).Select(p => $"{p.Label} · PID {p.Pid}")));
+        string pid = group.Processes.Count == 1 ? $" · PID {group.Processes[0].Pid}" : "";
+        var subtitle = Caption(group.Image + count + pid + " · " + kind, 10);
+        subtitle.MaxLines = 1; subtitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        names.Children.Add(subtitle);
+        ToolTipService.SetToolTip(names, string.Join("\n", group.Processes.Take(15).Select(p => $"{p.Label} · PID {p.Pid}")) + "\n" + group.IconSource);
         Grid.SetColumn(names, 1); header.Children.Add(names);
         var memory = new TextBlock { Text = FormatAppMemory(group.Processes.Sum(p => Math.Max(0, p.WorkingSet))), FontSize = 12, MinWidth = 72, TextAlignment = TextAlignment.Right };
         Grid.SetColumn(memory, 3); header.Children.Add(memory);
-        var cpu = CpuCell(CpuOf(group.Processes));
+        var cpu = CpuCell(usage.For(group.Processes));
         Grid.SetColumn(cpu, 2); header.Children.Add(cpu);
         var endButton = new Button { Content = global::WinStatusBar.Services.Localization.T("Finalizar tarefa"), FontSize = 11, Padding = new Thickness(9, 2, 9, 3), MinHeight = 0, Height = 24 };
         endButton.Visibility = _settings.Current.AllowEndTask && !group.Critical ? Visibility.Visible : Visibility.Collapsed;
-        endButton.Click += (_, _) => ShowProcessConfirm(container, group);
+        AutomationProperties.SetName(endButton, Localization.F("Finalizar {0}", group.Name));
+        endButton.Click += (_, _) => ShowConfirm(container, group.Name, group.Processes);
         Grid.SetColumn(endButton, 4); header.Children.Add(endButton);
-        if (group.Critical) ToolTipService.SetToolTip(header, global::WinStatusBar.Services.Localization.T("Processo essencial do Windows: não pode ser finalizado por aqui."));
+        if (group.Critical) ToolTipService.SetToolTip(header, Localization.T("Processo protegido ou sem identidade verificável."));
         foreach (var child in header.Children.OfType<FrameworkElement>()) child.VerticalAlignment = VerticalAlignment.Center;
         container.Children.Add(header);
         return container;
-    }
-
-    private void ShowProcessConfirm(StackPanel container, ProcessGroup group)
-    {
-        foreach (var old in container.Children.OfType<FrameworkElement>().Where(e => e.Tag is "confirm").ToList()) container.Children.Remove(old);
-        var box = new Grid
-        {
-            Tag = "confirm", Padding = new Thickness(12, 8, 8, 8), Margin = new Thickness(26, 2, 0, 6), ColumnSpacing = 6,
-            CornerRadius = new CornerRadius(6), Background = WinStatusBar.Services.ThemeBrushes.Get("CardBackgroundFillColorSecondaryBrush"),
-        };
-        box.ColumnDefinitions.Add(new ColumnDefinition());
-        box.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        box.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var text = new TextBlock
-        {
-            Text = group.Processes.Count > 1
-                ? global::WinStatusBar.Services.Localization.F("Finalizar {0} ({1} processos)?", group.Name, group.Processes.Count)
-                : global::WinStatusBar.Services.Localization.F("Finalizar {0}?", group.Name),
-            FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
-        };
-        var hint = Caption(global::WinStatusBar.Services.Localization.T("Encerramento forçado: alterações não salvas serão perdidas."), 11);
-        hint.TextWrapping = TextWrapping.Wrap;
-        var info = new StackPanel { Spacing = 1 }; info.Children.Add(text); info.Children.Add(hint);
-        var ok = PanelKit.Small(new Button { Content = global::WinStatusBar.Services.Localization.T("Finalizar"), FontSize = 12, Padding = new Thickness(10, 3, 10, 4), VerticalAlignment = VerticalAlignment.Center });
-        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle)) ok.Style = (Style)accentStyle;
-        var cancel = PanelKit.Small(new Button { Content = global::WinStatusBar.Services.Localization.T("Cancelar"), FontSize = 12, Padding = new Thickness(10, 3, 10, 4), VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(ok, 1); Grid.SetColumn(cancel, 2);
-        box.Children.Add(info); box.Children.Add(ok); box.Children.Add(cancel);
-        container.Children.Add(box);
-        cancel.Click += (_, _) => container.Children.Remove(box);
-        ok.Click += async (_, _) =>
-        {
-            ok.IsEnabled = cancel.IsEnabled = false;
-            int failed = await Task.Run(() => RunningApps.ForceEnd(group));
-            App.Log($"Pesquisa de processos: finalizado {group.Image} ({group.Processes.Count - failed}/{group.Processes.Count})");
-            if (failed > 0)
-            {
-                text.Text = global::WinStatusBar.Services.Localization.F("{0} processo(s) não puderam ser finalizados.", failed);
-                hint.Text = global::WinStatusBar.Services.Localization.T("Sem permissão: processos do sistema ou de administrador só pelo Gerenciador de Tarefas como administrador.");
-                ok.Visibility = Visibility.Collapsed; cancel.Content = global::WinStatusBar.Services.Localization.T("Fechar"); cancel.IsEnabled = true;
-                return;
-            }
-            container.Children.Remove(box);
-            await RefreshSearchAsync();
-        };
     }
 
     /// <summary>Coluna do uso da CPU (soma dos processos; "—" na primeira leitura).</summary>
@@ -220,7 +224,7 @@ internal sealed class AppsSection
     private static string FormatAppMemory(long bytes) => bytes <= 0 ? "—"
         : bytes >= 1073741824 ? $"{bytes / 1073741824.0:N2} GB" : $"{bytes / 1048576.0:N1} MB";
 
-    private FrameworkElement AppRow(AppGroup app)
+    private FrameworkElement AppRow(AppGroup app, AppCpuSample usage, out ToggleButton expand)
     {
         var container = new StackPanel();
         bool expanded = _expanded.Contains(app.Key);
@@ -230,10 +234,7 @@ internal sealed class AppsSection
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.Children.Add(chevron);
-        var icon = app.IconSource is { } src ? IconService.ShellIcon(src, 32) : null;
-        FrameworkElement glyph = icon is not null
-            ? new Image { Source = icon, Width = 18, Height = 18 }
-            : new FontIcon { Glyph = "", FontSize = 15 };
+        var glyph = IconService.ShellGlyph(app.IconSource, "");
         Grid.SetColumn(glyph, 1); header.Children.Add(glyph);
         var name = new TextBlock
         {
@@ -243,7 +244,7 @@ internal sealed class AppsSection
         ToolTipService.SetToolTip(name, app.Name);
         Grid.SetColumn(name, 2); header.Children.Add(name);
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var appCpu = CpuCell(CpuOf(app.Processes));
+        var appCpu = CpuCell(usage.For(app.Processes));
         Grid.SetColumn(appCpu, 3); header.Children.Add(appCpu);
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var memory = new TextBlock
@@ -253,15 +254,14 @@ internal sealed class AppsSection
         };
         ToolTipService.SetToolTip(memory, global::WinStatusBar.Services.Localization.T("Memória RAM residente somada de todos os processos deste aplicativo."));
         Grid.SetColumn(memory, 4); header.Children.Add(memory);
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var endButton = new Button
         {
             Content = global::WinStatusBar.Services.Localization.T("Finalizar tarefa"), FontSize = 11, Padding = new Thickness(9, 2, 9, 3), MinHeight = 0, Height = 24,
         };
         ToolTipService.SetToolTip(endButton, $"Finalizar {app.Name}");
-        endButton.Click += (_, _) => ShowConfirm(container, app, force: false);
-        endButton.Visibility = _settings.Current.AllowEndTask ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetColumn(endButton, 5); header.Children.Add(endButton);
+        endButton.Click += (_, _) => ShowConfirm(container, app.Name, app.Processes, app, force: false);
+        AutomationProperties.SetName(endButton, Localization.F("Finalizar {0}", app.Name));
+        endButton.Visibility = _settings.Current.AllowEndTask && app.CanClose ? Visibility.Visible : Visibility.Collapsed;
         foreach (var child in header.Children.OfType<FrameworkElement>()) child.VerticalAlignment = VerticalAlignment.Center;
 
         var details = new StackPanel { Visibility = expanded ? Visibility.Visible : Visibility.Collapsed, Margin = new Thickness(44, 0, 6, 4) };
@@ -270,7 +270,7 @@ internal sealed class AppsSection
             var row = new Grid { Height = 22, ColumnSpacing = 8 };
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var label = new TextBlock { Text = p.Label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+            var label = new TextBlock { Text = $"{p.Label} · PID {p.Pid}", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
             var mem = Caption(p.WorkingSet > 0 ? $"{p.WorkingSet / 1048576.0:N1} MB" : "—", 11);
             mem.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(mem, 1); row.Children.Add(label); row.Children.Add(mem);
@@ -278,72 +278,165 @@ internal sealed class AppsSection
         }
         if (app.Processes.Count > 40) details.Children.Add(Caption($"+ {app.Processes.Count - 40} processos", 11));
 
-        header.PointerEntered += (_, _) => header.Background = WinStatusBar.Services.ThemeBrushes.Get("SubtleFillColorSecondaryBrush");
-        header.PointerExited += (_, _) => header.Background = Transparent;
-        header.Tapped += (_, e) =>
+        var toggle = new ToggleButton
         {
-            // Clique no botão "Finalizar tarefa" não expande a linha.
-            for (var el = e.OriginalSource as DependencyObject; el is not null; el = VisualTreeHelper.GetParent(el))
-                if (ReferenceEquals(el, endButton)) return;
-            bool open = details.Visibility != Visibility.Visible;
+            Content = header, IsChecked = expanded, Padding = new Thickness(0), MinWidth = 0, MinHeight = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            BorderThickness = new Thickness(0), Background = Transparent, Tag = app.Root.Identity,
+        };
+        expand = toggle;
+        AutomationProperties.SetName(toggle, $"{name.Text} · CPU {appCpu.Text} · RAM {memory.Text}");
+        void SetExpanded(bool open)
+        {
             details.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             chevron.Glyph = open ? "" : "";
+            AutomationProperties.SetItemStatus(toggle, Localization.T(open ? "Expandido" : "Recolhido"));
             if (open) _expanded.Add(app.Key); else _expanded.Remove(app.Key);
-        };
+        }
+        SetExpanded(expanded);
+        toggle.Checked += (_, _) => SetExpanded(true);
+        toggle.Unchecked += (_, _) => SetExpanded(false);
+        // O botão de finalizar é irmão do ToggleButton para que não acione a expansão.
+        var actions = new Grid { ColumnSpacing = 8, Padding = new Thickness(0, 0, 6, 0) };
+        actions.ColumnDefinitions.Add(new ColumnDefinition());
+        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        actions.Children.Add(toggle);
+        Grid.SetColumn(endButton, 1); actions.Children.Add(endButton);
 
         var menu = new MenuFlyout();
         PopupMaterial.Apply(menu);
         var switchTo = new MenuFlyoutItem { Text = global::WinStatusBar.Services.Localization.T("Alternar para"), Icon = new FontIcon { Glyph = "" } };
         switchTo.Click += (_, _) => RunningApps.SwitchTo(app);
         var end = new MenuFlyoutItem { Text = global::WinStatusBar.Services.Localization.T("Finalizar tarefa"), Icon = new FontIcon { Glyph = "" } };
-        end.Click += (_, _) => ShowConfirm(container, app, force: false);
+        end.Click += (_, _) => ShowConfirm(container, app.Name, app.Processes, app, force: false);
         menu.Items.Add(switchTo);
-        if (_settings.Current.AllowEndTask) menu.Items.Add(end);
-        header.ContextFlyout = menu;
+        if (_settings.Current.AllowEndTask && app.CanClose) menu.Items.Add(end);
+        toggle.ContextFlyout = menu;
 
-        container.Children.Add(header);
+        container.Children.Add(actions);
         container.Children.Add(details);
         return container;
     }
 
-    /// <summary>Confirmação dentro do próprio painel (um diálogo ficaria preso à janela de 48 px da barra).</summary>
-    private void ShowConfirm(StackPanel container, AppGroup app, bool force)
+    /// <summary>O alvo e a permissão são revistos no clique e imediatamente antes de cada efeito.</summary>
+    private void ShowConfirm(StackPanel container, string name, IReadOnlyList<AppProcess> members, AppGroup? app = null, bool force = true)
     {
-        foreach (var old in container.Children.OfType<FrameworkElement>().Where(e => e.Tag is "confirm").ToList()) container.Children.Remove(old);
+        if (_disposed || !_open || !Enabled || !_settings.Current.AllowEndTask || !_apps.Children.Contains(container)) return;
+        var targets = force ? members.Where(RunningApps.CanForce).ToArray()
+            : members.Where(m => app!.Windows.Any(w => w.Target == m.Identity && RunningApps.CanClose(w))).ToArray();
+        if (targets.Length == 0) return;
+        object token = new();
+        int version = Volatile.Read(ref _permissionVersion);
+        if (!_state.Begin(token)) return;
+        bool Allowed() => _state.IsCurrent(token) && Volatile.Read(ref _permissionVersion) == version
+                          && _settings.Current.AllowEndTask && Enabled;
+        void Dismiss()
+        {
+            if (!_state.IsCurrent(token)) return;
+            InvalidateList();
+            _ = RefreshAppsAsync();
+        }
+
         var box = new Grid
         {
-            Tag = "confirm", Padding = new Thickness(12, 8, 8, 8), Margin = new Thickness(26, 2, 0, 6), ColumnSpacing = 6, RowSpacing = 6,
-            CornerRadius = new CornerRadius(6), Background = WinStatusBar.Services.ThemeBrushes.Get("CardBackgroundFillColorSecondaryBrush"),
+            Padding = new Thickness(12, 8, 8, 8), Margin = new Thickness(26, 2, 0, 6), RowSpacing = 6,
+            CornerRadius = new CornerRadius(6), Background = ThemeBrushes.Get("CardBackgroundFillColorSecondaryBrush"),
         };
-        box.ColumnDefinitions.Add(new ColumnDefinition());
-        box.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        box.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        box.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        box.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var text = new TextBlock
         {
-            Text = force ? global::WinStatusBar.Services.Localization.F("{0} não respondeu. Forçar o encerramento?", new object?[] {app.Name}) : $"Finalizar {app.Name}?",
-            FontSize = 12, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+            Text = force && app is not null ? Localization.F("{0} não respondeu. Forçar o encerramento?", name)
+                : Localization.F("Finalizar {0}?", name),
+            FontSize = 12, TextWrapping = TextWrapping.Wrap,
         };
-        var hint = Caption(force ? global::WinStatusBar.Services.Localization.T("Alterações não salvas serão perdidas.") : global::WinStatusBar.Services.Localization.T("O app recebe o pedido de fechar, como no botão X."), 11);
-        var info = new StackPanel { Spacing = 1 }; info.Children.Add(text); info.Children.Add(hint);
-        var ok = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = force ? global::WinStatusBar.Services.Localization.T("Forçar") : global::WinStatusBar.Services.Localization.T("Finalizar"), FontSize = 12, Padding = new Thickness(10, 3, 10, 4), VerticalAlignment = VerticalAlignment.Center });
+        var hint = Caption(force ? Localization.T("Encerramento forçado: alterações não salvas serão perdidas.")
+            : Localization.T("O app recebe o pedido de fechar, como no botão X."), 11);
+        var info = new StackPanel { Spacing = 3 };
+        info.Children.Add(text);
+        info.Children.Add(Caption(targets[0].Identity!.ImagePath + " · " + Localization.F("Sessão {0}", targets[0].Identity!.Session)));
+        var ok = PanelKit.Small(new Button { Content = Localization.T(force && app is not null ? "Forçar" : "Finalizar") });
+        var cancel = PanelKit.Small(new Button { Content = Localization.T("Cancelar") });
         if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accentStyle)) ok.Style = (Style)accentStyle;
-        var cancel = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = global::WinStatusBar.Services.Localization.T("Cancelar"), FontSize = 12, Padding = new Thickness(10, 3, 10, 4), VerticalAlignment = VerticalAlignment.Center });
-        Grid.SetColumn(ok, 1); Grid.SetColumn(cancel, 2);
-        box.Children.Add(info); box.Children.Add(ok); box.Children.Add(cancel);
-        container.Children.Insert(1, box);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(ok); buttons.Children.Add(cancel);
+        Grid.SetRow(buttons, 1);
+        box.Children.Add(info); box.Children.Add(buttons);
 
-        cancel.Click += (_, _) => container.Children.Remove(box);
+        var choices = new List<(CheckBox Check, AppProcess Process)>();
+        CheckBox? selectAll = null;
+        if (force && targets.Length > 1)
+        {
+            // Só a raiz do app é pré-selecionada. Homônimos e processos auxiliares exigem seleção explícita.
+            var all = new CheckBox { Content = Localization.T("Selecionar todos"), MinHeight = 26 };
+            selectAll = all;
+            info.Children.Add(all);
+            var list = new StackPanel();
+            foreach (var target in targets)
+            {
+                string label = $"PID {target.Pid} · {target.Label}";
+                var check = new CheckBox { Content = label, IsChecked = target == app?.Root, MinHeight = 26 };
+                ToolTipService.SetToolTip(check, label);
+                choices.Add((check, target));
+                list.Children.Add(check);
+            }
+            void UpdateSelection()
+            {
+                int count = choices.Count(c => c.Check.IsChecked == true);
+                all.IsChecked = count == choices.Count;
+                ok.IsEnabled = count > 0;
+            }
+            foreach (var choice in choices) choice.Check.Click += (_, _) => UpdateSelection();
+            all.Click += (_, _) =>
+            {
+                foreach (var choice in choices) choice.Check.IsChecked = all.IsChecked == true;
+                UpdateSelection();
+            };
+            UpdateSelection();
+            info.Children.Add(new ScrollViewer { Content = list, MaxHeight = 145, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        }
+        else info.Children.Add(Caption(string.Join(" · ", targets.Select(p => $"PID {p.Pid} · {p.Label}"))));
+        info.Children.Add(hint);
+        container.Children.Insert(1, box);
+        _removeConfirmation = () => container.Children.Remove(box);
+        cancel.Click += (_, _) => Dismiss();
         ok.Click += async (_, _) =>
         {
+            if (!Allowed()) { Dismiss(); return; }
             ok.IsEnabled = cancel.IsEnabled = false;
-            if (force) { await Task.Run(() => RunningApps.ForceEnd(app)); container.Children.Remove(box); await RefreshAppsAsync(); return; }
-            RunningApps.RequestClose(app);
-            hint.Text = global::WinStatusBar.Services.Localization.T("Aguardando o aplicativo fechar…");
-            bool closed = false;
-            for (int i = 0; i < 10 && !closed; i++) { await Task.Delay(500); closed = !RunningApps.IsRunning(app); }
-            container.Children.Remove(box);
-            if (!closed && !app.Protected) ShowConfirm(container, app, force: true);
-            else await RefreshAppsAsync();
+            try
+            {
+                if (force)
+                {
+                    var selected = choices.Count == 0 ? targets : choices.Where(c => c.Check.IsChecked == true).Select(c => c.Process).ToArray();
+                    if (selectAll is not null) selectAll.IsEnabled = false;
+                    foreach (var choice in choices) choice.Check.IsEnabled = false;
+                    int failed = await Task.Run(() => RunningApps.ForceEnd(selected, Allowed));
+                    if (!Allowed() || failed == 0) { Dismiss(); return; }
+                    text.Text = Localization.F("{0} processo(s) não puderam ser finalizados.", failed);
+                    hint.Text = Localization.T("A identidade do processo mudou ou o Windows recusou o encerramento.");
+                    ok.Visibility = Visibility.Collapsed;
+                    cancel.Content = Localization.T("Fechar"); cancel.IsEnabled = true;
+                    return;
+                }
+                if (app is null) { Dismiss(); return; }
+                var windows = app.Windows.Where(w => targets.Any(t => t.Identity == w.Target));
+                if (RunningApps.RequestClose(windows, Allowed) == 0) { Dismiss(); return; }
+                hint.Text = Localization.T("Aguardando o aplicativo fechar…");
+                for (int i = 0; i < 10; i++)
+                {
+                    await Task.Delay(500);
+                    if (!Allowed() || !RunningApps.IsRunning(app)) { Dismiss(); return; }
+                }
+                if (!app.CanForce || !Allowed()) { Dismiss(); return; }
+                InvalidateList();
+                ShowConfirm(container, app.Name, app.Processes, app, force: true);
+            }
+            catch (Exception ex)
+            {
+                App.Log("Finalizar tarefa: " + ex.Message);
+                Dismiss();
+            }
         };
     }
 
@@ -357,43 +450,4 @@ internal sealed class AppsSection
         section.Children.Add(title);
         return section;
     }
-}
-
-/// <summary>
-/// Uso da CPU por processo entre duas leituras (tempo de processador gasto ÷ tempo passado ÷ núcleos), como o
-/// Gerenciador de Tarefas. A primeira leitura de um processo não tem valor (precisa de duas).
-/// </summary>
-internal sealed class CpuTracker
-{
-    private readonly Dictionary<uint, (TimeSpan Cpu, long At)> _last = new();
-    private readonly object _sync = new();
-
-    /// <summary>Lê agora o tempo de processador dos processos e devolve o uso de cada um (null: ainda sem medida).</summary>
-    public Dictionary<uint, double?> Sample(IEnumerable<uint> pids)
-    {
-        var result = new Dictionary<uint, double?>();
-        long now = System.Diagnostics.Stopwatch.GetTimestamp();
-        lock (_sync)
-        {
-            var seen = new HashSet<uint>();
-            foreach (uint pid in pids)
-            {
-                if (!seen.Add(pid)) continue;
-                TimeSpan? cpu = null;
-                try { using var p = System.Diagnostics.Process.GetProcessById((int)pid); cpu = p.TotalProcessorTime; } catch { }
-                if (cpu is not { } c) { result[pid] = null; continue; }
-                if (_last.TryGetValue(pid, out var prev))
-                {
-                    double elapsed = (now - prev.At) / (double)System.Diagnostics.Stopwatch.Frequency;
-                    result[pid] = elapsed <= 0 ? null : Math.Clamp((c - prev.Cpu).TotalSeconds / elapsed / Environment.ProcessorCount * 100, 0, 100);
-                }
-                else result[pid] = null;
-                _last[pid] = (c, now);
-            }
-            foreach (var gone in _last.Keys.Where(k => !seen.Contains(k)).ToList()) _last.Remove(gone);
-        }
-        return result;
-    }
-
-    public static string Text(double? percent) => percent is not double v ? "—" : v < 0.1 ? "0%" : v < 10 ? $"{v:0.0}%" : $"{v:0}%";
 }

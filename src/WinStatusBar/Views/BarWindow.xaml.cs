@@ -145,6 +145,12 @@ public sealed partial class BarWindow : Window
         UpdateLayoutSize();
     }
 
+    internal void RefreshMonitor(MonitorInfo monitor)
+    {
+        AppBar?.Reposition();
+        _panel?.RefreshMonitor(monitor);
+    }
+
     public void ReRegister()
     {
         AppBar?.Unregister();
@@ -195,6 +201,7 @@ public sealed partial class BarWindow : Window
 
     private void SetupBackdrop(AppSettings s)
     {
+        StopAdaptive();
         _backdrop?.Dispose();
         _backdrop = null;
         if (SystemBackdrop is not null) SystemBackdrop = null;
@@ -207,32 +214,39 @@ public sealed partial class BarWindow : Window
         _backdropConfig.Theme = App.IsDarkTheme ? SystemBackdropTheme.Dark : SystemBackdropTheme.Light;
 
         if (s.Backdrop == BackdropKind.Adaptive) { StartAdaptive(); return; }
-        StopAdaptive();
-        ApplyMaterial(s.Backdrop, s.TintOpacity);
+        if (!ApplyMaterial(s.Backdrop, s.TintOpacity))
+            Root.Background = ThemeBrushes.Get("SolidBackgroundFillColorBaseBrush");
     }
 
     /// <summary>Aplica Mica, Mica Alt, Acrílico ou cor sólida (também usado pelo modo adaptativo com janela em tamanho menor).</summary>
-    private void ApplyMaterial(BackdropKind kind, double tintOpacity)
+    private bool ApplyMaterial(BackdropKind kind, double tintOpacity)
     {
-        if (kind is BackdropKind.Mica or BackdropKind.MicaAlt && MicaController.IsSupported())
+        ISystemBackdropControllerWithTargets? candidate = null;
+        try
         {
-            var mica = new MicaController { Kind = kind == BackdropKind.MicaAlt ? MicaKind.BaseAlt : MicaKind.Base };
-            if (tintOpacity > 0) { mica.TintOpacity = (float)tintOpacity; mica.LuminosityOpacity = (float)Math.Min(1, tintOpacity + 0.2); mica.TintColor = App.IsDarkTheme ? ColorFromHex(0x202020) : ColorFromHex(0xF3F3F3); }
-            mica.AddSystemBackdropTarget(this.As<ICompositionSupportsSystemBackdrop>());
-            mica.SetSystemBackdropConfiguration(_backdropConfig!);
-            _backdrop = mica;
+            if (kind is BackdropKind.Mica or BackdropKind.MicaAlt && MicaController.IsSupported())
+            {
+                var mica = new MicaController();
+                candidate = mica;
+                mica.Kind = kind == BackdropKind.MicaAlt ? MicaKind.BaseAlt : MicaKind.Base;
+                if (tintOpacity > 0) { mica.TintOpacity = (float)tintOpacity; mica.LuminosityOpacity = (float)Math.Min(1, tintOpacity + 0.2); mica.TintColor = App.IsDarkTheme ? ColorFromHex(0x202020) : ColorFromHex(0xF3F3F3); }
+            }
+            else if (kind == BackdropKind.Acrylic && DesktopAcrylicController.IsSupported())
+            {
+                var acrylic = new DesktopAcrylicController();
+                candidate = acrylic;
+                acrylic.Kind = DesktopAcrylicKind.Base;
+                if (tintOpacity > 0) { acrylic.TintOpacity = (float)tintOpacity; acrylic.LuminosityOpacity = (float)Math.Min(1, tintOpacity + 0.2); acrylic.TintColor = App.IsDarkTheme ? ColorFromHex(0x1C1C1C) : ColorFromHex(0xEEEEEE); }
+            }
+            if (candidate is null || !candidate.AddSystemBackdropTarget(this.As<ICompositionSupportsSystemBackdrop>())) return false;
+            candidate.SetSystemBackdropConfiguration(_backdropConfig!);
+            _backdrop = candidate;
+            return true;
         }
-        else if (kind == BackdropKind.Acrylic && DesktopAcrylicController.IsSupported())
+        catch (Exception ex) { App.Log("Material da barra: " + ex.Message); return false; }
+        finally
         {
-            var acrylic = new DesktopAcrylicController { Kind = DesktopAcrylicKind.Base };
-            if (tintOpacity > 0) { acrylic.TintOpacity = (float)tintOpacity; acrylic.LuminosityOpacity = (float)Math.Min(1, tintOpacity + 0.2); acrylic.TintColor = App.IsDarkTheme ? ColorFromHex(0x1C1C1C) : ColorFromHex(0xEEEEEE); }
-            acrylic.AddSystemBackdropTarget(this.As<ICompositionSupportsSystemBackdrop>());
-            acrylic.SetSystemBackdropConfiguration(_backdropConfig!);
-            _backdrop = acrylic;
-        }
-        else
-        {
-            Root.Background = WinStatusBar.Services.ThemeBrushes.Get("SolidBackgroundFillColorBaseBrush");
+            if (candidate is not null && !ReferenceEquals(candidate, _backdrop)) candidate.Dispose();
         }
     }
 
@@ -819,21 +833,21 @@ public sealed partial class BarWindow : Window
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
                     var models = GoogleUsageSession.ApiModelsToShow();
                     string Show(long? n) => Core.Ai.AiStudioUsageText.Show(n);
-                    // A página informa o MÁXIMO por modelo no intervalo: com intervalo de 1 dia vale como "hoje"; senão é pico.
+                    // A página informa o MÁXIMO por modelo no intervalo: só o dia explícito vale como "hoje".
                     bool today = api?.Daily == true;
                     string peak = today ? "" : "pico ";
                     foreach (var m in models)
                     {
-                        string perMinute = (m.RpmLimit is not null ? $"{peak}{Show(m.RpmUsed ?? 0)}/{Show(m.RpmLimit)} por minuto" : "")
-                            + (m.TpmLimit is not null ? $" · {Show(m.TpmUsed ?? 0)}/{Show(m.TpmLimit)} tokens/min" : "");
+                        string perMinute = (m.RpmLimit is not null ? $"{peak}{Show(m.RpmUsed)}/{Show(m.RpmLimit)} por minuto" : "")
+                            + (m.TpmLimit is not null ? $" · {Show(m.TpmUsed)}/{Show(m.TpmLimit)} tokens/min" : "");
                         if (m.DailyPercent is { } daily)
                             host.Children.Add(Row(m.Model + (today ? " · pedidos hoje" : " · maior uso diário"), daily,
-                                $"{Show(m.RpdUsed ?? 0)} de {Show(m.RpdLimit)} por dia · {GoogleUsageSession.ApiDailyReset()}" + (perMinute.Length > 0 ? " · " + perMinute : "")));
+                                $"{Show(m.RpdUsed)} de {Show(m.RpdLimit)} por dia · {GoogleUsageSession.ApiDailyReset()}" + (perMinute.Length > 0 ? " · " + perMinute : "")));
                         else host.Children.Add(Views.Panels.PanelKit.Caption(m.Model + (perMinute.Length > 0 ? ": " + perMinute : ": sem limite diário informado"), 12));
                     }
                     host.Children.Add(Views.Panels.PanelKit.Caption(api is not null && models.Count > 0
                         ? $"Lido às {api.Updated.LocalDateTime:HH:mm} em aistudio.google.com (limites da sua chave)"
-                            + (today ? "." : $"; o AI Studio informa o pico de uso no intervalo de {api.Period ?? "28 dias"}, não o uso de agora.")
+                            + (today ? "." : $"; o AI Studio informa o pico de uso no intervalo de {api.Period ?? "duração desconhecida"}, não o uso de agora.")
                             + " Atualiza a cada minuto com este menu aberto."
                         : GoogleUsageSession.ApiError ?? "Lendo os limites da chave no Google AI Studio…", 12));
                 }
@@ -845,9 +859,17 @@ public sealed partial class BarWindow : Window
                 host.Children.Add(new TextBlock { Text = "Google Antigravity" + (a?.Plan is { } p ? " · " + p : ""), FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
                 if (a is { SignedIn: true, Groups.Count: > 0 })
                 {
+                    var fresh = AntigravityQuotaSession.Fresh;
                     foreach (var grp in a.Groups)
+                    {
+                        if (fresh?.Groups.Contains(grp) != true)
+                        {
+                            host.Children.Add(Views.Panels.PanelKit.Caption($"{Core.Ai.Antigravity.AntigravityQuota.GroupLabel(grp)} · aguardando leitura. Último saldo de {grp.RemainingPercent:0.#}% em {a.Updated.LocalDateTime:dd/MM HH:mm}.", 12));
+                            continue;
+                        }
                         host.Children.Add(Row(grp.Name + " · " + Core.Ai.Antigravity.AntigravityQuota.LimitLabel(grp), 100 - grp.RemainingPercent,
                             string.Join(" · ", new[] { grp.Refresh is { } r ? "Renova em " + Core.Ai.Antigravity.AntigravityQuota.ShortRefresh(r) : "", grp.Models }.Where(t => t.Length > 0))));
+                    }
                     var minutes = AppSettings.QuotaPoll(_settings.Current.CodexQuotaIntervalMin).TotalMinutes;
                     host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {a.Account ?? "conectada"} · lido pelo agy às {a.Updated.LocalDateTime:HH:mm}. Os modelos de cada grupo dividem o mesmo limite. Atualiza a cada {minutes:0} min e na renovação.", 12));
                 }
@@ -947,11 +969,34 @@ public sealed partial class BarWindow : Window
         // Conteúdo montado na abertura (dados atuais) e atualizado enquanto o menu estiver aberto.
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(5);
-        ContentControl? quota = null, resume = null;
+        QuotaDetailsView.Live? details = null;
+        ContentControl? resume = null;
+        Core.RenderState resumeState = new();
         double resumeWidth = 0;
         const double columnSpacing = 20;
         // Rodapé (só no Codex): o aviso de bloqueio da conta, as conversas paradas pela cota e o Continuar pela API, num
         // cartão próprio, separado das cotas, na largura das duas colunas quando a coluna da OpenAI API está ao lado.
+        bool ResumeChanged()
+        {
+            if (kind != Core.Ai.AgentKind.Codex) return false;
+            var svc = App.Current.ApiResume;
+            var now = DateTimeOffset.Now;
+            var scan = svc.LastScan;
+            var jobs = svc.VisibleJobs;
+            var banner = Core.Ai.Codex.CodexQuotaText.CompactBanner(_hub.Codex.Quota, now);
+            // Os objetos do supervisor são cópias. Compare somente o que muda o conteúdo e as ações.
+            bool changed = resumeState.Changed([
+                Root.RequestedTheme, _settings.Current.PrivacyMode, banner, svc.Enabled, svc.CodexBlocked,
+                svc.Supervisor.HasUnfinished, svc.HasKey, svc.IsStoreBuild, scan?.Stops.Count, scan?.UsedFallback, scan?.Partial,
+                .. (scan?.Stops ?? []).Select(s => (object)(s.ThreadId, s.Title)),
+                .. jobs.Select(j => (object)(j.Id, j.State, j.Title, j.Detail, j.Tokens, j.Spend, j.SpendAt,
+                    j.StartedAt, j.EndedAt, j.ForceOffered, j.Summary, j.Error, Core.Ai.Codex.ApiResume.ApiResumeText.State(j, now)))
+            ]);
+            // Mantenha a releitura de conversas mesmo quando a árvore visual não mudou.
+            if (!changed && (svc.Enabled && svc.CodexBlocked || svc.Supervisor.HasUnfinished || jobs.Count > 0))
+                svc.SectionShown();
+            return changed;
+        }
         UIElement? Resume()
         {
             if (kind != Core.Ai.AgentKind.Codex) return null;
@@ -976,12 +1021,17 @@ public sealed partial class BarWindow : Window
         timer.Tick += (_, _) =>
         {
             if (QuotaDetailsView.ResetPending) return;
-            if (quota is not null) quota.Content = QuotaDetailsView.Build(_hub, _settings.Current, kind, Root.RequestedTheme);
-            if (resume is not null) resume.Content = Resume();
+            details?.Refresh(_hub, _settings.Current, kind, Root.RequestedTheme);
+            if (resume is not null && ResumeChanged()) resume.Content = Resume();
         };
         flyout.Opening += (_, _) =>
         {
-            quota = new ContentControl { Content = QuotaDetailsView.Build(_hub, _settings.Current, kind, Root.RequestedTheme) };
+            _hub.PrivacyChanged += flyout.Hide;
+            details = new QuotaDetailsView.Live();
+            details.Refresh(_hub, _settings.Current, kind, Root.RequestedTheme);
+            var quota = details.Host;
+            resumeState = new();
+            ResumeChanged();
             resumeWidth = 0;
             var monitor = CurrentMonitor();
             double width = monitor is null ? 900 : (monitor.Work.Right - monitor.Work.Left) * 96.0 / monitor.Dpi;
@@ -1027,7 +1077,13 @@ public sealed partial class BarWindow : Window
             flyout.Content = page;
             timer.Start();
         };
-        flyout.Closed += (_, _) => timer.Stop();
+        flyout.Closed += (_, _) =>
+        {
+            timer.Stop();
+            _hub.PrivacyChanged -= flyout.Hide;
+            details = null;
+            resume = null;
+        };
         return flyout;
     }
 
@@ -1040,8 +1096,9 @@ public sealed partial class BarWindow : Window
         {
             var panel = new SettingsDetailsPanel(uri =>
             {
-                _settingsFlyout?.Hide();
-                WindowsLauncherService.Shell(uri);
+                var result = WindowsLauncherService.Shell(uri);
+                if (result.Requested) _settingsFlyout?.Hide();
+                return result;
             });
             _settingsFlyout = PanelKit.CreateFlyout(panel.Content, panel.Start, panel.Stop);
             Closed += (_, _) => { _settingsFlyout?.Hide(); panel.Dispose(); };

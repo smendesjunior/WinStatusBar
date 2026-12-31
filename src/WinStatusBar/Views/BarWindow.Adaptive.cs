@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using WinStatusBar.Core.Settings;
 using WinStatusBar.Services;
+using WinStatusBar.Interop;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Views;
@@ -21,8 +22,11 @@ namespace WinStatusBar.Views;
 public sealed partial class BarWindow
 {
     private DispatcherQueueTimer? _adaptivePoll, _adaptiveSoon, _adaptiveBurst, _adaptiveReveal;
-    /// <summary>Até quando continuar lendo em rajada (a cada 80 ms) depois de um evento: acompanha as animações do Windows.</summary>
-    private long _burstUntil;
+    private readonly AdaptiveCycle _adaptiveCycle = new();
+    private readonly MaterialRetry _materialRetry = new();
+    private AdaptiveBurst _burst = new();
+    private long _lastCapture;
+    private WindowOwner _adaptiveOwner;
     private bool _wallpaperHooked;
     private TintBackdrop? _tint;
     private AdaptiveState? _adaptiveState;
@@ -30,13 +34,13 @@ public sealed partial class BarWindow
     private bool _adaptiveActive;
     private AdaptiveState? _pendingMode;
     private IntPtr _pendingTarget;
-    private bool _adaptiveHooked, _sampling, _resample;
+    private bool _adaptiveHooked;
     private int _stableSamples, _foregroundGeneration;
     private string? _lastLogged;
     private Brush? _pendingOverlay;
     private BrushTransition? _overlayTransition;
     /// <summary>Última aparência de cada janela, ativa e inativa: aplicada na hora quando ela volta para a frente.</summary>
-    private readonly Dictionary<(IntPtr Hwnd, bool Active), AdaptiveSample> _lookCache = new();
+    private readonly AdaptiveCache<AdaptiveSample> _lookCache = new();
     /// <summary>Monitor desta barra na última leitura: os eventos de janela (dezenas por segundo ao arrastar) conferem
     /// por ele, sem enumerar os monitores a cada evento. Renovado a cada leitura (1 a 3 s).</summary>
     private MonitorInfo? _lastMonitor;
@@ -44,13 +48,13 @@ public sealed partial class BarWindow
 
     private void StartAdaptive()
     {
+        _adaptiveCycle.Restart();
+        _burst = new();
+        _lastCapture = -100;
+        _stableSamples = 0;
         _adaptiveState = null; _adaptiveTarget = IntPtr.Zero; _pendingMode = null; _lastLogged = null;
         if (_adaptivePoll is null)
         {
-            _adaptivePoll = Timer(1000, repeating: true, AdaptiveTick);
-            _adaptiveSoon = Timer(40, repeating: false, AdaptiveTick);
-            _adaptiveBurst = Timer(80, repeating: true, BurstTick);
-            _adaptiveReveal = Timer(40, repeating: false, RevealOverlay);
             Closed += (_, _) => StopAdaptive();
             // Tela apagada ou sessão bloqueada: não fotografa a tela (AdaptiveTick); ao acender, lê na hora.
             global::WinStatusBar.Core.Presence.Changed += OnPresenceChanged;
@@ -62,17 +66,23 @@ public sealed partial class BarWindow
         if (!_adaptiveHooked) { WindowChangeEvents.Changed += OnWindowChanged; _adaptiveHooked = true; }
         // Papel de parede trocado (apresentação de slides, Spotlight, manual): a transição dele leva ~1 s; lê em rajada.
         if (!_wallpaperHooked && AppBar is not null) { AppBar.WallpaperChanged += (_, _) => { if (_adaptiveHooked) Burst(1500); }; _wallpaperHooked = true; }
-        _adaptivePoll.Interval = TimeSpan.FromMilliseconds(1000);
+        _adaptivePoll = Timer(1000, repeating: true, AdaptiveTick);
+        _adaptiveSoon = Timer(40, repeating: false, AdaptiveTick);
+        _adaptiveBurst = Timer(80, repeating: true, BurstTick);
+        _adaptiveReveal = Timer(40, repeating: false, RevealOverlay);
         _adaptivePoll.Start();
         AdaptiveTick();
     }
+
+    private bool AdaptiveEnabled => !_closing && _adaptiveHooked && _settings.Current.Backdrop == BackdropKind.Adaptive;
 
     private DispatcherQueueTimer Timer(int ms, bool repeating, Action tick)
     {
         var t = DispatcherQueue.CreateTimer();
         t.Interval = TimeSpan.FromMilliseconds(ms);
         t.IsRepeating = repeating;
-        t.Tick += (_, _) => tick();
+        int generation = _adaptiveCycle.Generation;
+        t.Tick += (_, _) => { if (AdaptiveEnabled && _adaptiveCycle.Current(generation)) tick(); };
         return t;
     }
 
@@ -82,22 +92,29 @@ public sealed partial class BarWindow
     /// </summary>
     private void OnBarActivationChanged(object sender, WindowActivatedEventArgs e)
     {
-        if (_tint is null) return;
+        if (!AdaptiveEnabled || _tint is null) return;
+        int generation = _adaptiveCycle.Generation;
         _tint.Reapply();
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            if (_tint is null || _closing) return;
+            if (_tint is null || !AdaptiveEnabled || !_adaptiveCycle.Current(generation)) return;
             _tint.Reapply(); // de novo depois que o Windows terminar a troca de ativação
         });
     }
 
     private void StopAdaptive()
     {
+        if (!_adaptiveHooked) return;
+        _adaptiveCycle.Stop();
         _adaptivePoll?.Stop(); _adaptiveSoon?.Stop(); _adaptiveBurst?.Stop(); _adaptiveReveal?.Stop();
-        if (_adaptiveHooked) { WindowChangeEvents.Changed -= OnWindowChanged; _adaptiveHooked = false; }
+        WindowChangeEvents.Changed -= OnWindowChanged;
+        _adaptiveHooked = false;
         _adaptiveState = null; _adaptiveTarget = IntPtr.Zero; _pendingOverlay = null;
+        _adaptiveOwner = default;
+        _pendingMode = null; _pendingTarget = 0;
         _lastMonitor = null;
         _lookCache.Clear();
+        SetHaloBackground(null);
         Root.BackgroundTransition = null;
         ResetRegionContrast();
         UpdateDivider(null);
@@ -108,34 +125,40 @@ public sealed partial class BarWindow
     /// (a cada 80 ms, por meio segundo) acompanham a animação do Windows: minimizar, restaurar, mostrar a área de trabalho
     /// e trocar de janela atualizam fundo, texto e ícones em tempo real. Eventos de outros monitores são ignorados.
     /// </summary>
-    private void OnWindowChanged(uint ev, IntPtr hwnd)
+    private void OnWindowChanged(DisplayChange change)
     {
-        if (_closing || _adaptivePoll is null) return;
-        if (ev == WindowChangeEvents.EVENT_SYSTEM_FOREGROUND)
+        if (!AdaptiveEnabled) return;
+        var (ev, hwnd, _, _) = change;
+        bool lost = ev is WindowChangeEvents.EVENT_OBJECT_DESTROY or WindowChangeEvents.EVENT_OBJECT_HIDE or WindowChangeEvents.EVENT_OBJECT_CLOAKED;
+        bool foreground = ev == WindowChangeEvents.EVENT_SYSTEM_FOREGROUND;
+        bool relevant = hwnd == _adaptiveTarget || hwnd == _pendingTarget || (foreground && _adaptiveActive)
+            || (_lastMonitor is { } monitor && change.Affects(monitor.Bounds));
+        if (lost)
         {
-            _foregroundGeneration++;
-            TryApplyCached(hwnd);
-            Restart(_adaptiveSoon!, 40);
-            Burst(500);
-            return;
+            _lookCache.Forget(hwnd);
+            if (hwnd == _adaptiveTarget) { _adaptiveTarget = 0; _adaptiveOwner = default; _adaptiveActive = false; }
+            if (hwnd == _pendingTarget) { _pendingMode = null; _pendingTarget = 0; }
         }
-        bool relevant = hwnd == _adaptiveTarget || OnThisMonitor(hwnd);
-        if (!relevant && ev is not (WindowChangeEvents.EVENT_OBJECT_DESTROY or WindowChangeEvents.EVENT_OBJECT_HIDE)) return;
-        // Arrastar gera dezenas de eventos: a rajada já limita a uma leitura a cada 80 ms.
-        if (ev != WindowChangeEvents.EVENT_OBJECT_LOCATIONCHANGE) Restart(_adaptiveSoon!, ev == WindowChangeEvents.EVENT_SYSTEM_MOVESIZEEND ? 20 : 40);
+        if (!relevant || global::WinStatusBar.Core.Presence.Away) return;
+        if (foreground || lost) _foregroundGeneration++;
+        if (foreground) TryApplyCached(hwnd);
+        // Um aviso logo depois de outro já será atendido pelo primeiro timer pendente.
+        if (ev != WindowChangeEvents.EVENT_OBJECT_LOCATIONCHANGE && _adaptiveSoon is { IsRunning: false } soon)
+            Restart(soon, ev == WindowChangeEvents.EVENT_SYSTEM_MOVESIZEEND ? 20 : 40);
         Burst(500);
     }
 
     /// <summary>Lê a cada 80 ms até <paramref name="ms"/> depois do último pedido; a última leitura confirma o estado final.</summary>
     private void Burst(int ms)
     {
-        _burstUntil = Math.Max(_burstUntil, Environment.TickCount64 + ms);
+        if (!AdaptiveEnabled) return;
+        _burst.Request(Environment.TickCount64, ms);
         if (_adaptiveBurst is { IsRunning: false }) _adaptiveBurst.Start();
     }
 
     private void BurstTick()
     {
-        if (Environment.TickCount64 > _burstUntil) _adaptiveBurst!.Stop();
+        if (!_burst.Running(Environment.TickCount64)) _adaptiveBurst!.Stop();
         AdaptiveTick();
     }
 
@@ -148,7 +171,7 @@ public sealed partial class BarWindow
 
     private bool OnThisMonitor(IntPtr hwnd)
     {
-        if ((_lastMonitor ?? CurrentMonitor()) is not { } m || !GetWindowRect(hwnd, out var r)) return true; // sem dados: confere
+        if (_lastMonitor is not { } m || !GetWindowRect(hwnd, out var r)) return false;
         return r.Right > m.Bounds.Left && r.Left < m.Bounds.Right && r.Bottom > m.Bounds.Top && r.Top < m.Bounds.Bottom;
     }
 
@@ -158,27 +181,46 @@ public sealed partial class BarWindow
     /// </summary>
     private void TryApplyCached(IntPtr foreground)
     {
-        if (_lookCache.TryGetValue((foreground, true), out var active) && AdaptiveNative.IsZoomed(foreground) && OnThisMonitor(foreground))
-        { ApplySample(active, trusted: true); return; }
-        if (_adaptiveTarget != IntPtr.Zero && foreground != _adaptiveTarget && !AdaptiveNative.IsZoomed(foreground)
-            && _lookCache.TryGetValue((_adaptiveTarget, false), out var inactive))
+        AdaptiveSample? Read(nint hwnd, bool active)
+        {
+            if (!AdaptiveNative.IsZoomed(hwnd) || !OnThisMonitor(hwnd)) return null;
+            var owner = WindowOwner.Read(hwnd);
+            return owner == default ? null : _lookCache.Read(CacheKey(owner, active), Environment.TickCount64);
+        }
+
+        if (_lookCache.Count == 0) return;
+        if (Read(foreground, true) is { } active) { ApplySample(active, trusted: true); return; }
+        if (_adaptiveTarget != IntPtr.Zero && foreground != _adaptiveTarget && Read(_adaptiveTarget, false) is { } inactive)
             ApplySample(inactive, trusted: true);
     }
 
+    private LookKey CacheKey(WindowOwner owner, bool active) =>
+        new(owner, active, MonitorDevice, App.IsDarkTheme, owner == default ? null : TitleBarColorSampler.WindowTheme(owner.Handle));
+
     private void OnPresenceChanged(bool away)
     {
-        if (!away) DispatcherQueue.TryEnqueue(() => { if (_adaptiveHooked) AdaptiveTick(); });
+        int generation = _adaptiveCycle.Generation;
+        if (!away) DispatcherQueue.TryEnqueue(() => { if (_adaptiveCycle.Current(generation)) AdaptiveTick(); });
     }
 
     /// <summary>Leitura fora da thread da interface (captura de tela ~6 ms); só uma por vez, com mais uma se pediram durante.</summary>
     private void AdaptiveTick()
     {
-        if (_closing || global::WinStatusBar.Core.Presence.Away) return;
-        if (_sampling) { _resample = true; return; }
+        if (!AdaptiveEnabled || global::WinStatusBar.Core.Presence.Away) return;
+        long now = Environment.TickCount64;
+        // A leitura periódica, a rajada e a confirmação podem coincidir no mesmo quadro.
+        if (now - _lastCapture < 40)
+        {
+            if (_adaptiveSoon is { IsRunning: false } soon) Restart(soon, 40);
+            return;
+        }
+        int cycle = _adaptiveCycle.Generation;
+        if (!_adaptiveCycle.TryStart(cycle)) return;
         _lastMonitor = CurrentMonitor();
-        if (_lastMonitor is not { } monitor) return;
-        _sampling = true;
+        if (_lastMonitor is not { } monitor) { _adaptiveCycle.Complete(cycle); return; }
+        _lastCapture = now;
         int generation = _foregroundGeneration;
+        var queue = DispatcherQueue;
         // Barra já transparente (sem cor por cima): a linha de cima dela mostra o papel de parede de verdade.
         bool barTransparent = _adaptiveState is AdaptiveState.Desktop or AdaptiveState.Windowed && _pendingOverlay is null
                               && Root.Background is SolidColorBrush { Color.A: 0 };
@@ -186,24 +228,29 @@ public sealed partial class BarWindow
         {
             try { return TitleBarColorSampler.Sample(monitor, SelfPid, barTransparent); }
             catch (Exception ex) { App.Log("Fundo adaptativo: leitura falhou: " + ex.Message); return null; }
-        }).ContinueWith(t => DispatcherQueue.TryEnqueue(() =>
+        }).ContinueWith(t => queue.TryEnqueue(() =>
         {
-            _sampling = false;
-            if (_closing) return;
-            // A janela da frente mudou durante a leitura: o resultado já é velho.
-            if (generation != _foregroundGeneration) _resample = true;
-            else if (t.Result is { } sample) ApplySample(sample, trusted: false);
-            if (_resample) { _resample = false; AdaptiveTick(); }
+            if (!_adaptiveCycle.Complete(cycle) || !AdaptiveEnabled || global::WinStatusBar.Core.Presence.Away) return;
+            bool pending = _adaptiveCycle.TakePending();
+            if (generation != _foregroundGeneration) pending = true;
+            else if (t.Result is { } sample)
+            {
+                if (sample.Owner != default && sample.Owner != WindowOwner.Read(sample.Target)) pending = true;
+                else ApplySample(sample, trusted: false);
+            }
+            if (pending && _adaptiveCycle.Current(cycle)) AdaptiveTick();
         }));
     }
 
     private void ApplySample(AdaptiveSample sample, bool trusted)
     {
+        if (!AdaptiveEnabled) return;
         // Linha coberta (menu/painel da barra, outra janela na frente): leitura inválida, mantém o fundo como está.
         if (sample.Covered && _adaptiveState is not null) return;
         // Janela já conhecida que a leitura manda para o outro modo (ex.: no meio da animação ao restaurar as janelas):
         // mantém a aparência conhecida até uma segunda leitura confirmar a troca.
-        if (!trusted && sample.Target != IntPtr.Zero && _lookCache.TryGetValue((sample.Target, sample.Active), out var known)
+        var key = CacheKey(sample.Owner, sample.Active);
+        if (!trusted && sample.Owner != default && _lookCache.Read(key, Environment.TickCount64) is { } known
             && known.State is AdaptiveState.Material or AdaptiveState.Maximized && sample.State is AdaptiveState.Material or AdaptiveState.Maximized
             && known.State != sample.State && !sample.FallbackLike && !(_pendingMode == sample.State && _pendingTarget == sample.Target))
         {
@@ -212,7 +259,7 @@ public sealed partial class BarWindow
             Restart(_adaptiveSoon!, 150);
             return;
         }
-        var decision = trusted ? ModeDecision.Apply
+        var decision = trusted || sample.Owner == default || sample.Owner != _adaptiveOwner ? ModeDecision.Apply
             : AdaptiveLogic.DecideMode(_adaptiveState, _adaptiveTarget, sample.State, sample.Target, sample.FallbackLike, _pendingMode, _pendingTarget);
         if (decision == ModeDecision.WaitForConfirmation)
         {
@@ -221,14 +268,13 @@ public sealed partial class BarWindow
             Restart(_adaptiveSoon!, 150);
             return;
         }
-        _pendingMode = null;
+        _pendingMode = null; _pendingTarget = 0;
         var state = decision == ModeDecision.KeepCurrentMode ? _adaptiveState!.Value : sample.State;
         bool changed = state != _adaptiveState || sample.Target != _adaptiveTarget || sample.Active != _adaptiveActive;
         Render(sample, state);
         if (!trusted && sample.Target != IntPtr.Zero && state is AdaptiveState.Material or AdaptiveState.Maximized or AdaptiveState.Painted)
         {
-            if (_lookCache.Count > 64) foreach (var key in _lookCache.Keys.Where(k => !AdaptiveNative.IsWindow(k.Hwnd)).ToList()) _lookCache.Remove(key);
-            _lookCache[(sample.Target, sample.Active)] = sample with { State = state, Covered = false };
+            _lookCache.Set(key, sample with { State = state, Covered = false }, Environment.TickCount64);
         }
         string summary = $"{state}{(state == AdaptiveState.Material ? " " + sample.Material + (sample.Active ? " ativo" : " inativo") : string.Empty)} · {sample.Target}";
         if (summary != _lastLogged && !trusted)
@@ -239,6 +285,7 @@ public sealed partial class BarWindow
                     + (sample.Info.Length > 0 ? " · " + sample.Info : string.Empty));
         }
         _adaptiveState = state; _adaptiveTarget = sample.Target; _adaptiveActive = sample.Active;
+        _adaptiveOwner = sample.Owner;
         // Verificação de segurança: 1 s logo depois de mudanças; 3 s quando tudo está parado.
         _stableSamples = changed ? 0 : _stableSamples + 1;
         // Barra transparente: o papel de parede pode mudar sem aviso (apresentação de slides); confere a cada 1 s.
@@ -246,8 +293,24 @@ public sealed partial class BarWindow
         if (_adaptivePoll is not null && _adaptivePoll.Interval != interval) _adaptivePoll.Interval = interval;
     }
 
+    private void SetHaloBackground(Color? color)
+    {
+        if (_agentContour is not null) _agentContour.HaloBackground = color;
+        if (_commandGlow is not null) _commandGlow.HaloBackground = color;
+    }
+
+    private static (ElementTheme Theme, Color? Text) TextFor(IEnumerable<Color> backgrounds)
+    {
+        var dark = (ThemeBrushes.ForTheme("TextFillColorPrimaryBrush", ElementTheme.Light) as SolidColorBrush)?.Color;
+        var light = (ThemeBrushes.ForTheme("TextFillColorPrimaryBrush", ElementTheme.Dark) as SolidColorBrush)?.Color;
+        return AdaptiveLogic.UseDarkText(backgrounds, dark, light)
+            ? (ElementTheme.Light, dark) : (ElementTheme.Dark, light);
+    }
+
     private void Render(AdaptiveSample sample, AdaptiveState state)
     {
+        SetHaloBackground(state is AdaptiveState.Maximized or AdaptiveState.Material or AdaptiveState.Painted
+            ? sample.Color : null);
         var appTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
         switch (state)
         {
@@ -256,22 +319,33 @@ public sealed partial class BarWindow
                 var theme = sample.WindowDark is bool dark ? (dark ? ElementTheme.Dark : ElementTheme.Light) : appTheme;
                 var cover = sample.Color ?? (theme == ElementTheme.Dark ? AdaptiveLogic.DarkFallback : AdaptiveLogic.LightFallback);
                 bool swapped = EnsureMaterialBase(sample.Material, sample.Active, theme, cover);
-                ShowOverlay(Clear(cover), afterSwap: swapped);
+                if (_backdrop is null)
+                {
+                    var readable = TextFor([cover]);
+                    theme = readable.Theme;
+                    cover = AdaptiveLogic.EnsureContrast(cover, theme == ElementTheme.Light, readable.Text);
+                    if (_pendingOverlay is not null || Root.Background is not SolidColorBrush brush || brush.Color != cover)
+                        CoverNow(cover);
+                }
+                else ShowOverlay(Clear(cover), afterSwap: swapped);
                 SetBarTheme(theme);
                 UpdateDivider(AdaptiveLogic.Divider(state, cover, theme == ElementTheme.Dark));
                 break;
             }
             case AdaptiveState.Maximized when sample.Color is { } fill:
                 // Cor sólida por cima; a base (material ou transparente) fica por baixo, sem ser recriada.
+                var solidText = TextFor([fill]);
+                fill = AdaptiveLogic.EnsureContrast(fill, solidText.Theme == ElementTheme.Light, solidText.Text);
                 if (_backdrop is null) EnsureTransparentBase(fill);
                 ShowOverlay(new SolidColorBrush(fill), afterSwap: false);
-                SetBarTheme(TitleBarColorSampler.IsLight(fill) ? ElementTheme.Light : ElementTheme.Dark);
+                SetBarTheme(solidText.Theme);
                 UpdateDivider(AdaptiveLogic.Divider(state, fill, App.IsDarkTheme));
                 break;
             case AdaptiveState.Painted when sample.Stops is { Count: >= 2 } stops:
                 if (_backdrop is null) EnsureTransparentBase(sample.Color ?? stops[0].Color);
-                ShowOverlay(Gradient(stops), afterSwap: false);
-                SetBarTheme(sample.WindowDark is bool paintedDark ? (paintedDark ? ElementTheme.Dark : ElementTheme.Light) : appTheme);
+                var gradientText = TextFor(stops.Select(stop => stop.Color));
+                ShowOverlay(Gradient(stops, gradientText.Theme == ElementTheme.Light, gradientText.Text), afterSwap: false);
+                SetBarTheme(gradientText.Theme);
                 UpdateDivider(AdaptiveLogic.Divider(state, sample.Color ?? stops[0].Color, App.IsDarkTheme));
                 break;
             case AdaptiveState.Segments:
@@ -372,11 +446,13 @@ public sealed partial class BarWindow
             if (_backdrop is DesktopAcrylicController && kind == BackdropKind.Acrylic) return false;
         }
         catch (Exception ex) { App.Log("Fundo adaptativo: ajuste do material: " + ex.Message); }
+        if (_backdrop is null && !_materialRetry.CanTry(kind, Environment.TickCount64)) return false;
         CoverNow(cover);
         SystemBackdrop = null; _tint = null;
         _backdrop?.Dispose(); _backdrop = null;
-        ApplyMaterial(kind, 0);
-        return true;
+        if (ApplyMaterial(kind, 0)) return true;
+        _materialRetry.Failed(kind, Environment.TickCount64);
+        return false;
     }
 
     /// <summary>Base transparente (papel de parede). Se havia material, troca coberto pela cor <paramref name="cover"/>.</summary>
@@ -418,7 +494,7 @@ public sealed partial class BarWindow
 
     private void RevealOverlay()
     {
-        if (_pendingOverlay is not { } brush || _closing) return;
+        if (_pendingOverlay is not { } brush || !AdaptiveEnabled) return;
         _pendingOverlay = null;
         SetOverlay(brush);
     }
@@ -441,10 +517,10 @@ public sealed partial class BarWindow
 
     private static SolidColorBrush Clear(Color from) => new(Color.FromArgb(0, from.R, from.G, from.B));
 
-    private static LinearGradientBrush Gradient(IReadOnlyList<(double Offset, Color Color)> stops)
+    private static LinearGradientBrush Gradient(IReadOnlyList<(double Offset, Color Color)> stops, bool dark, Color? text)
     {
         var brush = new LinearGradientBrush { StartPoint = new Windows.Foundation.Point(0, 0.5), EndPoint = new Windows.Foundation.Point(1, 0.5) };
-        foreach (var (offset, c) in stops) brush.GradientStops.Add(new GradientStop { Offset = offset, Color = c });
+        foreach (var (offset, c) in stops) brush.GradientStops.Add(new GradientStop { Offset = offset, Color = AdaptiveLogic.EnsureContrast(c, dark, text) });
         return brush;
     }
 
@@ -505,6 +581,5 @@ public sealed partial class BarWindow
     private static class AdaptiveNative
     {
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
-        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
     }
 }

@@ -23,7 +23,16 @@ internal static class Program
   using var ct=new CancellationTokenSource(TimeSpan.FromMinutes(3));
   try{
    await pipe.ConnectAsync(ct.Token);using var reader=new StreamReader(pipe,new UTF8Encoding(false),false,4096,true);using var writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true};
-   async Task<DesktopActionResult> Call(DesktopActionRequest r){await writer.WriteLineAsync(JsonSerializer.Serialize(r));var result=JsonSerializer.Deserialize<DesktopActionResult>((await reader.ReadLineAsync(ct.Token))!)!;if(!result.Success)throw new Exception(r.Action+": "+result.Text);return result;}
+   async Task<DesktopActionResult> Call(DesktopActionRequest r)
+   {
+    var delivery=new DesktopDelivery(Guid.NewGuid(),r);
+    await writer.WriteLineAsync(JsonSerializer.Serialize(delivery));
+    var receipt=JsonSerializer.Deserialize<DesktopReceipt>((await reader.ReadLineAsync(ct.Token))!);
+    if(receipt?.Id!=delivery.Id)throw new Exception("Resposta sem o identificador da operação.");
+    var result=receipt.Result;
+    if(!result.Success)throw new Exception(r.Action+": "+result.Text);
+    return result;
+   }
    if(args.Contains("--agent")) {
     int operations=0;bool verified=false;
     async Task<DesktopActionResult> Execute(DesktopActionRequest request,CancellationToken token) {

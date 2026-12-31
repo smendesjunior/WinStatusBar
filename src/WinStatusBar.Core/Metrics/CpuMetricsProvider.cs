@@ -18,25 +18,37 @@ public sealed class CpuMetricsProvider : ISystemMetricsProvider<CpuSample>
     private const string CoreFrequency = @"\Processor Information(*)\Processor Frequency";
     private const string CorePerformance = @"\Processor Information(*)\% Processor Performance";
 
-    private readonly PdhQuery _pdh = new();
+    private PdhQuery _pdh = new();
     private readonly string _name;
-    private ulong _lastIdle, _lastKernel, _lastUser;
-    private bool _hasTimes;
+    private readonly SystemTimes _times = new();
+    private long _retryAfter;
+    private static readonly string[] Counters = [Utility, Frequency, Performance, CoreFrequency, CorePerformance];
 
     public CpuMetricsProvider()
     {
         _name = ReadProcessorName();
-        _pdh.AddCounter(Utility);
-        _pdh.AddCounter(Frequency);
-        _pdh.AddCounter(Performance);
-        _pdh.AddCounter(CoreFrequency);
-        _pdh.AddCounter(CorePerformance);
-        _pdh.Collect();
+        InitializeCounters();
         SampleSystemTimes();
+    }
+
+    private void InitializeCounters()
+    {
+        bool ready = true;
+        foreach (string path in Counters) ready &= _pdh.AddCounter(path);
+        _retryAfter = _pdh.Collect() && ready ? 0 : Environment.TickCount64 + 60_000;
     }
 
     public CpuSample Sample()
     {
+        if (_retryAfter != 0 && Environment.TickCount64 >= _retryAfter)
+        {
+            if (!_pdh.IsValid || !_pdh.Collect())
+            {
+                _pdh.Dispose();
+                _pdh = new PdhQuery();
+            }
+            InitializeCounters();
+        }
         double? fromTimes = SampleSystemTimes();
         double? usage = null, ghz = null, peak = null;
         string source = "GetSystemTimes";
@@ -49,8 +61,17 @@ public sealed class CpuMetricsProvider : ISystemMetricsProvider<CpuSample>
             if (mhz is > 0 && perf is > 0) ghz = mhz.Value * perf.Value / 100.0 / 1000.0;
             peak = ComputePeakGHz(_pdh.GetArray(CoreFrequency), _pdh.GetArray(CorePerformance), mhz);
         }
+        else if (_retryAfter == 0) _retryAfter = Environment.TickCount64 + 60_000;
         usage ??= fromTimes;
-        return new CpuSample(usage, ghz, _name, Environment.ProcessorCount, source, peak);
+        var now = DateTimeOffset.UtcNow;
+        return new CpuSample(usage, ghz, _name, Environment.ProcessorCount, source, peak)
+        {
+            FrequencySource = ghz.HasValue ? "PDH" : null,
+            PeakSource = peak.HasValue ? "PDH" : null,
+            IdlePercent = 100 - fromTimes,
+            UsageObservedAt = usage.HasValue ? now : null,
+            FrequencyObservedAt = ghz.HasValue ? now : null
+        };
     }
 
     /// <summary>Maior frequência entre os processadores lógicos (ignora as instâncias "_Total").
@@ -72,21 +93,27 @@ public sealed class CpuMetricsProvider : ISystemMetricsProvider<CpuSample>
     /// <summary>Uso = (kernel + user − idle) / (kernel + user) entre duas amostras. kernel já inclui idle.</summary>
     internal static double? ComputeUsage(ulong idleDelta, ulong kernelDelta, ulong userDelta)
     {
+        if (idleDelta > kernelDelta || kernelDelta > ulong.MaxValue - userDelta) return null;
         ulong total = kernelDelta + userDelta;
         if (total == 0) return null;
-        double busy = total - Math.Min(idleDelta, total);
-        return Math.Clamp(busy * 100.0 / total, 0, 100);
+        return (total - idleDelta) * 100.0 / total;
     }
 
-    private double? SampleSystemTimes()
+    internal sealed class SystemTimes
     {
-        if (!GetSystemTimes(out var idle, out var kernel, out var user)) return null;
-        double? result = null;
-        if (_hasTimes)
-            result = ComputeUsage(idle.Value - _lastIdle, kernel.Value - _lastKernel, user.Value - _lastUser);
-        _lastIdle = idle.Value; _lastKernel = kernel.Value; _lastUser = user.Value; _hasTimes = true;
-        return result;
+        private (ulong Idle, ulong Kernel, ulong User)? _last;
+
+        public double? Observe(ulong idle, ulong kernel, ulong user)
+        {
+            var previous = _last;
+            _last = (idle, kernel, user);
+            if (previous is not { } p || idle < p.Idle || kernel < p.Kernel || user < p.User) return null;
+            return ComputeUsage(idle - p.Idle, kernel - p.Kernel, user - p.User);
+        }
     }
+
+    private double? SampleSystemTimes() => GetSystemTimes(out var idle, out var kernel, out var user)
+        ? _times.Observe(idle.Value, kernel.Value, user.Value) : null;
 
     private static string ReadProcessorName()
     {

@@ -23,86 +23,126 @@ internal static class ScreenText
     {
         try
         {
-            if (process.Equals("WINWORD", StringComparison.OrdinalIgnoreCase)) return FromWord(title) ?? FromUia(top, process);
-            if (process.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)) return FromExcel(title) ?? FromUia(top, process);
+            if (process.Equals("WINWORD", StringComparison.OrdinalIgnoreCase)) return FromWord(top) ?? FromUia(top, process);
+            if (process.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)) return FromExcel(top) ?? FromUia(top, process);
             // Seleção explícita tem prioridade sobre a página/janela inteira, inclusive em apps Electron.
             if (ReadSelection(top, process) is { } selected) return selected;
             if (Core.QuickActions.WebMailActions.IsBrowser(process)) return FromBrowser(top, process);
             return null;
         }
-        catch (Exception ex) { App.Log("Contexto (texto): " + ex.GetType().Name + " · " + ex.Message); return null; }
+        catch (Exception ex) { App.Log("Contexto (texto): " + ex.GetType().Name); return null; }
     }
 
     // ------------------------------------------------------------------ Office (COM do app aberto)
-    private static Result? FromWord(string title)
+    internal static bool SameWindow(nint top, long handle) => top != 0 && top.ToInt64() == handle;
+
+    // O objeto ativo pode pertencer a outra instância. Não escolher documento pelo título, nem pelo foco do aplicativo.
+    internal static object? OfficeWindow(nint top, dynamic windows)
+    {
+        object? match = null;
+        int count = windows.Count;
+        for (int i = 1; i <= count; i++)
+        {
+            dynamic window = windows.Item(i);
+            if (!SameWindow(top, (long)window.Hwnd)) continue;
+            if (match is not null) return null;
+            match = window;
+        }
+        return match;
+    }
+
+    private static Result? FromWord(nint top)
     {
         if (Active("Word.Application") is not { } app) return null;
         try
         {
             dynamic word = app;
-            dynamic? doc = null;
-            int count = (int)word.Documents.Count;
-            for (int i = 1; i <= count && doc is null; i++)
-            {
-                dynamic d = word.Documents.Item(i);
-                string name = (string)d.Name;
-                if (title.Contains(Path.GetFileNameWithoutExtension(name), StringComparison.OrdinalIgnoreCase)) doc = d;
-            }
-            if (doc is null) { if (count == 0) return null; doc = word.ActiveDocument; }
+            dynamic? window = OfficeWindow(top, word.Windows);
+            if (window is null) return null;
+            dynamic doc = window.Document;
             string? selection = null;
             try
             {
-                dynamic sel = doc.ActiveWindow.Selection;
+                dynamic sel = window.Selection;
                 if ((int)sel.Type != 1 /* wdSelectionIP: só o cursor */) selection = Clean((string)sel.Text, MaxSelection);
             }
             catch { }
             string body = Clean((string)doc.Content.Text, MaxBody);
             string full = (string)doc.FullName;
             bool saved = (bool)doc.Saved;
+            if (!SameWindow(top, (long)window.Hwnd)) return null;
             return new(selection, null, body, $"Documento do Word aberto: {full}{(saved ? string.Empty : " (com alterações ainda não salvas, incluídas no texto)")}",
                 "word", (string)doc.Name);
         }
         finally { Marshal.FinalReleaseComObject(app); }
     }
 
-    private static Result? FromExcel(string title)
+    private static Result? FromExcel(nint top)
     {
         if (Active("Excel.Application") is not { } app) return null;
         try
         {
             dynamic excel = app;
-            dynamic? book = excel.ActiveWorkbook;
-            if (book is null) return null;
-            dynamic sheet = excel.ActiveSheet;
+            dynamic? window = OfficeWindow(top, excel.Windows);
+            if (window is null) return null;
+            dynamic sheet = window.ActiveSheet;
+            dynamic book = sheet.Parent;
             string? selection = null;
             try
             {
-                dynamic sel = excel.Selection;
-                string address = ((string)sel.Address).Replace("$", string.Empty);
-                string cells = RangeText(sel, 200, 40);
-                if (cells.Length > 0) selection = Clean($"Células {address}:\n{cells}", MaxSelection);
+                dynamic sel = window.RangeSelection;
+                if ((int)sel.Areas.Count == 1 && (string)sel.Parent.Name == (string)sheet.Name)
+                {
+                    string address = ((string)sel.Address).Replace("$", string.Empty);
+                    string cells = RangeText(sel, 200, 40, MaxSelection);
+                    if (cells.Length > 0) selection = $"Células {address}:\n{cells}";
+                }
             }
             catch { }
-            string used = RangeText(sheet.UsedRange, 2000, 60);
-            return new(selection, null, Clean(used, MaxBody), $"Planilha do Excel aberta: {(string)book.FullName} · aba \"{(string)sheet.Name}\" (valores da área usada, separados por tabulação)",
+            string used = RangeText(sheet.UsedRange, 2000, 60, MaxBody);
+            if (!SameWindow(top, (long)window.Hwnd) || (string)window.ActiveSheet.Name != (string)sheet.Name
+                || (string)window.ActiveSheet.Parent.FullName != (string)book.FullName) return null;
+            return new(selection, null, used, $"Planilha do Excel aberta: {(string)book.FullName} · aba \"{(string)sheet.Name}\" (valores TSV da área usada)",
                 "excel", (string)book.Name);
         }
         finally { Marshal.FinalReleaseComObject(app); }
     }
 
-    private static string RangeText(dynamic range, int maxRows, int maxCols)
+    private static string RangeText(dynamic range, int maxRows, int maxCols, int budget)
     {
-        object? value = range.Value2;
-        if (value is not object[,] grid) return value?.ToString() ?? string.Empty;
-        var sb = new StringBuilder();
+        int rows = range.Rows.Count, cols = range.Columns.Count;
+        // Limitar no COM antes de materializar Value2. Não passar TSV por Clean, que altera espaços e tabulações.
+        object? value = range.Resize[Math.Min(rows, maxRows), Math.Min(cols, maxCols)].Value2;
+        return GridText(value as object[,] ?? new object?[,] { { value } }, rows, cols, budget);
+    }
+
+    internal static string GridText(object?[,] grid, int totalRows, int totalCols, int budget)
+    {
         int r0 = grid.GetLowerBound(0), c0 = grid.GetLowerBound(1);
-        int rows = Math.Min(grid.GetLength(0), maxRows), cols = Math.Min(grid.GetLength(1), maxCols);
+        int rows = grid.GetLength(0), cols = grid.GetLength(1);
+        var sb = new StringBuilder($"[Área usada: {totalRows} linhas, {totalCols} colunas. Campos vazios indicam células sem valor.]\n");
+        var row = new StringBuilder();
+        int included = 0;
         for (int r = 0; r < rows; r++)
         {
-            for (int c = 0; c < cols; c++) { if (c > 0) sb.Append('\t'); sb.Append(grid[r0 + r, c0 + c]); }
-            sb.Append('\n');
+            row.Clear();
+            for (int c = 0; c < cols; c++)
+            {
+                if (c > 0) row.Append('\t');
+                object? cell = grid[r0 + r, c0 + c];
+                if (cell is string text && (text.Length == 0 || text.IndexOfAny(['\t', '\r', '\n', '"']) >= 0
+                    || double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)
+                    || bool.TryParse(text, out _)))
+                    row.Append('"').Append(text.Replace("\"", "\"\"")).Append('"');
+                else if (cell is not null) row.Append(Convert.ToString(cell, System.Globalization.CultureInfo.InvariantCulture));
+                if (sb.Length + row.Length + 100 > budget) break;
+            }
+            if (sb.Length + row.Length + 100 > budget) break;
+            sb.Append(row).Append('\n');
+            included++;
         }
-        if (grid.GetLength(0) > maxRows) sb.Append($"… ({grid.GetLength(0) - maxRows} linhas a mais não incluídas)\n");
+        if (included < totalRows || cols < totalCols)
+            sb.Append($"[Texto cortado. {totalRows - included} linhas e {totalCols - cols} colunas não incluídas.]");
         return sb.ToString();
     }
 
@@ -118,24 +158,45 @@ internal static class ScreenText
         var uia = (IUIAutomation)new CUIAutomation();
         var root = uia.ElementFromHandle(top);
         if (root is null) return null;
-        // O Chromium só monta a árvore de acessibilidade quando um cliente pede: uma segunda tentativa curta.
+        // Uma página visível e identificável. Documentos concorrentes podem ser outra aba ou painel.
         IUIAutomationElement? doc = null;
         for (int attempt = 0; attempt < 2 && doc is null; attempt++)
         {
-            doc = root.FindFirst(TreeScopeSubtree, uia.CreatePropertyCondition(ControlTypeProperty, DocumentControl));
+            var documents = root.FindAll(TreeScopeSubtree, uia.CreatePropertyCondition(ControlTypeProperty, DocumentControl));
+            for (int i = 0; i < (documents?.get_Length() ?? 0); i++)
+            {
+                var candidate = documents!.GetElement(i);
+                if (!Readable(candidate)) continue;
+                if (doc is not null) return null;
+                doc = candidate;
+            }
             if (doc is null && attempt == 0) Thread.Sleep(350);
         }
+        if (doc is null) return null;
         string? url = null;
         try
         {
-            var edit = root.FindFirst(TreeScopeSubtree, uia.CreatePropertyCondition(ControlTypeProperty, EditControl));
-            if (edit?.GetCurrentPattern(ValuePatternId) is IUIAutomationValuePattern value) url = value.get_CurrentValue();
+            var condition = uia.CreatePropertyCondition(ControlTypeProperty, EditControl);
+            var edits = root.FindAll(TreeScopeSubtree, condition);
+            var fields = doc.FindAll(TreeScopeSubtree, condition);
+            for (int i = 0; i < (edits?.get_Length() ?? 0); i++)
+            {
+                var edit = edits!.GetElement(i);
+                if (!Readable(edit)) continue;
+                if (fields is null || Enumerable.Range(0, fields.get_Length()).Any(j => uia.CompareElements(edit, fields.GetElement(j)))) continue;
+                var id = edit.GetCurrentPropertyValue(30011 /* AutomationId */) as string;
+                var name = edit.GetCurrentPropertyValue(30005 /* Name */) as string;
+                if (!IsAddressBar(id, name) || edit.GetCurrentPattern(ValuePatternId) is not IUIAutomationValuePattern value) continue;
+                if (BrowserAddress(id, name, value.get_CurrentValue()) is not { } address) continue;
+                if (url is not null) { url = null; break; }
+                url = address;
+            }
         }
-        catch { }
+        catch { url = null; }
         string? selection = null, body = null;
-        if (doc?.GetCurrentPattern(TextPatternId) is IUIAutomationTextPattern text)
+        if (doc.GetCurrentPattern(TextPatternId) is IUIAutomationTextPattern text)
         {
-            selection = SelectionOf(text);
+            if (Focused(doc)) selection = SelectionOf(text);
             try { body = Clean(text.get_DocumentRange().GetText(MaxBody), MaxBody); } catch { }
         }
         if (selection is null && body is null && url is null) return null;
@@ -149,41 +210,44 @@ internal static class ScreenText
         catch (Exception ex) { App.Log("Contexto (seleção): " + ex.GetType().Name); return null; }
     }
 
+    private static bool IsAddressBar(string? id, string? name)
+        => id is "urlbar-input" or "addressEditBox" or "omnibox" or "address-bar"
+            || name is "Address and search bar" or "Barra de endereço e pesquisa" or "Barra de endereços e pesquisa";
+
+    internal static string? BrowserAddress(string? id, string? name, string? value)
+        => IsAddressBar(id, name) && Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 && uri.Host.Length > 0 ? value : null;
+
+    internal static bool CanReadSelection(bool focused, bool offscreen, bool password) => focused && !offscreen && !password;
+    private static bool Readable(IUIAutomationElement element) =>
+        element.GetCurrentPropertyValue(30022 /* IsOffscreen */) is false && element.GetCurrentPropertyValue(30019 /* IsPassword */) is false;
+    private static bool Focused(IUIAutomationElement element) => CanReadSelection(
+        element.GetCurrentPropertyValue(30008 /* HasKeyboardFocus */) is true,
+        element.GetCurrentPropertyValue(30022) is not false, element.GetCurrentPropertyValue(30019) is not false);
+
     private static Result? FromUia(IntPtr top, string process)
     {
         uint thread = GetWindowThreadProcessId(top, out _);
         var info = new GuiThreadInfo { Size = Marshal.SizeOf<GuiThreadInfo>() };
-        IntPtr focus = GetGUIThreadInfo(thread, ref info) && info.Focus != IntPtr.Zero ? info.Focus : top;
+        if (thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.Focus == 0
+            || info.Focus != top && !IsChild(top, info.Focus)) return null;
         var uia = (IUIAutomation)new CUIAutomation();
-        var root = uia.ElementFromHandle(top);
-        var element = uia.ElementFromHandle(focus) ?? root;
-        if (element is null || root is null) return null;
-        if (element.GetCurrentPattern(TextPatternId) is IUIAutomationTextPattern focused && SelectionOf(focused) is { } focusedText)
-            return new(focusedText, null, null, $"Texto selecionado no aplicativo {process}", "app");
-        // O primeiro TextPattern costuma ser uma caixa de busca ou o compositor, não o documento selecionado.
-        var candidates = root.FindAll(TreeScopeSubtree, uia.CreatePropertyCondition(IsTextPatternAvailableProperty, true));
-        if (candidates is not null)
-        {
-            for (int i = 0, count = Math.Min(candidates.get_Length(), 128); i < count; i++)
-            {
-                try
-                {
-                    if (candidates.GetElement(i).GetCurrentPattern(TextPatternId) is IUIAutomationTextPattern text
-                        && SelectionOf(text) is { } selection)
-                        return new(selection, null, null, $"Texto selecionado no aplicativo {process}", "app");
-                }
-                catch (COMException) { } // elemento deixou de existir durante a captura
-            }
-        }
-        // Listas/arquivos e outros controles com seleção, sem simular Ctrl+C nem modificar o clipboard.
-        var items = root.FindAll(TreeScopeSubtree, uia.CreatePropertyCondition(30079 /* SelectionItemIsSelected */, true));
+        var focus = uia.ElementFromHandle(info.Focus);
+        if (focus is null) return null;
+        var focused = focus.FindAll(TreeScopeSubtree, uia.CreatePropertyCondition(30008 /* HasKeyboardFocus */, true));
+        if (focused?.get_Length() != 1) return null;
+        var element = focused.GetElement(0);
+        if (!Focused(element)) return null;
+        if (element.GetCurrentPattern(TextPatternId) is IUIAutomationTextPattern text && SelectionOf(text) is { } selection)
+            return new(selection, null, null, $"Texto selecionado no aplicativo {process}", "app");
+        // Listas e arquivos só no controle em foco. Uma seleção antiga em outro painel não pertence ao pedido.
+        var items = element.FindAll(TreeScopeSubtree, uia.CreatePropertyCondition(30079 /* SelectionItemIsSelected */, true));
         if (items is null) return null;
         var names = new List<string>();
         for (int i = 0, count = Math.Min(items.get_Length(), 40); i < count; i++)
         {
             var item = items.GetElement(i);
-            // A aba ativa de um navegador/ribbon não é uma seleção de conteúdo do usuário.
-            if (item.GetCurrentPropertyValue(ControlTypeProperty) is not int type || type is not (50007 or 50024 or 50029)) continue;
+            if (!Readable(item) || item.GetCurrentPropertyValue(ControlTypeProperty) is not int type || type is not (50007 or 50024 or 50029)) continue;
             if (item.GetCurrentPropertyValue(30005 /* Name */) is string name && !string.IsNullOrWhiteSpace(name))
                 names.Add(name.Trim());
         }
@@ -219,14 +283,15 @@ internal static class ScreenText
     // ------------------------------------------------------------------ UI Automation (UIAutomationCore.dll, já no Windows)
     // Somente os métodos usados; os anteriores ocupam seus lugares na tabela da interface (ordem do UIAutomationClient.h).
     private const int TreeScopeSubtree = 7, TextPatternId = 10014, ValuePatternId = 10002;
-    private const int ControlTypeProperty = 30003, IsTextPatternAvailableProperty = 30040, EditControl = 50004, DocumentControl = 50030;
+    private const int ControlTypeProperty = 30003, EditControl = 50004, DocumentControl = 50030;
 
     [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")] private class CUIAutomation { }
 
     [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IUIAutomation
     {
-        void CompareElements(); void CompareRuntimeIds(); void GetRootElement();
+        [return: MarshalAs(UnmanagedType.Bool)] bool CompareElements(IUIAutomationElement first, IUIAutomationElement second);
+        void CompareRuntimeIds(); void GetRootElement();
         IUIAutomationElement ElementFromHandle(IntPtr hwnd);
         void ElementFromPoint(); void GetFocusedElement(); void GetRootElementBuildCache(); void ElementFromHandleBuildCache();
         void ElementFromPointBuildCache(); void GetFocusedElementBuildCache(); void CreateTreeWalker();
@@ -298,6 +363,7 @@ internal static class ScreenText
         public int CaretLeft, CaretTop, CaretRight, CaretBottom;
     }
 
+    [DllImport("user32.dll")] private static extern bool IsChild(nint parent, nint child);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("ole32.dll", CharSet = CharSet.Unicode)] private static extern int CLSIDFromProgID(string progId, out Guid clsid);

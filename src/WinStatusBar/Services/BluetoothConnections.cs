@@ -7,8 +7,8 @@ internal static class BluetoothConnections
 {
     internal const string ConnectedProperty = "System.Devices.Aep.IsConnected";
 
-    internal static bool IsConnected(DeviceInformation device) =>
-        device.Properties.TryGetValue(ConnectedProperty, out var value) && value is true;
+    internal static bool? IsConnected(DeviceInformation device) =>
+        device.Properties.TryGetValue(ConnectedProperty, out var value) && value is bool connected ? connected : null;
 
     internal static DeviceWatcher CreateWatcher(bool includeUnpaired)
     {

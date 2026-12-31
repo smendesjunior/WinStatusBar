@@ -87,7 +87,11 @@ public sealed partial class BarWindow
     {
         if (DestinationKey() == "auto")
         {
-            if (_conv is { AutoReason: not null } conv) return new(conv.Target, conv.Model, conv.Effort);
+            if (_conv is { AutoReason: not null } conv)
+            {
+                if (RouteBlocked(conv.Target)) throw new InvalidOperationException(RouteBlockedNote(conv.Target));
+                return new(conv.Target, conv.Model, conv.Effort);
+            }
             bool desktop = action.Agent != null;
             string request = action.Group + " · " + action.Name + (desktop ? " · usar ferramentas do computador" : " · transformar texto e retornar dados estruturados");
             var route = await ChooseDestinationAsync(request, ct, new(desktop ? target.Files.Length : 0, desktop, false));
@@ -95,8 +99,9 @@ public sealed partial class BarWindow
             return new(route.Target, route.Model, route.Effort);
         }
         T t = CurrentTarget();
-        var catalog = await CatalogFor(t);
-        var (model, effort) = Effective(t, catalog);
+        var selected = Preferred(t);
+        var catalog = await CatalogFor(t, ct: ct);
+        var (model, effort) = Effective(t, catalog, selected);
         return new(t, model, effort);
     }
 
@@ -105,7 +110,11 @@ public sealed partial class BarWindow
         if (_running || _submitting != null || _closing) return;
         if (ActionBlocked(action) is { } reason) { SetNote(reason); return; }
         _commandCts?.Cancel();
-        var cts = _commandCts = new CancellationTokenSource();
+        var cts = _commandCts = _edits.StartCommand(action.Writes || action.Agent != null);
+        var profile = CurrentProfile();
+        _commandProfile = profile;
+        _commandDestination = DestinationKey();
+        _commandDesktop = action.Agent != null;
         var ct = cts.Token;
         _running = true;
         _interrupted = false;
@@ -133,7 +142,9 @@ public sealed partial class BarWindow
             TurnAgent? turn = ai ? await ActionModelAsync(target, action, ct) : null;
             ct.ThrowIfCancellationRequested();
             if (ActionBlocked(action) is { } block) throw new InvalidOperationException(block);
-            if (turn != null && dest != DestinationKey()) throw new InvalidOperationException("A IA mudou. Escolha a ação novamente.");
+            if (_commandCts != cts || _closing) return;
+            if (turn != null && (dest != DestinationKey() || profile != CurrentProfile())) throw new InvalidOperationException("A IA mudou. Escolha a ação novamente.");
+            if (dest == "auto" && turn is { } route && RouteBlocked(route.Target)) throw new InvalidOperationException(RouteBlockedNote(route.Target));
             var api = turn?.Target == T.Api ? ApiConfig() : null;
             if (turn is { } plan)
             {
@@ -143,11 +154,15 @@ public sealed partial class BarWindow
             else label += " · Local";
             answer.SetPhase(action.Name);
             SetNote(label);
-            using var desktop = new DesktopControlClient(() => _settings.Current.ContextActionsEnabled && _allowEdits,
+            using var desktop = new DesktopControlClient(() => !ct.IsCancellationRequested && _settings.Current.ContextActionsEnabled && _allowEdits,
                 token => ConfirmDesktopElevationAsync(token));
             async Task<string> Call(string prompt, AgentPrompt.Options options, CancellationToken token)
             {
                 if (turn is not { } agent) throw new InvalidOperationException("IA não configurada para esta ação.");
+                ct.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
+                if (profile != CurrentProfile()) throw new OperationCanceledException(ct);
+                if (dest == "auto" && RouteBlocked(agent.Target)) throw new InvalidOperationException("Destino com cota esgotada.");
                 activityRun ??= BeginActivity(activityId, agent.Target, agent.Model, action: true);
                 if (activityRun != null)
                     options = options with { OnAntigravityConversation = id => _hub.ApiActivity.AttachAntigravity(activityId, activityRun, id) };
@@ -175,20 +190,30 @@ public sealed partial class BarWindow
                 if (action.Run is not null) return await action.Run(run);
                 // Ações com ferramentas seguem o executor da barra sem abrir uma segunda conversa com o histórico original.
                 var files = ActionCatalog.FilesOnly(action) || action.Group is "PowerPoint" or ActionCatalog.Personal ? target.Files : [];
+                var scope = new DesktopQuickScope(action, target);
+                async Task<DesktopActionResult> ExecuteScoped(DesktopActionRequest request, CancellationToken cancellation)
+                {
+                    var bound = scope.Bind(request);
+                    await RecheckAsync(target, action, cancellation);
+                    cancellation.ThrowIfCancellationRequested();
+                    return await desktop.ExecuteAsync(scope.Bind(bound), cancellation);
+                }
                 var options = isolated with
                 {
                     Attachments = files, AllowEdits = true,
                     WorkDir = files.Length == 0 ? null : Directory.Exists(files[0]) ? files[0] : Path.GetDirectoryName(files[0]),
-                    Desktop = desktop.ExecuteAsync, CodexRequest = HandleCodexRequestAsync,
+                    Desktop = ExecuteScoped,
+                    CodexRequest = (method, args, token) => HandleCodexRequestAsync(method, args, token, ct, editable: true),
                     LocalInput = new(action.Agent! + "\n" + input, files, null)
                     {
+                        QuickScope = scope,
                         Window = ActionCatalog.FilesOnly(action) ? 0 : target.Window.ToInt64(),
                         WindowPid = ActionCatalog.FilesOnly(action) ? 0 : target.Pid
                     }
                 };
                 return await Call(ActionCatalog.AgentRequest(action, target, input), options, ct);
             }, ct);
-            if (_commandCts != cts || _currentAnswer != answer) return;
+            if (_closing || _commandCts != cts || _currentAnswer != answer) return;
             answer.ActionResult(label, result);
             if (_panelInput != null && input.Length > 0 && input == _panelInput.Text.Trim()) _panelInput.Text = "";
             SetNote(null);
@@ -196,9 +221,10 @@ public sealed partial class BarWindow
         catch (Exception ex)
         {
             failure = ex;
-            if (_currentAnswer == answer)
+            if (!_closing && _commandCts == cts && _currentAnswer == answer)
             {
-                answer.ActionResult(label, ct.IsCancellationRequested || ex is OperationCanceledException ? "Ação interrompida." : "Não foi possível concluir. " + ex.Message);
+                answer.ActionResult(label, ex is PartialActionException ? ex.Message :
+                    ct.IsCancellationRequested || ex is OperationCanceledException ? "Ação interrompida." : "Não foi possível concluir. " + ex.Message);
                 SetNote(null);
             }
         }
@@ -206,7 +232,7 @@ public sealed partial class BarWindow
         {
             if (activityRun != null)
                 _hub.ApiActivity.End(activityId, activityRun, ct.IsCancellationRequested || failure is OperationCanceledException, failure?.Message);
-            if (_commandCts == cts)
+            if (!_closing && _commandCts == cts)
             {
                 _commandCts = null;
                 _running = false;

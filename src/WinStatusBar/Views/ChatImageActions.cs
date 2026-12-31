@@ -1,4 +1,3 @@
-﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -6,37 +5,131 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Media.Core;
 using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
+using Windows.System;
+using WinStatusBar.Core.Ai;
 
 namespace WinStatusBar.Views;
 
-/// <summary>
-/// Imagens no chat da barra (todas as IAs): clique amplia numa janela de visualização com zoom; botão direito copia,
-/// salva, abre no visualizador do Windows ou mostra o arquivo na pasta.
-/// </summary>
+/// <summary>O Markdown nunca fornece um caminho ao visualizador, ao seletor ou à área de transferência.</summary>
 internal static class ChatImageActions
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(60) };
+    private static readonly SemaphoreSlim Decoders = new(2);
 
-    public static void Attach(FrameworkElement target, Uri uri, string alt, bool openOnTap = true)
+    public static FrameworkElement ImageBlock(string url, string alt)
     {
+        var frame = new Border { CornerRadius = new CornerRadius(10), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 4) };
+        string caption = alt.Length > 0 ? alt + " · " : "";
+        bool local = ChatMedia.IsReference(url), legacy = ChatMedia.IsLegacy(url);
+        CancellationTokenSource? pending = null;
+        frame.Unloaded += (_, _) => pending?.Cancel();
+
+        async Task LoadAsync(Uri? remote)
+        {
+            if (pending != null) return;
+            using var cancel = pending = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            frame.Child = new TextBlock { Text = "Carregando imagem…" };
+            try
+            {
+                await Decoders.WaitAsync(cancel.Token);
+                try
+                {
+                    var media = remote != null ? await ChatMedia.DownloadAsync(remote, cancel.Token)
+                        : legacy ? await ChatMedia.OpenLegacyAsync(url, false, cancel.Token)
+                        : await ChatMedia.OpenAsync(url, false, cancel.Token);
+                    var image = new Image
+                    {
+                        Source = await BitmapAsync(media, true, cancel.Token), Stretch = Stretch.Uniform, MaxHeight = 260,
+                        HorizontalAlignment = HorizontalAlignment.Left
+                    };
+                    cancel.Token.ThrowIfCancellationRequested();
+                    frame.Child = image;
+                    // Imagens locais são verificadas novamente em cada ação. A miniatura não retém o original.
+                    if (local) Attach(frame, () => ChatMedia.OpenAsync(url, false, default), alt, true);
+                    else Attach(frame, () => Task.FromResult(media), alt, false);
+                }
+                finally { Decoders.Release(); }
+            }
+            catch (Exception ex)
+            {
+                frame.Child = new TextBlock { Text = caption + (local || legacy ? "Imagem indisponível neste PC." : "Não foi possível carregar a imagem."), TextWrapping = TextWrapping.Wrap };
+                App.Log("Imagem do chat: " + ex.GetType().Name);
+            }
+            finally { pending = null; }
+        }
+
+        if (local)
+        {
+            frame.Loaded += async (_, _) => { if (frame.Child is not Image) await LoadAsync(null); };
+        }
+        else if (legacy)
+        {
+            var load = new Button { Content = "Carregar cópia local de " + Path.GetFileName(new Uri(url).LocalPath) };
+            ToolTipService.SetToolTip(load, "Este histórico antigo não permite confirmar se a cópia local ainda é a original.");
+            load.Click += async (_, _) => await LoadAsync(null);
+            frame.Child = load;
+        }
+        else if (Uri.TryCreate(url, UriKind.Absolute, out var remote) && remote.Scheme == "https" &&
+            remote.UserInfo.Length == 0 && !remote.IsLoopback && remote.IsDefaultPort && remote.HostNameType == UriHostNameType.Dns)
+        {
+            var load = new Button { Content = "Carregar imagem de " + remote.IdnHost };
+            ToolTipService.SetToolTip(load, caption + "O site receberá uma solicitação ao clicar.");
+            load.Click += async (_, _) => await LoadAsync(remote);
+            frame.Child = load;
+        }
+        else frame.Child = new TextBlock { Text = caption + "Imagem indisponível.", TextWrapping = TextWrapping.Wrap };
+        return frame;
+    }
+
+    private static async Task<BitmapImage> BitmapAsync(ChatMedia media, bool thumbnail, CancellationToken ct)
+    {
+        var bitmap = new BitmapImage { AutoPlay = false };
+        if (thumbnail && media.Width >= media.Height && media.Width > 720) bitmap.DecodePixelWidth = 720;
+        else if (thumbnail && media.Height > 520) bitmap.DecodePixelHeight = 520;
+        using var input = new MemoryStream(media.Data, writable: false);
+        using var stream = input.AsRandomAccessStream();
+        await bitmap.SetSourceAsync(stream).AsTask(ct);
+        return bitmap;
+    }
+
+    private static void Attach(FrameworkElement target, Func<Task<ChatMedia>> read, string alt, bool local, bool openOnTap = true)
+    {
+        async Task EnlargeAsync() => await ShowViewerAsync(await read(), alt, read, local);
         if (openOnTap)
         {
-            target.Tapped += (_, e) => { e.Handled = true; ShowViewer(uri, alt); };
+            target.Tapped += async (_, e) =>
+            {
+                e.Handled = true;
+                try { await EnlargeAsync(); }
+                catch (Exception ex) { App.Log("Abrir imagem: " + ex.GetType().Name); }
+            };
             target.PointerEntered += (s, _) => { if (s is UIElement u) SetHand(u, true); };
             target.PointerExited += (s, _) => { if (s is UIElement u) SetHand(u, false); };
             ToolTipService.SetToolTip(target, (alt.Length > 0 ? alt + "\n" : "") + "Clique para ampliar · botão direito para copiar ou salvar");
         }
 
         var menu = new MenuFlyout();
-        Add(menu, "", "Copiar imagem", () => CopyAsync(uri));
-        Add(menu, "", "Salvar como…", () => SaveAsAsync(uri));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        Add(menu, "", "Ampliar", () => { ShowViewer(uri, alt); return Task.CompletedTask; });
-        Add(menu, "", "Abrir no visualizador do Windows", () => OpenExternalAsync(uri));
-        if (uri.IsFile) Add(menu, "", "Mostrar na pasta", () => { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + uri.LocalPath + "\"") { UseShellExecute = true })?.Dispose(); return Task.CompletedTask; });
+        Add(menu, "", "Copiar imagem", async () => await CopyAsync(await read()));
+        Add(menu, "", "Salvar como…", async () => await SaveAsAsync(await read()));
+        if (openOnTap) Add(menu, "", "Ampliar", EnlargeAsync);
+        if (local)
+        {
+            Add(menu, "", "Abrir com…", async () =>
+            {
+                var file = await StorageFile.GetFileFromPathAsync((await read()).LocalPath!);
+                await Launcher.LaunchFileAsync(file, new LauncherOptions { DisplayApplicationPicker = true });
+            });
+            Add(menu, "", "Mostrar na pasta", async () =>
+            {
+                var file = await StorageFile.GetFileFromPathAsync((await read()).LocalPath!);
+                var options = new FolderLauncherOptions();
+                options.ItemsToSelect.Add(file);
+                await Launcher.LaunchFolderAsync(await file.GetParentAsync(), options);
+            });
+        }
         target.ContextFlyout = menu;
     }
 
@@ -58,61 +151,77 @@ internal static class ChatImageActions
         catch { }
     }
 
-    /// <summary>Arquivo local da imagem (baixa para a pasta temporária quando o endereço é remoto).</summary>
-    private static async Task<string> LocalFileAsync(Uri uri)
+    private static async Task CopyAsync(ChatMedia media)
     {
-        if (uri.IsFile) return uri.LocalPath;
-        string ext = Path.GetExtension(uri.AbsolutePath) is { Length: > 1 and < 6 } e ? e : ".png";
-        DeleteOldDownloads();
-        string path = Path.Combine(Path.GetTempPath(), "wsb-imagem-" + Guid.NewGuid().ToString("N")[..8] + ext);
-        await File.WriteAllBytesAsync(path, await Http.GetByteArrayAsync(uri));
-        return path;
-    }
-
-    /// <summary>
-    /// Cada Copiar, Salvar ou Abrir de uma imagem remota baixa uma cópia para a pasta temporária e nada a apagava.
-    /// Antes de baixar outra, somem as cópias com mais de um dia (as recentes podem estar abertas ou na área de transferência).
-    /// </summary>
-    private static void DeleteOldDownloads()
-    {
-        try
-        {
-            var limit = DateTime.UtcNow.AddDays(-1);
-            foreach (var old in Directory.EnumerateFiles(Path.GetTempPath(), "wsb-imagem-*"))
-                try { if (File.GetLastWriteTimeUtc(old) < limit) File.Delete(old); } catch { }
-        }
-        catch { }
-    }
-
-    private static async Task CopyAsync(Uri uri)
-    {
-        var file = await StorageFile.GetFileFromPathAsync(await LocalFileAsync(uri));
+        using var input = new MemoryStream(media.Data, writable: false);
+        using var stream = input.AsRandomAccessStream();
         var data = new DataPackage();
-        data.SetBitmap(RandomAccessStreamReference.CreateFromFile(file));
-        data.SetStorageItems([file]);
+        data.SetBitmap(RandomAccessStreamReference.CreateFromStream(stream));
+        if (media.LocalPath != null) data.SetStorageItems([await StorageFile.GetFileFromPathAsync(media.LocalPath)]);
         Clipboard.SetContent(data);
         Clipboard.Flush();
     }
 
-    private static async Task SaveAsAsync(Uri uri)
+    private static async Task SaveAsAsync(ChatMedia media)
     {
-        string source = await LocalFileAsync(uri);
-        string ext = Path.GetExtension(source) is { Length: > 1 } x ? x : ".png";
-        var picker = new FileSavePicker { SuggestedFileName = Path.GetFileNameWithoutExtension(source), SuggestedStartLocation = PickerLocationId.PicturesLibrary };
-        picker.FileTypeChoices.Add("Imagem", [ext]);
+        var picker = new FileSavePicker
+        {
+            SuggestedFileName = media.IsVideo ? "Vídeo" : "Imagem",
+            SuggestedStartLocation = media.IsVideo ? PickerLocationId.VideosLibrary : PickerLocationId.PicturesLibrary
+        };
+        picker.FileTypeChoices.Add(media.IsVideo ? "Vídeo" : "Imagem", [media.Extension]);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, GetForegroundWindow());
         var target = await picker.PickSaveFileAsync();
-        if (target is null) return;
-        await FileIO.WriteBytesAsync(target, await File.ReadAllBytesAsync(source));
+        if (target is null || !target.FileType.Equals(media.Extension, StringComparison.OrdinalIgnoreCase)) return;
+        await FileIO.WriteBytesAsync(target, media.Data);
     }
 
-    private static async Task OpenExternalAsync(Uri uri)
-        => Process.Start(new ProcessStartInfo(await LocalFileAsync(uri)) { UseShellExecute = true })?.Dispose();
+    public static FrameworkElement VideoLink(string url, string label)
+    {
+        bool legacy = ChatMedia.IsLegacy(url, video: true);
+        var show = new Button { Content = (legacy ? "Reproduzir cópia local de " : "Reproduzir ") + label };
+        if (legacy) ToolTipService.SetToolTip(show, "Este histórico antigo não permite confirmar se a cópia local ainda é a original.");
+        show.Click += async (_, _) =>
+        {
+            show.IsEnabled = false;
+            try
+            {
+                var media = legacy ? await ChatMedia.OpenLegacyAsync(url, true, default) : await ChatMedia.OpenAsync(url, true, default);
+                var stream = new MemoryStream(media.Data, writable: false).AsRandomAccessStream();
+                string mime = media.Extension switch { ".mov" => "video/quicktime", ".webm" => "video/webm", _ => "video/mp4" };
+                var player = new MediaPlayerElement { AreTransportControlsEnabled = true, AutoPlay = true };
+                var save = new Button { Content = "Salvar vídeo como…", Margin = new Thickness(8) };
+                save.Click += async (_, _) =>
+                {
+                    try { await SaveAsAsync(media); }
+                    catch (Exception ex) { App.Log("Salvar vídeo: " + ex.GetType().Name); }
+                };
+                var grid = new Grid();
+                grid.RowDefinitions.Add(new RowDefinition());
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetRow(save, 1);
+                grid.Children.Add(player);
+                grid.Children.Add(save);
+                var window = new Window { Title = label, Content = grid };
+                var source = MediaSource.CreateFromStream(stream, mime);
+                window.Closed += (_, _) => { player.Source = null; source.Dispose(); stream.Dispose(); };
+                player.Source = source;
+                window.Activate();
+            }
+            catch (Exception ex)
+            {
+                show.Content = "Vídeo indisponível neste PC.";
+                App.Log("Abrir vídeo: " + ex.GetType().Name);
+            }
+            finally { show.IsEnabled = true; }
+        };
+        return show;
+    }
 
     /// <summary>Janela de visualização: imagem ajustada à tela, zoom com a roda do mouse/pinça, Esc ou clique fora fecha.</summary>
-    private static void ShowViewer(Uri uri, string alt)
+    private static async Task ShowViewerAsync(ChatMedia media, string alt, Func<Task<ChatMedia>> read, bool local)
     {
-        var image = new Image { Source = new BitmapImage(uri), Stretch = Stretch.Uniform };
+        var image = new Image { Source = await BitmapAsync(media, false, default), Stretch = Stretch.Uniform };
         var scroller = new ScrollViewer
         {
             Padding = new Thickness(0, 0, Panels.PanelKit.ScrollBarSpace, Panels.PanelKit.ScrollBarSpace),
@@ -131,7 +240,7 @@ internal static class ChatImageActions
         scroller.SizeChanged += (_, _) => Fit();
         scroller.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape) window.Close(); };
         scroller.DoubleTapped += (_, _) => scroller.ChangeView(null, null, scroller.ZoomFactor > 1.01f ? 1f : 2f);
-        Attach(image, uri, alt, openOnTap: false); // o mesmo menu (copiar/salvar) dentro da visualização
+        Attach(image, read, alt, local, openOnTap: false); // o mesmo menu (copiar/salvar) dentro da visualização
         try
         {
             var area = Microsoft.UI.Windowing.DisplayArea.Primary.WorkArea;

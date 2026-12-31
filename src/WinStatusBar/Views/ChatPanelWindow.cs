@@ -15,6 +15,7 @@ using WinStatusBar.Clip;
 using WinStatusBar.Core.Clip;
 using WinStatusBar.Core.QuickActions;
 using WinStatusBar.Services;
+using WinStatusBar.Interop;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Views;
@@ -25,6 +26,9 @@ internal sealed class ChatPanelWindow : Window
     private readonly FrameworkElement _body;
     private readonly FrameworkElement _composer;
     private readonly Grid _root;
+    private readonly ScrollViewer _viewport;
+    private readonly PanelOpening _opening = new();
+    public int OpeningToken => _opening.Token;
     private readonly double _width;
     private MonitorInfo? _monitor;
     private bool _center, _resizing, _disposing, _dragging;
@@ -34,11 +38,12 @@ internal sealed class ChatPanelWindow : Window
     private bool _preparingLayout;
     public bool IsOpen { get; private set; }
     public Func<bool>? IsSending { get; init; }
-    public bool HasInputFocus => IsOpen && !_cloaked && GetForegroundWindow() == _hwnd;
+    public bool HasInputFocus => IsOpen && !_disposing && !_cloaked && !_nativeHidden &&
+        GetForegroundWindow() == _hwnd && IsWindowVisible(_hwnd);
     public event Action? Opened;
     public event Action? Hidden;
 
-    private readonly Func<double> _desiredHeight;
+    private readonly Func<(double Natural, double Fixed)> _desiredHeight;
     private readonly Border _frame;
     private readonly IntPtr _hwnd;
     private readonly ClipShelfShadow _shadow;
@@ -123,7 +128,7 @@ internal sealed class ChatPanelWindow : Window
             _shape = (bounds.Width, bounds.Height, radius);
             _shadow.ApplyRegion(bounds.Width, bounds.Height, radius);
         }
-        _shadow.Position(bounds.X, bounds.Y, bounds.Width, bounds.Height, radius, dpi, show: !_cloaked);
+        _shadow.Position(bounds.X, bounds.Y, bounds.Width, bounds.Height, radius, dpi, show: !_cloaked && !_nativeHidden);
     }
 
     /// <summary>Depois de cada aplicação de tema: o conteúdo do chat atualiza as cores próprias sem ser recriado.</summary>
@@ -136,12 +141,18 @@ internal sealed class ChatPanelWindow : Window
     /// Altura natural do conteúdo (DIPs), somada pelas partes. Não usar body.DesiredSize: o WinUI limita esse valor
     /// à altura atual da janela, e o painel nunca cresceria além do tamanho em que abriu (o campo ficava cortado).
     /// </param>
-    public ChatPanelWindow(FrameworkElement body, FrameworkElement dragHandle, FrameworkElement composer, double width, Func<double> desiredHeight)
+    public ChatPanelWindow(FrameworkElement body, FrameworkElement dragHandle, FrameworkElement composer, double width, Func<(double Natural, double Fixed)> desiredHeight)
     {
         Title = "Conversa · WinStatusBar";
         _body = body; _composer = composer; _width = width; _desiredHeight = desiredHeight;
         body.VerticalAlignment = VerticalAlignment.Top;
-        _frame = new Border { CornerRadius = new CornerRadius(FrameRadius), Child = body };
+        _viewport = new ScrollViewer
+        {
+            Content = body, HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
+            HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
+        _frame = new Border { CornerRadius = new CornerRadius(FrameRadius), Child = _viewport };
         _root = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         _root.Children.Add(_frame); Content = _root;
         ElementCompositionPreview.SetIsTranslationEnabled(body, true);
@@ -178,6 +189,7 @@ internal sealed class ChatPanelWindow : Window
         Closed += (_, _) =>
         {
             _disposing = true;
+            _opening.End();
             RemoveWindowSubclass(hwnd, FrameProc, 1);
             _shadow.Dispose();
             _acrylic?.Dispose();
@@ -190,12 +202,12 @@ internal sealed class ChatPanelWindow : Window
             if (e.WindowActivationState != WindowActivationState.Deactivated || !IsOpen || _disposing || IsSending?.Invoke() == true) return;
             // A inicialização da IA (ex.: Qira) e as ferramentas podem ativar outra janela.
             // Não feche ao perder foco durante o envio nem aplique um evento de uma abertura anterior.
-            int opening = _showToken;
+            int opening = OpeningToken;
             // Aguarda a troca de foco para identificar a nova janela. Menus e diálogos
             // pertencentes ao chat continuam funcionando sem fechar o painel por engano.
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (!IsOpen || _disposing || opening != _showToken || IsSending?.Invoke() == true) return;
+                if (!IsOpen || _disposing || !_opening.Current(opening) || IsSending?.Invoke() == true) return;
                 var foreground = GetForegroundWindow();
                 if (foreground == hwnd || (foreground != IntPtr.Zero && GetAncestor(foreground, 3 /* GA_ROOTOWNER */) == hwnd)) return;
                 Hide();
@@ -214,8 +226,8 @@ internal sealed class ChatPanelWindow : Window
         // A janela existe desde já, oculta do compositor (DWM cloak), e o WinUI a desenha em segundo plano.
         // Esconder a janela (Hide) descartava o desenho; ao reabrir o Windows mostrava 1 quadro preto e o fundo
         // vazio por ~30–100 ms antes do conteúdo. Oculta assim, ela não recebe cliques nem aparece no Alt+Tab.
-        Cloak(true);
-        AppWindow.Show(false);
+        Conceal();
+        if (!_nativeHidden) AppWindow.Show(false);
         // Não medir/redimensionar dentro de SizeChanged: Measure com altura infinita
         // invalida o layout que acabou de ser calculado e pode impedir o primeiro frame.
     }
@@ -326,44 +338,46 @@ internal sealed class ChatPanelWindow : Window
         ApplyTheme();
         bool resized = PrepareLayout();
         var fg = GetForegroundWindow();
-        if (fg != _hwnd && fg != IntPtr.Zero) _returnFocusTo = fg;
+        _returnFocusTo = fg == _hwnd ? default : WindowOwner.Read(fg);
         _root.IsHitTestVisible = true;
-        IsOpen = true; Activate();
-        int token = ++_showToken;
+        int token = _opening.Begin();
+        IsOpen = true;
+        if (!_nativeHidden) Activate();
         if (!_cloaked || (!firstTime && !resized && ContentReady()))
         {
-            // Já desenhado no tamanho certo: aparece no mesmo quadro.
             Reveal(token, elapsed);
+            return;
         }
-        else
+
+        // A abertura detém tanto a assinatura estática quanto o timer. Nenhum outro frame é
+        // necessário para removê-los se o usuário fechar ou reabrir durante a preparação.
+        int frames = 0;
+        void OnRendering(object? sender, object e)
         {
-            // Primeira abertura ou tamanho novo: espera o WinUI desenhar o novo layout (2 quadros + 60 ms) antes de mostrar.
-            int frames = 0;
-            void OnRendering(object? sender, object e)
-            {
-                if (token != _showToken || !IsOpen || !_cloaked || _disposing) { Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering; return; }
-                if (!ContentReady()) { frames = 0; return; }
-                if (++frames < 2) return;
-                Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering;
-                Reveal(token, elapsed);
-            }
-            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnRendering;
-            var fallback = DispatcherQueue.CreateTimer();
-            fallback.Interval = TimeSpan.FromMilliseconds(100); fallback.IsRepeating = true;
-            fallback.Tick += (_, _) =>
-            {
-                if (token != _showToken || !IsOpen || !_cloaked || _disposing) { fallback.Stop(); return; }
-                if (!ContentReady()) PrepareLayout();
-                if (ContentReady()) { fallback.Stop(); Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnRendering; Reveal(token, elapsed); }
-            };
-            fallback.Start();
+            if (!_opening.Current(token) || _disposing) return;
+            if (!ContentReady()) { frames = 0; return; }
+            if (++frames >= 2) Reveal(token, elapsed);
         }
+        var fallback = DispatcherQueue.CreateTimer();
+        fallback.Interval = TimeSpan.FromMilliseconds(100);
+        fallback.IsRepeating = true;
+        fallback.Tick += (_, _) =>
+        {
+            if (!_opening.Current(token) || _disposing) return;
+            if (!PanelOpening.CanReveal(ContentReady(), elapsed.ElapsedMilliseconds)) PrepareLayout();
+            if (PanelOpening.CanReveal(ContentReady(), elapsed.ElapsedMilliseconds)) Reveal(token, elapsed);
+        };
+        _opening.Cleanup = () =>
+        {
+            fallback.Stop();
+            CompositionTarget.Rendering -= OnRendering;
+        };
+        CompositionTarget.Rendering += OnRendering;
+        fallback.Start();
     }
 
-    private IntPtr _returnFocusTo;
-
-    private int _showToken;
-    private bool _cloaked;
+    private WindowOwner _returnFocusTo;
+    private bool _cloaked, _nativeHidden;
 
     private bool PrepareLayout()
     {
@@ -373,7 +387,8 @@ internal sealed class ChatPanelWindow : Window
         {
             // Mede a altura natural antes de consultar DesiredSize. O tamanho antigo da janela
             // deixava a linha Star ocupar o espaço e empurrava o compositor para fora do viewport.
-            _body.Measure(new Windows.Foundation.Size(_width, double.PositiveInfinity));
+            double available = _monitor.Work.Width / Math.Max(1, _monitor.Dpi / 96d) - FrameExtra;
+            _body.Measure(new Windows.Foundation.Size(Math.Clamp(available, 1, _width), double.PositiveInfinity));
             bool resized = ResizeToContent();
             double scale = _root.XamlRoot?.RasterizationScale ?? _monitor.Dpi / 96.0;
             var size = AppWindow.ClientSize;
@@ -389,47 +404,101 @@ internal sealed class ChatPanelWindow : Window
     private bool ContentReady()
     {
         if (_composer.ActualHeight < 1 || _composer.ActualWidth < 1 || _root.ActualHeight < 1) return false;
-        var position = _composer.TransformToVisual(_root).TransformPoint(new Windows.Foundation.Point());
-        return position.Y >= 0 && position.Y + _composer.ActualHeight <= _root.ActualHeight + 2;
+        if (_viewport.VerticalScrollMode == ScrollMode.Enabled) return true;
+        try
+        {
+            var position = _composer.TransformToVisual(_root).TransformPoint(new Windows.Foundation.Point());
+            return position.Y >= 0 && position.Y + _composer.ActualHeight <= _root.ActualHeight + 2;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) { return false; }
     }
 
     private void Reveal(int token, System.Diagnostics.Stopwatch elapsed)
     {
-        if (token != _showToken || !IsOpen || _disposing || (_cloaked && !ContentReady())) return;
+        if (_disposing || !IsOpen || !_opening.TryReveal(token)) return;
         Animate(opening: true);
-        Cloak(false);
+        if (!MakeVisible())
+        {
+            App.Log("Chat: o Windows não confirmou a exibição. Tente abrir novamente.");
+            Hide();
+            return;
+        }
         SyncFrame();
         Activate();
         WinStatusBar.Clip.Native.ForceForeground(_hwnd);
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (IsOpen && !_cloaked && GetForegroundWindow() == _hwnd) Opened?.Invoke();
+            if (_opening.Current(token) && HasInputFocus && ReadCloak() is null or 0) Opened?.Invoke();
         });
         App.Log($"Chat: abertura pronta em {elapsed.ElapsedMilliseconds} ms · compositor {_composer.ActualWidth:0}x{_composer.ActualHeight:0} · janela {_root.ActualWidth:0}x{_root.ActualHeight:0}");
     }
 
-    public bool FocusInput(TextBox input)
+    public bool FocusInput(TextBox input, int token)
     {
         // A logical XAML focus while cloaked/inactive does not start the text caret.
-        if (!IsOpen || _cloaked || GetForegroundWindow() != _hwnd) return false;
+        if (!_opening.Current(token) || !HasInputFocus) return false;
         var island = _root.XamlRoot.ContentIsland;
         var controller = Microsoft.UI.Input.InputFocusController.GetForIsland(island);
         bool hadNativeFocus = controller.HasFocus;
         bool nativeFocus = controller.TrySetFocus() && controller.HasFocus;
+        if (!_opening.Current(token) || !HasInputFocus) return false;
         bool focused = input.Focus(FocusState.Keyboard);
         bool actual = ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), input);
         App.Log($"Chat: foco de entrada confirmado={nativeFocus && focused && actual}, ilhaAntes={hadNativeFocus}, ilhaDepois={controller.HasFocus}, estado={input.FocusState}");
-        return nativeFocus && focused && actual;
+        return nativeFocus && focused && actual && _opening.Current(token) && HasInputFocus;
     }
 
-    private void Cloak(bool on)
+    private int? ReadCloak() =>
+        DwmGetWindowAttribute(_hwnd, 14 /* DWMWA_CLOAKED */, out int mask, sizeof(int)) == 0 ? mask : null;
+
+    private bool SetCloak(bool on)
     {
-        if (_cloaked == on) return;
-        if (on) _shadow.Hide();
         int value = on ? 1 : 0;
-        DwmSetWindowAttribute(_hwnd, 13 /* DWMWA_CLOAK */, ref value, sizeof(int));
-        _cloaked = on;
-        FrameClock.Suspend(_root, on);
+        int result = DwmSetWindowAttribute(_hwnd, 13 /* DWMWA_CLOAK */, ref value, sizeof(int));
+        int? flags = ReadCloak();
+        if (flags.HasValue) _cloaked = flags.Value != 0;
+        else if (result >= 0) _cloaked = on; // o ciclo nativo abaixo ainda é obrigatório sem leitura
+        return WindowLifetime.CloakConfirmed(on, result, flags);
+    }
+
+    private void Conceal()
+    {
+        _shadow.Hide();
+        if (!SetCloak(true))
+        {
+            AppWindow.Hide();
+            _nativeHidden = true;
+        }
+        FrameClock.Suspend(_root, true);
+    }
+
+    private bool MakeVisible()
+    {
+        if ((_cloaked || _nativeHidden) && !SetCloak(false))
+        {
+            // Sem confirmação pelo DWM, recorre ao ciclo nativo e confere o estado antes de dar foco.
+            AppWindow.Hide();
+            _nativeHidden = true;
+        }
+        if (_nativeHidden) AppWindow.Show(false);
+        _nativeHidden = !IsWindowVisible(_hwnd);
+        if (ReadCloak() is int flags) _cloaked = flags != 0;
+        if (_nativeHidden || _cloaked)
+        {
+            AppWindow.Hide();
+            _nativeHidden = true;
+            FrameClock.Suspend(_root, true);
+            return false;
+        }
+        FrameClock.Suspend(_root, false);
+        return true;
+    }
+
+    public void RefreshMonitor(MonitorInfo fallback)
+    {
+        if (_disposing || _monitor is null) return;
+        _monitor = GetMonitors().FirstOrDefault(m => m.Device == _monitor.Device) ?? fallback;
+        if (IsOpen) PrepareLayout();
     }
 
     public void SetConversationVisible(bool visible)
@@ -453,14 +522,29 @@ internal sealed class ChatPanelWindow : Window
             var client = AppWindow.ClientSize;
             int edgeX = Math.Max(0, previous.Width - client.Width);
             int edgeY = Math.Max(0, previous.Height - client.Height);
-            int w = (int)Math.Ceiling((_width + FrameExtra) * scale) + edgeX;
-            double contentHeight = _desiredHeight();
+            var (contentHeight, fixedHeight) = _desiredHeight();
             if (contentHeight < 1) contentHeight = 160;
-            // Cresce com a conversa até 2/3 da área de trabalho; daí em diante só a conversa rola e o campo continua inteiro.
             var work = _monitor.Work;
-            int max = Math.Max(1, work.Height * 2 / 3);
-            int h = Math.Clamp((int)Math.Ceiling((contentHeight + FrameExtra) * scale) + edgeY, 1, max);
-            if (Math.Abs(h - previous.Height) <= 2) h = previous.Height;
+            var (w, h) = PromptPlacement.Size(work.Width, work.Height, scale, _width + FrameExtra,
+                contentHeight + FrameExtra, fixedHeight + FrameExtra, edgeX, edgeY);
+            if (Math.Abs(h - previous.Height) <= 2 && previous.Height <= work.Height && previous.Height >= h)
+                h = previous.Height;
+            // Só quando as partes fixas excedem a tela inteira: rolar também o campo e o cabeçalho.
+            bool scroll = (h - edgeY) / scale < fixedHeight + FrameExtra;
+            if (scroll != (_viewport.VerticalScrollMode == ScrollMode.Enabled))
+            {
+                _viewport.VerticalScrollBarVisibility = scroll ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+                _viewport.VerticalScrollMode = scroll ? ScrollMode.Enabled : ScrollMode.Disabled;
+            }
+            if (scroll && _body.Height != fixedHeight) _body.Height = fixedHeight;
+            else if (!scroll && !double.IsNaN(_body.Height)) _body.Height = double.NaN;
+            bool narrow = (w - edgeX) / scale < FrameExtra + 300;
+            if (narrow != (_viewport.HorizontalScrollMode == ScrollMode.Enabled))
+            {
+                _viewport.HorizontalScrollBarVisibility = narrow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+                _viewport.HorizontalScrollMode = narrow ? ScrollMode.Enabled : ScrollMode.Disabled;
+                _body.MinWidth = narrow ? 300 : 0;
+            }
             // A barra reserva a faixa superior do monitor. Recalcula ao carregar a seleção e ao crescer a conversa.
             var (x, y) = PromptPlacement.Position(work.Left, work.Top, work.Right, work.Bottom, w, h, _center, _dragged);
             var position = AppWindow.Position;
@@ -485,7 +569,7 @@ internal sealed class ChatPanelWindow : Window
         void Complete()
         {
             if (_disposing || !_motion.Complete(generation)) return;
-            if (!opening && !IsOpen) Cloak(true);
+            if (!opening && !IsOpen) Conceal();
         }
         if (!animate || (opening && _cloaked))
         {
@@ -530,15 +614,29 @@ internal sealed class ChatPanelWindow : Window
     {
         if (!IsOpen) return;
         IsOpen = false;
-        _showToken++;
+        _opening.End();
         _root.IsHitTestVisible = false;
-        if (!_cloaked) Animate(opening: false);
+        if (!_cloaked && !_nativeHidden) Animate(opening: false);
         // Devolve o foco para onde estava (fechar com Esc/X); ao clicar fora, o foco já está na outra janela.
-        if (GetForegroundWindow() == _hwnd && _returnFocusTo != IntPtr.Zero && IsWindow(_returnFocusTo))
-            SetForegroundWindow(_returnFocusTo);
+        var target = _returnFocusTo;
+        _returnFocusTo = default;
+        if (target.Handle != 0)
+        {
+            var current = WindowOwner.Read(target.Handle);
+            if (target.CanRestore(_hwnd, GetForegroundWindow(), current)) SetForegroundWindow(target.Handle);
+        }
         Hidden?.Invoke();
     }
-    public void DisposePanel() { _disposing = true; FrameClock.Detach(_root.XamlRoot); Close(); }
+    public void DisposePanel()
+    {
+        _disposing = true;
+        IsOpen = false;
+        _opening.End();
+        _returnFocusTo = default;
+        FrameClock.Detach(_root.XamlRoot);
+        Close();
+    }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
-    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
 }

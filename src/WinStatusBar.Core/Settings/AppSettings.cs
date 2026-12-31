@@ -63,7 +63,6 @@ public sealed class AppSettings
     public bool SpeedTestEnabled { get; set; } = true;
     /// <summary>Religa o hotspot móvel do Windows sempre que ele desligar (no logon e quando o Windows o desliga sozinho).</summary>
     public bool KeepHotspotOn { get; set; }
-    public bool RestoreHotspotIdleTimeout { get; set; }
     /// <summary>Botões de atalho à direita da barra.</summary>
     public bool ShortcutClipboard { get; set; } = true;
     public bool ShortcutTaskManager { get; set; } = true;
@@ -118,6 +117,8 @@ public sealed class AppSettings
     public string CommandClaudeVoiceHotkey { get; set; } = string.Empty;
     /// <summary>Guarda as conversas da barra de comando neste PC (histórico universal).</summary>
     public bool CommandSaveHistory { get; set; } = true;
+    public bool CommandAiHistorySummary { get; set; }
+    public bool CommandAutoAssistants { get; set; } = true;
     /// <summary>Pede respostas organizadas (título, passos, nota) na primeira mensagem de cada conversa.</summary>
     public bool CommandFormatHint { get; set; } = true;
     /// <summary>Conectores do Claude liberados para sempre no chat da barra (regras "mcp__servidor").</summary>
@@ -143,6 +144,7 @@ public sealed class AppSettings
     public string ApiCredentialEndpoint { get; set; } = string.Empty;
     /// <summary>APIs próprias cadastradas (várias). A ativa fica espelhada nos campos Api* acima; cada uma tem a própria chave no Cofre.</summary>
     public List<CustomApi> CustomApis { get; set; } = new();
+    public bool CustomApisMigrated { get; set; }
     public MonitorMode Monitors { get; set; } = MonitorMode.Primary;
     public int MetricsIntervalMs { get; set; } = 1000;
     public int GpuIntervalMs { get; set; } = 2000;
@@ -316,6 +318,12 @@ public sealed class SettingsService
     /// <summary>Preferências restauradas do OneDrive nesta abertura (instalação limpa).</summary>
     public bool RestoredFromCloud { get; private set; }
 
+    /// <summary>A gravação local pode ter sucesso mesmo quando a cópia de segurança falhou ou divergiu.</summary>
+    public string? CloudBackupIssue { get; private set; }
+    private string? _cloudBase;
+    private static string Digest(string json) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
+
     /// <summary>
     /// Instalação limpa sem backup encontrado ainda: o OneDrive pode estar sincronizando (comum logo após formatar).
     /// Enquanto durar a espera, nada é gravado no OneDrive — antes, os padrões eram gravados por cima do backup.
@@ -389,6 +397,7 @@ public sealed class SettingsService
         else
         {
             Current = loaded;
+            _cloudBase = Digest(text!);
             _diskGood = true;
             Current.Normalize();
         }
@@ -550,7 +559,7 @@ public sealed class SettingsService
             {
                 restored.NetworkInterface = null;
                 restored.GpuAdapter = null;
-                return SaveCore(restored, late ? WriteMode.LateRestore : WriteMode.Restore);
+                return SaveCore(restored, late ? WriteMode.LateRestore : WriteMode.Restore, original);
             }
         }
         if (late) SaveCore(null, WriteMode.FinishWait, original: original);
@@ -582,7 +591,7 @@ public sealed class SettingsService
             change?.Invoke(settings);
             settings.Normalize();
             Directory.CreateDirectory(DataDir);
-            if (!settings.SyncSettings) _pendingUntil = null;
+            if (!settings.SyncSettings) { _pendingUntil = null; CloudBackupIssue = null; }
             // Mesmo ao vencer o prazo, a última leitura do observador precisa acontecer antes
             // que uma gravação local substitua a cópia que pode ter acabado de chegar.
             bool waiting = !fromCloud && _pendingUntil is not null;
@@ -610,11 +619,16 @@ public sealed class SettingsService
             if (fromCloud)
             {
                 RestoredFromCloud = true;
+                _cloudBase = Digest(original!);
+                CloudBackupIssue = null;
                 Interlocked.Increment(ref _restoreRevision);
                 _pendingUntil = null;
                 _recoveredWithDefaults = false;
             }
-            else if (settings.SyncSettings && !waiting) SaveCloudCopy(json);
+            else if (settings.SyncSettings && !waiting)
+            {
+                if (!SaveCloudCopy(json)) CloudBackupIssue ??= "Preferências salvas neste PC. Não foi possível atualizar a cópia no OneDrive.";
+            }
             else if (waiting && _pendingUntil <= DateTime.UtcNow)
             {
                 bool finished = CloudSettingsPath is null
@@ -642,14 +656,41 @@ public sealed class SettingsService
         }
     }
 
+    // Identidade aleatória desta instalação, fora do settings.json que é restaurado em outros PCs.
+    // A cópia por instalação conserva também a última versão, mesmo durante um conflito com o arquivo comum.
+    private static void SaveDeviceBackup(string cloud, string json)
+    {
+        string identity = Path.Combine(DataDir, "settings.backup-id");
+        if (!File.Exists(identity)) File.WriteAllText(identity, Guid.NewGuid().ToString("N"));
+        var device = Guid.ParseExact(File.ReadAllText(identity), "N");
+        string dir = Path.Combine(Path.GetDirectoryName(cloud)!, "Preferencias", device.ToString("N"));
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "atual.json");
+        if (File.Exists(path) && File.ReadAllText(path) == json) return;
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, json);
+            if (File.Exists(path)) File.Replace(tmp, path, Path.Combine(dir, "anterior.json"));
+            else File.Move(tmp, path);
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+    }
+
     /// <summary>Cópia no OneDrive (sem segredos: a chave da API fica no Cofre de Credenciais do Windows).</summary>
     private bool SaveCloudCopy(string json, bool createOnly = false, string? original = null)
     {
+        CloudBackupIssue = null;
         try
         {
-            if (CloudSettingsPath is not { } cloud) return false;
+            if (CloudSettingsPath is not { } cloud)
+            {
+                CloudBackupIssue = "Sem OneDrive pessoal. Preferências salvas somente neste PC.";
+                return false;
+            }
             Directory.CreateDirectory(Path.GetDirectoryName(cloud)!);
             if (createOnly && File.Exists(cloud)) return false;
+            SaveDeviceBackup(cloud, json);
             string tmp = cloud + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -662,13 +703,28 @@ public sealed class SettingsService
                         $"{Path.GetFileNameWithoutExtension(cloud)}.copia-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}{Path.GetExtension(cloud)}");
                     File.Replace(tmp, cloud, kept);
                 }
-                else File.Move(tmp, cloud, overwrite: !createOnly);
+                else if (!createOnly && File.Exists(cloud))
+                {
+                    string current = File.ReadAllText(cloud);
+                    if (current != json && Digest(current) != _cloudBase)
+                    {
+                        CloudBackupIssue = "O arquivo comum do OneDrive mudou. A cópia deste PC foi salva separadamente em WinStatusBar\\Preferencias.";
+                        return false;
+                    }
+                    if (current != json) File.Replace(tmp, cloud, cloud + ".anterior");
+                }
+                else File.Move(tmp, cloud);
             }
             finally { if (File.Exists(tmp)) File.Delete(tmp); }
+            _cloudBase = Digest(json);
             _recoveredWithDefaults = false;
             return true;
         }
-        catch { return false; }
+        catch
+        {
+            CloudBackupIssue = "Preferências salvas neste PC. Não foi possível atualizar a cópia no OneDrive.";
+            return false;
+        }
     }
 }
 

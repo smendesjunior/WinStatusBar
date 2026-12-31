@@ -4,7 +4,10 @@ using System.Management;
 namespace WinStatusBar.Core.Metrics;
 
 public sealed record BatterySample(bool? Present, int? Percent, bool? Plugged, bool Charging,
-    bool Saver, TimeSpan? Remaining, int? RateMilliwatts);
+    bool Saver, TimeSpan? Remaining, int? RateMilliwatts)
+{
+    public bool DischargingOnAc { get; init; }
+}
 
 public sealed class BatteryMetricsProvider
 {
@@ -19,18 +22,38 @@ public sealed class BatteryMetricsProvider
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetSystemPowerStatus(out PowerStatus status);
 
+    private long? _previousDischarge;
+
     public BatterySample Sample()
     {
-        if (!GetSystemPowerStatus(out var p)) return new(null, null, null, false, false, null, null);
+        if (!GetSystemPowerStatus(out var p))
+        {
+            _previousDischarge = null;
+            return new(null, null, null, false, false, null, null);
+        }
         // The aggregate report handles machines with more than one battery and supplies nullable values.
         try
         {
             var r = Windows.Devices.Power.Battery.AggregateBattery.GetReport();
-            return Decode(p.Ac, p.Flags, p.Percent, p.Remaining, p.Saver == 1,
+            return Observe(p.Ac, p.Flags, p.Percent, p.Remaining, p.Saver == 1,
                 r.FullChargeCapacityInMilliwattHours, r.RemainingCapacityInMilliwattHours,
-                r.ChargeRateInMilliwatts, null);
+                r.ChargeRateInMilliwatts);
         }
-        catch { return Decode(p.Ac, p.Flags, p.Percent, p.Remaining, p.Saver == 1, null, null, null, null); }
+        catch { return Observe(p.Ac, p.Flags, p.Percent, p.Remaining, p.Saver == 1, null, null, null); }
+    }
+
+    internal BatterySample Observe(byte ac, byte flags, byte percent, uint seconds, bool saver,
+        int? full, int? remaining, int? rate)
+    {
+        var sample = Decode(ac, flags, percent, seconds, saver, full, remaining, rate, null);
+        long now = Environment.TickCount64;
+        bool discharging = sample is { Present: true, Plugged: true, Charging: false, RateMilliwatts: < 0 };
+        bool sustained = discharging && _previousDischarge is long previous && now - previous <= 20_000;
+        _previousDischarge = discharging ? now : null;
+        if (!sustained) return sample;
+        double hours = remaining is > 0 && full is > 0 && remaining <= full
+            ? remaining.Value / -(double)sample.RateMilliwatts!.Value : 0;
+        return sample with { DischargingOnAc = true, Remaining = hours is > 0 and <= 168 ? TimeSpan.FromHours(hours) : null };
     }
 
     internal static BatterySample Decode(byte ac, byte flags, byte percent, uint seconds, bool saver,
@@ -69,10 +92,16 @@ public sealed class BatteryMetricsProvider
     /// <summary>Optional firmware information; each battery remains separate so capacities are never mixed.</summary>
     public static List<(string Label, string Value)> ReadDetails()
     {
-        var rows = new List<(string, string)>();
         var full = ReadWmi("root/WMI", "BatteryFullChargedCapacity");
         var cycles = ReadWmi("root/WMI", "BatteryCycleCount");
         var batteries = ReadWmi("root/WMI", "BatteryStaticData");
+        return BuildDetails(batteries, full, cycles);
+    }
+
+    internal static List<(string Label, string Value)> BuildDetails(List<Dictionary<string, object?>> batteries,
+        List<Dictionary<string, object?>> full, List<Dictionary<string, object?>> cycles)
+    {
+        var rows = new List<(string, string)>();
         int batteryIndex = 0;
         foreach (var b in batteries)
         {
@@ -83,12 +112,13 @@ public sealed class BatteryMetricsProvider
             Add("Modelo", Text(b, "DeviceName"));
             Add("Número de série", Text(b, "SerialNumber"));
             double design = Number(b, "DesignedCapacity");
-            double capacity = full.Where(f => Text(f, "InstanceName") == id).Select(f => Number(f, "FullChargedCapacity")).FirstOrDefault();
+            bool Same(Dictionary<string, object?> row) => id.Length > 0 && Text(row, "InstanceName").Equals(id, StringComparison.OrdinalIgnoreCase);
+            double capacity = full.Where(Same).Select(f => Number(f, "FullChargedCapacity")).FirstOrDefault();
             if (design > 0) Add("Capacidade de projeto", $"{design / 1000:0.00} Wh");
             if (capacity > 0) Add("Capacidade de carga completa", $"{capacity / 1000:0.00} Wh");
             if (capacity > 0 && design > 0) Add("Saúde estimada", $"{Math.Min(100, capacity / design * 100):0}%");
-            double count = cycles.Where(f => Text(f, "InstanceName") == id).Select(f => Number(f, "CycleCount")).FirstOrDefault();
-            if (count > 0) Add("Ciclos de carga", $"{count:0}");
+            if (cycles.FirstOrDefault(Same) is { } counter && uint.TryParse(Text(counter, "CycleCount"), out uint count) && count != uint.MaxValue)
+                Add("Ciclos de carga", $"{count}");
         }
         return rows;
     }

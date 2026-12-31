@@ -24,6 +24,8 @@ public sealed class SettingsRegistry
     {
         if (r.Name is null || !settings.TryGetValue(r.Name, out var setting))
             return new("Configuração requer adaptador: " + r.Name, Success: false, Status: DesktopStatus.Blocked);
+        if (setting is AudioEndpointSetting audio && r.Op == "setting_apply" && r.Value is not null)
+            return await audio.ApplyAsync(r.Value, ct);
         var before = await setting.ReadAsync(ct);
         if (r.Op == "setting_read")
             return new(System.Text.Json.JsonSerializer.Serialize(before), Method: "native/query");

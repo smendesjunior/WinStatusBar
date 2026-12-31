@@ -40,10 +40,14 @@ internal static class CodexBridgeHost
             : app.Hub.ApiActivity.Begin(conversation, key, model.Name, model.Target == AgentPrompt.Target.Qira ? "híbrido" : chosen);
         App.Log($"Codex pediu resposta a {model.Name}.");
         var started = DateTime.UtcNow;
-        AgentPrompt.Result result;
+        AgentPrompt.Result? result = null;
         try { result = await AgentPrompt.RunAsync(model.Target, prompt, chosen, null, null, options, onText, ct); }
         catch (OperationCanceledException) { result = new("", null, "Interrompido"); }
-        if (run is not null) app.Hub.ApiActivity.End(conversation, run, ct.IsCancellationRequested, result.Error);
+        finally
+        {
+            if (run is not null) app.Hub.ApiActivity.End(conversation, run, ct.IsCancellationRequested,
+                result is null ? "Resposta interrompida por falha da IA." : result.Error);
+        }
         App.Log($"Codex recebeu {model.Name} em {(DateTime.UtcNow - started).TotalSeconds:0.0} s{(result.Error is null ? "" : " · " + result.Error)}.");
         return result;
     }

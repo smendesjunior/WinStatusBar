@@ -6,7 +6,7 @@ namespace WinStatusBar.Core.Ai.Codex.ApiResume;
 /// (spec, "Parte 2 › O que muda para você"; "(plano)" onde a spec não fixou o texto).</summary>
 public static class ApiResumeText
 {
-    public static bool ShowSection(bool codexBlocked, bool hasUnfinished) => codexBlocked || hasUnfinished;
+    public static bool ShowSection(bool codexBlocked, bool hasUnfinished, bool hasRecent = false) => codexBlocked || hasUnfinished || hasRecent;
     public static bool ShowParallelChoice(int marked) => marked >= 2;
 
     public static string SectionTitle => LocalizedText.T("Conversas paradas pela cota");
@@ -25,7 +25,12 @@ public static class ApiResumeText
     public static string Stopping => LocalizedText.T("Parando…");
     public static string QuotaBack => LocalizedText.T("Cota do Codex liberada: aguardando você");
 
-    public static string Summary(IReadOnlyList<QuotaStop> stops) => stops.Count switch
+    public static string PartialScan => LocalizedText.T("Busca incompleta. Algumas conversas podem estar ausentes.");
+    public static string Paused => LocalizedText.T("Fila pausada. Ative Continuar pela API para iniciar outra conversa.");
+
+    public static string Summary(IReadOnlyList<QuotaStop> stops, bool partial = false) => partial
+        ? stops.Count == 0 ? PartialScan : PartialScan + " " + Summary(stops)
+        : stops.Count switch
     {
         0 => LocalizedText.T("Nenhuma conversa parou por falta de cota nos últimos 14 dias"),
         1 => LocalizedText.F("1 conversa parou por falta de cota: {0}", stops[0].Title),
@@ -70,8 +75,8 @@ public static class ApiResumeText
         : LocalizedText.F("Gasto: aguardando o painel da OpenAI (desde {0})", Time(startedAt));
 
     public static string FinalSpend(decimal? spend) => spend is { } s
-        ? LocalizedText.F("US$ {0} (pode mudar alguns centavos nos próximos minutos)", Money(s))
-        : LocalizedText.T("US$: o painel da OpenAI ainda não informou o custo (a barra confere de novo até 3 h depois do fim)");
+        ? LocalizedText.F("Total da organização no período, incluindo outros usos e ajustes em até 3 h após o fim · US$ {0}", Money(s))
+        : LocalizedText.T("Custo indisponível. O painel precisa confirmar a organização e os valores em até 3 h após o fim.");
 
     public static string Queue(int position, int total) => LocalizedText.F("Fila: {0} de {1}", position, total);
 
@@ -82,7 +87,9 @@ public static class ApiResumeText
         return (open.FindIndex(j => j.Id == id) + 1, open.Count);
     }
 
-    public static string State(ApiResumeJob job, DateTimeOffset now) => job.State switch
+    public static string State(ApiResumeJob job, DateTimeOffset now) => job.IsActive && job.IdentityUnknown
+        ? LocalizedText.T("Não foi possível identificar o processo. A fila aguarda a confirmação.")
+        : job.State switch
     {
         ApiResumeState.Queued => LocalizedText.T("Na fila"),
         ApiResumeState.WaitingForApp => job.Detail ?? WaitingFor(true),
@@ -123,6 +130,7 @@ public static class ApiResumeText
         ApiResumeState.QuotaBackWaitingUser => [ApiResumeAction.AllowWhenQuotaBack, ApiResumeAction.RemoveFromQueue],
         ApiResumeState.Starting or ApiResumeState.Running => [ApiResumeAction.Stop],
         ApiResumeState.Stopping => job.ForceOffered ? [ApiResumeAction.ForceKill] : [],
+        ApiResumeState.Failed or ApiResumeState.Completed when job.RetryUnsafe => [ApiResumeAction.OpenInCodex, ApiResumeAction.Dismiss],
         ApiResumeState.Completed => codexBlocked
             ? [ApiResumeAction.OpenInCodex, ApiResumeAction.ContinueAgain, ApiResumeAction.Dismiss]
             : [ApiResumeAction.OpenInCodex, ApiResumeAction.Dismiss],

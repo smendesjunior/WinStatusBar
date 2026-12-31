@@ -101,6 +101,8 @@ public sealed record QuotaStopExclusions(int Interrupted, int ExecOrScripts, int
 /// <summary>Resultado de uma busca de conversas paradas pela cota.</summary>
 public sealed record QuotaStopScan(IReadOnlyList<QuotaStop> Stops, QuotaStopExclusions Excluded, bool UsedFallback, DateTimeOffset ScannedAt)
 {
+    public bool Partial { get; init; }
+
     /// <summary>Linha do log com as contagens (sem tradução).</summary>
     public string LogLine =>
         $"Conversas paradas pela cota: {Stops.Count} (excluídas: interrompidas por você={Excluded.Interrupted}, exec/scripts={Excluded.ExecOrScripts}, " +
@@ -113,7 +115,6 @@ public static class CodexQuotaStops
     public delegate Task<JsonElement> ThreadListCall(JsonObject request, CancellationToken ct);
 
     public static readonly TimeSpan Window = TimeSpan.FromDays(14);
-    private const int MaxPages = 4;
     private static readonly HashSet<string> UserSources = new(StringComparer.OrdinalIgnoreCase) { "vscode", "cli" };
     private static readonly HashSet<string> UserOrigins = new(StringComparer.OrdinalIgnoreCase)
         { "Codex Desktop", "codex_work_desktop", "codex_cli_rs", "codex_vscode" };
@@ -152,23 +153,23 @@ public static class CodexQuotaStops
     internal static async Task<QuotaStopScan> ScanAsync(string codexHome, ThreadListCall list, DateTimeOffset now, CancellationToken ct, Action<string>? log = null)
     {
         var since = now - Window;
-        List<CodexThreadInfo> threads;
-        bool fallback = false;
+        var threads = new List<CodexThreadInfo>();
+        bool fallback = false, partial;
         try
         {
-            threads = await ListAsync(list, since, ct).ConfigureAwait(false);
+            partial = await ListAsync(list, since, threads, ct).ConfigureAwait(false);
         }
         catch (Exception e) when (!(e is OperationCanceledException && ct.IsCancellationRequested))
         {
-            fallback = true;
+            fallback = partial = true;
             log?.Invoke($"Conversas paradas pela cota: lista oficial indisponível ({e.Message}); usando os registros locais");
             log?.Invoke("Conversas paradas pela cota: no modo local não dá para excluir as conversas arquivadas");
-            threads = LocalThreads(codexHome, since);
+            threads.AddRange(LocalThreads(codexHome, since));
         }
 
         int interrupted = 0, exec = 0, subagents = 0, bar = 0, other = 0;
         var stops = new List<QuotaStop>();
-        foreach (var thread in threads)
+        foreach (var thread in threads.DistinctBy(t => t.Id))
         {
             ct.ThrowIfCancellationRequested();
             switch (Classify(thread))
@@ -184,41 +185,48 @@ public static class CodexQuotaStops
             }
             string? path = NormalizePath(thread.Path);
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) path = FindRollout(codexHome, thread.Id);
-            if (path is null) continue;
+            if (path is null) { partial = true; continue; }
             var tail = CodexRolloutTail.Read(path);
-            if (tail is null) continue;
+            if (tail is null || tail.ThreadId is not null && tail.ThreadId != thread.Id) { partial = true; continue; }
             if (tail.Verdict == RolloutVerdict.Aborted) { interrupted++; continue; }
             if (tail.Verdict != RolloutVerdict.QuotaStop || tail.LastLifecycleAt is null || tail.LastLifecycleAt < since) continue;
             stops.Add(QuotaStop.From(thread, tail, path));
         }
 
         var scan = new QuotaStopScan(stops.OrderByDescending(s => s.StoppedAt).ToList(),
-            new QuotaStopExclusions(interrupted, exec, subagents, bar, other), fallback, now);
+            new QuotaStopExclusions(interrupted, exec, subagents, bar, other), fallback, now) { Partial = partial };
         log?.Invoke(scan.LogLine);
         return scan;
     }
 
-    private static async Task<List<CodexThreadInfo>> ListAsync(ThreadListCall list, DateTimeOffset since, CancellationToken ct)
+    /// <summary>O prazo da conexão limita a busca. Retorna true quando a lista não pôde ser concluída.</summary>
+    private static async Task<bool> ListAsync(ThreadListCall list, DateTimeOffset since, List<CodexThreadInfo> threads, CancellationToken ct)
     {
-        var threads = new List<CodexThreadInfo>();
         string? cursor = null;
-        for (int page = 0; page < MaxPages; page++)
+        var cursors = new HashSet<string>(StringComparer.Ordinal);
+        bool partial = false;
+        while (true)
         {
+            ct.ThrowIfCancellationRequested();
             var request = new JsonObject { ["archived"] = false, ["sortKey"] = "updated_at", ["useStateDbOnly"] = true, ["limit"] = 50 };
             if (cursor is not null) request["cursor"] = cursor;
             var result = await list(request, ct).ConfigureAwait(false);
+            if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("data", out var data) ||
+                data.ValueKind != JsonValueKind.Array) return true;
             bool reachedOld = false;
-            if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
-                foreach (var item in data.EnumerateArray())
-                {
-                    var thread = CodexThreadInfo.FromThreadList(item);
-                    if (thread.UpdatedAt is { } updated && updated < since) { reachedOld = true; continue; }
-                    if (thread.Id.Length > 0) threads.Add(thread);
-                }
-            cursor = CodexParsers.Str(result, "nextCursor");
-            if (reachedOld || string.IsNullOrEmpty(cursor)) break;
+            foreach (var item in data.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) { partial = true; continue; }
+                var thread = CodexThreadInfo.FromThreadList(item);
+                if (thread.UpdatedAt is { } updated && updated < since) { reachedOld = true; continue; }
+                if (thread.Id.Length == 0 || thread.UpdatedAt == null) partial = true;
+                if (thread.Id.Length > 0) threads.Add(thread);
+            }
+            if (reachedOld || !result.TryGetProperty("nextCursor", out var next) || next.ValueKind == JsonValueKind.Null)
+                return partial;
+            if (next.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(cursor = next.GetString()) ||
+                !cursors.Add(cursor) || data.GetArrayLength() == 0) return true;
         }
-        return threads;
     }
 
     /// <summary>Plano B: session_meta dos registros alterados na janela, com os títulos do session_index.jsonl. Nunca lê archived_sessions.</summary>
@@ -314,7 +322,12 @@ internal sealed class QuotaStopFinder(Func<CancellationToken, Task> waitVisible,
             using var readTimeout = new CancellationTokenSource(); // o prazo da leitura local começa quando a lista termina
             CodexQuotaStops.ThreadListCall guarded = async (request, _) =>
             {
-                try { return await openList(request, listTimeout.Token).WaitAsync(listTimeout.Token).ConfigureAwait(false); }
+                readTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
+                try
+                {
+                    listTimeout.Token.ThrowIfCancellationRequested();
+                    return await openList(request, listTimeout.Token).WaitAsync(listTimeout.Token).ConfigureAwait(false);
+                }
                 catch (OperationCanceledException) when (listTimeout.IsCancellationRequested)
                 {
                     throw new IOException("tempo esgotado ao listar as conversas");

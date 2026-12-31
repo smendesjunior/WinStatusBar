@@ -46,6 +46,10 @@ public static class ConnectorPermissions
     /// <summary>Um servidor da lista do Claude ("claude mcp list"): nome do servidor, nome para exibir, origem, endereço ou comando e estado.</summary>
     public sealed record Server(string Name, string Display, string Origin, string Detail, ServerState State);
 
+    /// <summary>Só a saída padrão de uma execução bem-sucedida serve de inventário.</summary>
+    public static string VerifiedOutput(string stdout, int exitCode)
+        => exitCode == 0 ? stdout : throw new InvalidOperationException($"Listagem incompleta (código {exitCode}).");
+
     /// <summary>
     /// Lê as linhas de "claude mcp list" ("claude.ai Google Drive: https://… - ✓ Connected"). Linhas fora desse formato
     /// (cabeçalhos, avisos) ficam de fora.
@@ -59,9 +63,11 @@ public static class ConnectorPermissions
             int status = line.LastIndexOf(" - ", StringComparison.Ordinal), colon = line.IndexOf(": ", StringComparison.Ordinal);
             if (status < 0 || colon <= 0 || colon > status) continue;
             string name = line[..colon].Trim(), detail = line[(colon + 2)..status].Trim(), state = line[(status + 3)..];
-            var parsed = state.Contains("Connected", StringComparison.OrdinalIgnoreCase) ? ServerState.Connected
+            string label = state.StartsWith('✓') ? state[1..].Trim() : state.Trim();
+            var parsed = label.Equals("Connected", StringComparison.OrdinalIgnoreCase) ? ServerState.Connected
                 : state.Contains("auth", StringComparison.OrdinalIgnoreCase) ? ServerState.NeedsSignIn
-                : state.Contains("fail", StringComparison.OrdinalIgnoreCase) || state.Contains("error", StringComparison.OrdinalIgnoreCase) ? ServerState.Failed
+                : state.Contains("disconnected", StringComparison.OrdinalIgnoreCase) || state.Contains("not connected", StringComparison.OrdinalIgnoreCase)
+                || state.Contains("fail", StringComparison.OrdinalIgnoreCase) || state.Contains("error", StringComparison.OrdinalIgnoreCase) ? ServerState.Failed
                 : ServerState.Unknown;
             string origin = name.StartsWith("claude.ai ", StringComparison.Ordinal) ? "Conta claude.ai" : name.StartsWith("plugin:", StringComparison.Ordinal) ? "Plugin" : "Servidor MCP";
             list.Add(new(name, DisplayName(RuleForServer(name)), origin, detail, parsed));

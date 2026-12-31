@@ -36,7 +36,7 @@ public sealed partial class SettingsWindow
         var copied = Help("");
         copied.Visibility = Visibility.Collapsed;
         copied.Margin = new Thickness(16, 0, 16, 12);
-        string report = $"WinStatusBar {version} (compilação {build ?? "local"})\nWindows: {windows}\nRuntime: {runtime}\nPasta: {AppContext.BaseDirectory}";
+        string report = SupportInfo().Summary();
         var copy = ActionButton("Copiar informações", () =>
         {
             var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
@@ -55,7 +55,7 @@ public sealed partial class SettingsWindow
         page.Children.Add(Group(
             Row("Contato", "Dúvidas, sugestões e relatos de problemas.", mail),
             Row(Localization.T("Relatar um problema"), "Copie a versão e o sistema para enviar junto do relato, ou abra a pasta com o registro (log) do aplicativo.", Buttons(copy, openData)),
-            copied));
+            Help(report), copied));
 
         // ---- Diagnóstico: o grupo vem do XAML (por causa da caixa do relatório) e passa a morar nesta página.
         SettingsPages.Children.Remove(DiagnosticsPage);
@@ -92,6 +92,15 @@ public sealed partial class SettingsWindow
             Row("Tecnologias", null, new TextBlock { Text = "Windows App SDK (WinUI 3) e .NET", TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }),
             Row("Ícones", "Segoe Fluent Icons e Fluent UI System Icons (licença MIT).", new TextBlock { Text = "Microsoft", VerticalAlignment = VerticalAlignment.Center }),
             Row("Marcas", "Claude e Anthropic, ChatGPT, Codex e OpenAI, Ollama, Windows e demais nomes e logotipos pertencem aos respectivos proprietários. O WinStatusBar não é afiliado a essas empresas.", new TextBlock { Text = "Avisos legais", VerticalAlignment = VerticalAlignment.Center })));
+    }
+
+    private static Core.Settings.SupportDiagnostics SupportInfo()
+    {
+        var assembly = typeof(SettingsWindow).Assembly;
+        string? build = assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "NetworkUpdateBuild")?.Value;
+        return new(assembly.GetName().Version ?? new Version(1, 0, 0),
+            build is { Length: 14 } && long.TryParse(build, out var number) ? number : null,
+            Environment.OSVersion.Version, RuntimeInformation.OSArchitecture, Environment.Version, RuntimeInformation.ProcessArchitecture);
     }
 
     private static StackPanel Buttons(params Button[] buttons)

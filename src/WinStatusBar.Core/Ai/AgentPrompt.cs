@@ -29,7 +29,7 @@ public static class AgentPrompt
             Error is not null && Models.Count == 0 && anterior is { Models.Count: > 0 }
                 ? anterior with { Error = Error, UltimoDisponivel = true } : this;
     }
-    public sealed record ApiConfig(string Kind, string BaseUrl, string? Key);
+    public sealed record ApiConfig(string Kind, string BaseUrl, string? Key, string Profile = "");
     public sealed record Result(string Text, string? SessionId, string? Error)
     {
         /// <summary>Ferramentas que o agente tentou usar e foram negadas por falta de permissão (ex.: conectores do Claude).</summary>
@@ -38,9 +38,10 @@ public static class AgentPrompt
         public IReadOnlyList<string> Servers { get; init; } = [];
         /// <summary>Aviso para a pessoa sobre como o pedido foi adaptado (ex.: imagem enviada como texto a um modelo só de texto).</summary>
         public string? Notice { get; init; }
+        public ProviderUsage? Usage { get; init; }
     }
 
-    private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
     private const string OllamaUrl = "http://127.0.0.1:11434";
     /// <summary>keep_alive enviado ao Ollama em cada pedido (configurável pela aplicação; padrão do Ollama se nulo).</summary>
     public static Func<string?>? OllamaKeepAlive { get; set; }
@@ -152,7 +153,7 @@ public static class AgentPrompt
 
     /// <summary>
     /// Modelos de uma IA. Nas APIs, os que o serviço recusa (<see cref="ApiModelAvailability"/>) ficam de fora; só a
-    /// verificação de modelos pede todos (<paramref name="includeRefused"/>), para testá-los de novo.
+    /// verificação de modelos pede todos (<paramref name="includeRefused"/>), para informar também as recusas.
     /// </summary>
     public static async Task<Catalog> CatalogAsync(Target target, ApiConfig? api, CancellationToken ct, bool includeRefused = false)
     {
@@ -339,7 +340,7 @@ public static class AgentPrompt
 
     internal static async Task<Catalog> ApiCatalogAsync(ApiConfig? api, CancellationToken ct, bool includeRefused = false, bool forTitles = false)
     {
-        if (api is null || string.IsNullOrWhiteSpace(api.BaseUrl) || string.IsNullOrEmpty(api.Key))
+        if (api is null || ApiCredentials.Endpoint(api.BaseUrl) is null || string.IsNullOrEmpty(api.Key))
             return new([], null, null, LocalizedText.T("Configure a API em Configurações › IAs e contas"));
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(8));
@@ -348,7 +349,7 @@ public static class AgentPrompt
         using var resp = await Http.SendAsync(req, cts.Token);
         string body = await resp.Content.ReadAsStringAsync(cts.Token);
         if (!resp.IsSuccessStatusCode)
-            return new([], null, null, $"HTTP {(int)resp.StatusCode}" + (ProviderErrorMessage(body) is { } why ? $": {why}" : string.Empty));
+            return new([], null, null, $"HTTP {(int)resp.StatusCode}" + (ProviderErrorMessage(body, api.Key) is { } why ? $": {why}" : string.Empty));
         var models = (JsonNode.Parse(body)?["data"] as JsonArray)?
             .Select(m => (Id: m?["id"]?.GetValue<string>(), Name: m?["display_name"]?.GetValue<string>()))
             .Where(m => m.Id is not null).Select(m => new ModelOption(m.Id!, m.Name ?? m.Id!, [], null))
@@ -365,22 +366,24 @@ public static class AgentPrompt
             try { await Codex.CodexModelLevels.EnsureAsync(ct); } catch { }
             models = ApiModelCatalog.Recent(models);
         }
-        if (!includeRefused) models = models.Where(m => !ApiModelAvailability.IsRefused(api.BaseUrl, m.Id)).ToList();
+        if (!includeRefused)
+        {
+            var refusal = ApiModelAvailability.Refusals(ApiModelAvailability.Scope(api));
+            models = models.Where(m => refusal(m.Id) is null).ToList();
+        }
         return new(models, models.FirstOrDefault()?.Id, null, null);
     }
 
     /// <summary>
     /// Teste mínimo de um modelo da API ("ok", sem fluxo): diz se o serviço atende esse modelo com a chave cadastrada.
-    /// Usado pela verificação de modelos; cada teste é um pedido curto cobrado pela API.
+    /// Uso explícito apenas. Cada teste é um pedido curto cobrado pela API.
     /// </summary>
     public static async Task<ApiModelAvailability.Probe> ProbeApiModelAsync(ApiConfig api, string model, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
         var messages = new JsonArray(new JsonObject { ["role"] = "user", ["content"] = "Responda só: ok" });
-        JsonObject body = api.Kind == "anthropic"
-            ? new() { ["model"] = model, ["max_tokens"] = 16, ["messages"] = messages }
-            : new() { ["model"] = model, ["messages"] = messages };
+        JsonObject body = new() { ["model"] = model, [ClipNameAgent.OutputLimitField(api, model)] = 16, ["messages"] = messages };
         using var req = new HttpRequestMessage(HttpMethod.Post, ApiUrl(api, api.Kind == "anthropic" ? "messages" : "chat/completions"))
         { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
         Authorize(req, api);
@@ -389,7 +392,7 @@ public static class AgentPrompt
             using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             int code = (int)resp.StatusCode;
             if (resp.IsSuccessStatusCode) return new(ApiModelAvailability.Verdict.Available, null);
-            string? msg = ProviderErrorMessage(await resp.Content.ReadAsStringAsync(cts.Token));
+            string? msg = ProviderErrorMessage(await resp.Content.ReadAsStringAsync(cts.Token), api.Key);
             return new(ApiModelAvailability.Classify(code, msg), $"HTTP {code}" + (msg is null ? string.Empty : $": {msg}"));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(ApiModelAvailability.Verdict.Unknown, "sem resposta em 30 s"); }
@@ -398,7 +401,7 @@ public static class AgentPrompt
 
     private static string ApiUrl(ApiConfig api, string path)
     {
-        string b = api.BaseUrl.TrimEnd('/');
+        string b = ApiCredentials.Endpoint(api.BaseUrl) ?? throw new ArgumentException("Use HTTPS ou HTTP em loopback para a API.");
         if (api.Kind == "anthropic" && !b.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) b += "/v1";
         return $"{b}/{path}";
     }
@@ -433,6 +436,8 @@ public static class AgentPrompt
         public Action<string>? OnProgress { get; init; }
         public Action<string>? OnAntigravityConversation { get; init; }
         public bool PanelSearch { get; init; }
+        /// <summary>Identificador opaco do projeto e da conta. Nulo quando o histórico está desligado.</summary>
+        public string? ExperienceScope { get; init; }
         internal bool CompactDesktop { get; init; }
         internal bool DesktopFeedback { get; init; }
         internal OllamaDesktopTools? NativeTools { get; init; }
@@ -448,14 +453,25 @@ public static class AgentPrompt
         /// <summary>Uma chamada curta de classificação, sem acesso às ferramentas nativas do CLI.</summary>
         internal bool TitleOnly { get; init; }
         public static readonly Options None = new([], false, false, null, []);
+
+        internal Result? CheckProjectDirectories()
+        {
+            if (WorkDir is not null && !Directory.Exists(WorkDir))
+                return new("", ResumeSession, $"Pasta do projeto indisponível: {WorkDir}");
+            foreach (string dir in ExtraDirs ?? [])
+                if (!Directory.Exists(dir)) return new("", ResumeSession, $"Pasta adicional indisponível: {dir}");
+            return null;
+        }
     }
 
     private static readonly string[] ImageExt = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"];
-    private static bool IsImage(string p) => ImageExt.Contains(Path.GetExtension(p).ToLowerInvariant());
+    internal static bool IsImage(string p) => ImageExt.Contains(Path.GetExtension(p).ToLowerInvariant());
 
     /// <summary>Executa o prompt (conversa nova ou continuação). <paramref name="onText"/> recebe o texto acumulado.</summary>
     public static async Task<Result> RunAsync(Target target, string prompt, string? model, string? effort, ApiConfig? api, Options options, Action<string> onText, CancellationToken ct)
     {
+        if (target is Target.Codex or Target.Claude or Target.Gemini && options.CheckProjectDirectories() is { } missing)
+            return missing;
         // Somente mensagens do painel e chamadas explícitas do executor. Resumos, títulos e roteamento
         // também passam aqui, mas nunca devem interpretar o texto incorporado como ordem.
         if ((options.LocalInput is not null || options.Desktop is not null || target == Target.Local && options.AllowEdits)
@@ -567,6 +583,7 @@ public static class AgentPrompt
 
     private static async Task<Result> RunCliAsync(Target target, string prompt, string? model, string? effort, Options o, Action<string> onText, CancellationToken ct)
     {
+        if (o.CheckProjectDirectories() is { } missing) return missing;
         string? exe = FindExecutable(target);
         if (exe is null)
             return new(string.Empty, null, target == Target.Claude ? LocalizedText.T("Claude Code não encontrado neste PC") : LocalizedText.T("Codex não encontrado neste PC"));
@@ -575,7 +592,7 @@ public static class AgentPrompt
         var dirs = o.Attachments.Select(a => Directory.Exists(a) ? a : Path.GetDirectoryName(a)).OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         // Projeto escolhido: pasta de trabalho fixa da conversa (o Claude só retoma a sessão na mesma pasta); demais pastas como --add-dir.
-        string workDir = o.WorkDir is { } wd && Directory.Exists(wd) ? wd : dirs.FirstOrDefault() ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string workDir = o.WorkDir ?? dirs.FirstOrDefault() ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         dirs = dirs.Concat(o.ExtraDirs ?? []).Where(d => !d.Equals(workDir, StringComparison.OrdinalIgnoreCase) && Directory.Exists(d))
                    .Distinct(StringComparer.OrdinalIgnoreCase).Prepend(workDir).ToList();
         string? lastMessageFile = null;
@@ -764,30 +781,6 @@ public static class AgentPrompt
     internal static string CliAnswer(Target target, string? error, string answer, string streamed)
         => error is null || target != Target.Claude ? answer : streamed.Trim();
 
-    /// <summary>Para IA local e API: texto dos arquivos anexados no próprio prompt (até 200 KB cada) e a lista das pastas.</summary>
-    private static string InlineAttachments(string prompt, IReadOnlyList<string> attachments)
-    {
-        if (attachments.Count == 0) return prompt;
-        var sb = new StringBuilder(prompt);
-        foreach (var a in attachments)
-        {
-            try
-            {
-                if (Directory.Exists(a))
-                {
-                    var names = Directory.EnumerateFileSystemEntries(a).Take(200).Select(Path.GetFileName);
-                    sb.Append($"\n\n[{LocalizedText.T("Pasta")}: {a}]\n").Append(string.Join("\n", names));
-                }
-                else if (IsImage(a)) continue; // vai como imagem
-                else if (new FileInfo(a).Length <= 200 * 1024)
-                    sb.Append($"\n\n[{LocalizedText.T("Arquivo")}: {Path.GetFileName(a)}]\n").Append(File.ReadAllText(a));
-                else sb.Append($"\n\n[{LocalizedText.T("Arquivo grande demais para anexar")}: {a}]");
-            }
-            catch { }
-        }
-        return sb.ToString();
-    }
-
     private static JsonArray HistoryMessages(Options o)
     {
         var arr = new JsonArray();
@@ -822,13 +815,7 @@ public static class AgentPrompt
         if (OllamaKeepAlive?.Invoke() is { Length: > 0 } keep)
             body["keep_alive"] = LocalKeepAlive.OllamaValue(keep) switch { double seconds => JsonValue.Create(seconds), var text => JsonValue.Create((string)text) };
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{OllamaUrl}/api/chat") { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
-        var result = await StreamAsync(req, onText, ct, line =>
-        {
-            var n = JsonNode.Parse(line);
-            if (n?["error"] is JsonValue err && err.TryGetValue<string>(out var message)) throw new InvalidOperationException(message);
-            if (n is not null) native?.Read(n);
-            return n?["message"]?["content"]?.GetValue<string>();
-        }, native);
+        var result = await StreamAsync(req, onText, ct, "ollama", native);
         return notice is null ? result : result with { Notice = notice };
     }
 
@@ -842,27 +829,29 @@ public static class AgentPrompt
     internal static async Task<(JsonObject User, string? Notice)> OllamaUserMessageAsync(string prompt, string model, IReadOnlyList<string> attachments,
         bool vision, Func<string, CancellationToken, Task<string?>> readText, CancellationToken ct)
     {
-        var content = new StringBuilder(InlineAttachments(prompt, attachments));
+        var prepared = await PromptAttachments.PrepareAsync(prompt, attachments, true, vision, ct);
+        var content = prepared.Content;
         var user = new JsonObject { ["role"] = "user" };
-        var imagePaths = attachments.Where(IsImage).ToList();
         if (vision)
         {
             var images = new JsonArray();
-            foreach (var img in imagePaths) try { images.Add(Convert.ToBase64String(await File.ReadAllBytesAsync(img, ct))); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            foreach (var image in prepared.Images) images.Add(image.Data);
             if (images.Count > 0) user["images"] = images;
             user["content"] = content.ToString();
-            return (user, null);
+            return (user, prepared.Notice);
         }
         var read = new List<string>();
         var unread = new List<string>();
-        foreach (var img in imagePaths)
+        foreach (var img in prepared.OcrPaths)
         {
             string label = ImageLabel(img);
-            string? text = await readText(img, ct);
+            string? text;
+            try { text = await readText(img, ct); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { text = null; }
             if (text is { Length: > 0 })
             {
-                read.Add(label);
-                content.Append("\n\n[").Append(LocalizedText.F("Texto reconhecido na imagem {0} (você não vê a imagem, só este texto lido por OCR)", new object?[] { label })).Append("]\n").Append(text);
+                if (prepared.Include(label, LocalizedText.F("Texto reconhecido na imagem {0} (você não vê a imagem, só este texto lido por OCR)", new object?[] { label }), text))
+                    read.Add(label);
             }
             else
             {
@@ -876,6 +865,7 @@ public static class AgentPrompt
             notice = LocalizedText.F("O modelo {0} só lê texto: {1} foi enviada como o texto reconhecido nela, não como imagem.", new object?[] { model, string.Join(", ", read) });
         if (unread.Count > 0)
             notice = (notice is null ? "" : notice + " ") + LocalizedText.F("O modelo {0} só lê texto e não foi possível ler texto em {1}, então a imagem não foi enviada. Para a IA ver a tela, escolha um modelo que lê imagens.", new object?[] { model, string.Join(", ", unread) });
+        if (prepared.Notice is { } report) notice = notice is null ? report : notice + "\n" + report;
         return (user, notice);
     }
 
@@ -885,9 +875,9 @@ public static class AgentPrompt
             ? LocalizedText.T("a captura da janela") : "\"" + Path.GetFileName(path) + "\"";
 
     /// <summary>Mensagem legível do corpo de um erro HTTP (JSON de OpenAI, Anthropic ou Ollama, ou texto curto).</summary>
-    internal static string? ProviderErrorMessage(string body)
+    internal static string? ProviderErrorMessage(string body, string? knownSecret = null)
     {
-        string trimmed = body.Trim();
+        string trimmed = string.IsNullOrEmpty(knownSecret) ? body.Trim() : body.Trim().Replace(knownSecret, "•••", StringComparison.Ordinal);
         if (trimmed.Length == 0) return null;
         // O Google (endpoint compatível com a OpenAI) manda o erro dentro de uma lista: [{"error":{…}}]. Antes o motivo
         // se perdia e o Codex mostrava só "HTTP 404".
@@ -911,37 +901,41 @@ public static class AgentPrompt
 
     private static async Task<Result> RunApiAsync(ApiConfig? api, string prompt, string? model, string? effort, Options o, Action<string> onText, CancellationToken ct)
     {
-        if (api is null || string.IsNullOrWhiteSpace(api.BaseUrl) || string.IsNullOrEmpty(api.Key))
+        if (api is null || ApiCredentials.Endpoint(api.BaseUrl) is null || string.IsNullOrEmpty(api.Key))
             return new(string.Empty, null, LocalizedText.T("Configure a API em Configurações › IAs e contas"));
         if (string.IsNullOrEmpty(model)) return new(string.Empty, null, LocalizedText.T("Escolha um modelo da API"));
         // Pedido de imagem numa API com endpoint de imagens (OpenAI, xAI): gera e mostra no chat.
-        if (api.Kind != "anthropic" && !o.Ephemeral && ApiImageGeneration.ImageModel(api.BaseUrl) is { } imageModel && ApiImageGeneration.IsImageRequest(prompt))
+        string imagePrompt = o.LocalInput?.Text ?? prompt;
+        if (api.Kind != "anthropic" && !o.Ephemeral && !o.TitleOnly && !o.DesktopFeedback && o.Attachments.Count == 0
+            && ApiImageGeneration.ImageModel(api.BaseUrl) is { } imageModel && ApiImageGeneration.IsImageRequest(imagePrompt))
         {
             try
             {
                 onText(LocalizedText.T("*Gerando imagem…*"));
-                string? image = await ApiImageGeneration.GenerateAsync(Http, api.BaseUrl, api.Key!, prompt, ct);
+                string? image = await ApiImageGeneration.GenerateAsync(Http, api.BaseUrl, api.Key!, imagePrompt, ct);
                 if (image is not null) { onText(image); return new(image, null, null); }
             }
             catch (OperationCanceledException) { throw; }
-            catch (Exception ex) { return new(string.Empty, null, ex.Message); }
+            catch (Exception ex) { return new(string.Empty, null, Clip.SecretMask.ForLog(ex.Message, api.Key)); }
         }
         var messages = HistoryMessages(o);
-        var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = InlineAttachments(prompt, o.Attachments) });
-        foreach (var image in o.Attachments.Where(IsImage))
+        var prepared = await PromptAttachments.PrepareAsync(prompt, o.Attachments, false, true, ct);
+        string userText = prepared.Content.ToString();
+        var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = userText });
+        foreach (var (mime, encoded) in prepared.Images)
         {
-            string ext = Path.GetExtension(image).ToLowerInvariant();
-            string mime = ext is ".jpg" or ".jpeg" ? "image/jpeg" : ext == ".webp" ? "image/webp" : ext == ".gif" ? "image/gif" : "image/png";
-            string encoded = Convert.ToBase64String(await File.ReadAllBytesAsync(image, ct));
             content.Add(api.Kind == "anthropic"
                 ? new JsonObject { ["type"] = "image", ["source"] = new JsonObject { ["type"] = "base64", ["media_type"] = mime, ["data"] = encoded } }
                 : new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = $"data:{mime};base64,{encoded}" } });
         }
-        messages.Add(new JsonObject { ["role"] = "user", ["content"] = content.Count == 1 ? JsonValue.Create(InlineAttachments(prompt, o.Attachments)) : content });
+        messages.Add(new JsonObject { ["role"] = "user", ["content"] = content.Count == 1 ? JsonValue.Create(userText) : content });
         JsonObject body = api.Kind == "anthropic"
             ? new() { ["model"] = model, ["max_tokens"] = 8192, ["stream"] = true, ["messages"] = messages }
             : new() { ["model"] = model, ["stream"] = true, ["messages"] = messages };
         if (api.Kind != "anthropic" && effort is not null && ApiModelCatalog.Efforts(model).Contains(effort)) body["reasoning_effort"] = effort;
+        if (api.Kind != "anthropic" && Uri.TryCreate(api.BaseUrl, UriKind.Absolute, out var endpoint)
+            && endpoint.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase))
+            body["stream_options"] = new JsonObject { ["include_usage"] = true };
         if (o.TitleOnly) body[ClipNameAgent.OutputLimitField(api, model)] = ClipNameAgent.OutputLimit;
         if (o.SystemPrompt is { Length: > 0 } system)
         {
@@ -951,67 +945,36 @@ public static class AgentPrompt
         using var req = new HttpRequestMessage(HttpMethod.Post, ApiUrl(api, api.Kind == "anthropic" ? "messages" : "chat/completions"))
         { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
         Authorize(req, api);
-        var result = await StreamAsync(req, onText, ct, line => ApiStreamPiece(api.Kind, line));
+        var result = await StreamAsync(req, onText, ct, api.Kind == "anthropic" ? "anthropic" : "openai");
+        if (prepared.Notice is { } notice) result = result with { Notice = notice };
+        if (result.Error is { } error) result = result with { Error = Clip.SecretMask.ForLog(error, api.Key) };
         // Recusa do modelo pelo serviço (aposentado, sem acesso): ele sai dos seletores da barra, do Codex e do Office.
-        if (!o.TitleOnly && string.IsNullOrEmpty(result.Text) && ApiModelAvailability.RecordRunError(api.BaseUrl, model, result.Error) is { } refused)
+        string scope = ApiModelAvailability.Scope(api);
+        if (!o.TitleOnly && result.Error is null && result.Text.Length > 0 && ApiModelAvailability.IsRefused(scope, model))
+            ApiModelAvailability.Record(scope, model, ApiModelAvailability.Verdict.Available);
+        if (!o.TitleOnly && string.IsNullOrEmpty(result.Text) && ApiModelAvailability.RecordRunError(scope, model, result.Error) is { } refused)
             return result with { Error = result.Error + " — " + refused + ". O modelo saiu da lista; escolha outro." };
         return result;
     }
 
-    /// <summary>
-    /// Trecho de texto de uma linha do fluxo (SSE) da API: Anthropic ("content_block_delta") ou compatível com OpenAI
-    /// ("choices[0].delta.content", inclusive o servidor local). Linha sem texto devolve nulo: "choices" vazio (primeiro
-    /// bloco do Azure, bloco final só com o uso) não interrompe mais a resposta. Um "error" vira exceção com a mensagem
-    /// do provedor, seja objeto ({"message":…}) ou texto simples.
-    /// </summary>
-    internal static string? ApiStreamPiece(string kind, string line)
-    {
-        if (!line.StartsWith("data:")) return null;
-        string data = line[5..].Trim();
-        if (data == "[DONE]") return null;
-        if (JsonNode.Parse(data) is not JsonObject n) return null;
-        if (n["error"] is { } err)
-            throw new InvalidOperationException(err switch
-            {
-                JsonObject o when o["message"] is JsonValue mv && mv.TryGetValue<string>(out var message) => message,
-                JsonValue v when v.TryGetValue<string>(out var text) => text,
-                _ => err.ToJsonString(),
-            });
-        static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var s) ? s : null;
-        if (kind == "anthropic")
-            return Text(n["type"]) == "content_block_delta" && n["delta"] is JsonObject delta ? Text(delta["text"]) : null;
-        return n["choices"] is JsonArray { Count: > 0 } choices && choices[0] is JsonObject first && first["delta"] is JsonObject d
-            ? Text(d["content"]) : null;
-    }
+    internal static string? ApiStreamPiece(string kind, string line) => new ProviderStream(kind).Piece(line);
 
-    /// <summary>Lê uma resposta HTTP em fluxo, linha a linha, acumulando o texto extraído por <paramref name="piece"/>.</summary>
-    private static async Task<Result> StreamAsync(HttpRequestMessage req, Action<string> onText, CancellationToken ct, Func<string, string?> piece, OllamaDesktopTools? native = null)
+    private static async Task<Result> StreamAsync(HttpRequestMessage req, Action<string> onText, CancellationToken ct,
+        string kind, OllamaDesktopTools? native = null)
     {
-        var text = new StringBuilder();
         try
         {
             using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
             {
-                // Ollama devolve {"error":"…"}; OpenAI/Anthropic, {"error":{"message":"…"}}. Antes só o segundo era lido
-                // e o motivo do Ollama se perdia ("HTTP 400" sem explicação).
                 string? msg = ProviderErrorMessage(await resp.Content.ReadAsStringAsync(ct));
                 return new(string.Empty, null, $"HTTP {(int)resp.StatusCode}" + (msg is null ? string.Empty : $": {msg}"));
             }
-            using var reader = new StreamReader(await resp.Content.ReadAsStreamAsync(ct), Encoding.UTF8);
-            while (await reader.ReadLineAsync(ct) is { } line)
-            {
-                if (line.Length == 0) continue;
-                string? p;
-                try { p = piece(line); } catch (JsonException) when (native is null) { continue; }
-                if (string.IsNullOrEmpty(p)) continue;
-                text.Append(p);
-                onText(text.ToString());
-            }
-            return new(text.ToString().Trim(), null, text.Length == 0 && native?.HasCalls != true ? LocalizedText.T("Sem resposta") : null);
+            using var reader = new StreamReader(await resp.Content.ReadAsStreamAsync(ct), new UTF8Encoding(false, true));
+            return await ProviderStream.ReadAsync(reader, kind, onText, ct, native);
         }
-        catch (OperationCanceledException) { return new(text.ToString().Trim(), null, LocalizedText.T("Interrompido")); }
-        catch (Exception ex) { return new(text.ToString().Trim(), null, ex.Message); }
+        catch (OperationCanceledException) { return new(string.Empty, null, LocalizedText.T("Interrompido")); }
+        catch (Exception ex) { return new(string.Empty, null, ex.Message); }
     }
 
     // ------------------------------------------------------------------ histórico e continuação

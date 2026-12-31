@@ -4,7 +4,7 @@ using static WinStatusBar.Core.Interop.NativeMethods;
 
 namespace WinStatusBar.Core.Metrics;
 
-/// <summary>Dados estáticos de um adaptador para o painel da GPU (lidos uma vez por adaptador e guardados).</summary>
+/// <summary>Dados estáticos de um adaptador para o painel da GPU (lidos por adaptador).</summary>
 public sealed record GpuStaticInfo(string? DriverVersion, DateTime? DriverDate, string? DirectX, string? Location);
 
 /// <summary>
@@ -13,30 +13,73 @@ public sealed record GpuStaticInfo(string? DriverVersion, DateTime? DriverDate, 
 /// </summary>
 public static class GpuDetails
 {
-    private static readonly Dictionary<long, GpuStaticInfo> Cache = new();
+    // O caminho da interface do adaptador inclui a instância PnP, mesmo para duas placas de modelo idêntico.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct AdapterName
+    {
+        public uint Type, Size, LuidLow, LuidHigh, Id;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Path;
+    }
+
+    [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(ref AdapterName packet);
+
+    internal static string? DeviceIdFromPath(string path)
+    {
+        if (!path.StartsWith(@"\\?\", StringComparison.Ordinal)) return null;
+        int end = path.LastIndexOf("#{", StringComparison.Ordinal);
+        return end > 4 ? path[4..end].Replace('#', '\\') : null;
+    }
+
+    internal static string? DeviceId(long luid)
+    {
+        var packet = new AdapterName
+        {
+            Type = 4, Size = (uint)Marshal.SizeOf<AdapterName>(), LuidLow = (uint)luid, LuidHigh = (uint)(luid >> 32), Path = ""
+        };
+        return DisplayConfigGetDeviceInfo(ref packet) == 0 ? DeviceIdFromPath(packet.Path) : null;
+    }
+
+    internal static bool Matches(GpuAdapterInfo a, string? name, string? deviceId) => a.DeviceId is not null
+        ? a.DeviceId.Equals(deviceId, StringComparison.OrdinalIgnoreCase)
+        : !a.AmbiguousName && a.Name.Equals(name?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static readonly Dictionary<GpuAdapterInfo, HardwareCache<GpuStaticInfo>> Cache = new();
+
+    public static Task<GpuStaticInfo> ReadAsync(GpuAdapterInfo adapter)
+    {
+        lock (Cache)
+        {
+            if (!Cache.TryGetValue(adapter, out var entry))
+            {
+                if (Cache.Count >= 32) Cache.Clear();
+                Cache.Add(adapter, entry = new(TimeSpan.FromMinutes(5)));
+            }
+            return entry.GetAsync(() => Task.Run(() => Read(adapter)));
+        }
+    }
 
     public static GpuStaticInfo Read(GpuAdapterInfo adapter)
     {
-        lock (Cache)
-            if (Cache.TryGetValue(adapter.Luid, out var cached)) return cached;
         string? version = null, location = null; DateTime? date = null;
         try
         {
             using var s = new ManagementObjectSearcher("SELECT Name,DriverVersion,DriverDate,PNPDeviceID FROM Win32_VideoController");
+            s.Options.Timeout = TimeSpan.FromSeconds(3);
             using var found = s.Get();
+            bool matched = false;
             foreach (ManagementObject v in found)
                 using (v)
                 {
-                    if (!string.Equals((v["Name"] as string)?.Trim(), adapter.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!Matches(adapter, v["Name"] as string, v["PNPDeviceID"] as string)) continue;
+                    if (matched) { version = location = null; date = null; break; }
+                    matched = true;
                     version = v["DriverVersion"] as string;
-                    if (v["DriverDate"] is string d) try { date = ManagementDateTimeConverter.ToDateTime(d).ToUniversalTime().Date; } catch { } // data do driver é UTC (sem fuso)
+                    if (v["DriverDate"] is string d) try { date = ManagementDateTimeConverter.ToDateTime(d).ToUniversalTime().Date; } catch { }
                     if (v["PNPDeviceID"] is string id) location = LocationInfo(id);
                 }
         }
         catch { }
-        var info = new GpuStaticInfo(version, date, DirectXLevel(adapter.Luid), location);
-        lock (Cache) Cache[adapter.Luid] = info;
-        return info;
+        return new GpuStaticInfo(version, date, DirectXLevel(adapter.Luid), location);
     }
 
     // ------------------------------------------------------------------ local físico

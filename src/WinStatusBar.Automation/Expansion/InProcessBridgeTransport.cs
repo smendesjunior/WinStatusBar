@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
@@ -8,15 +9,22 @@ using System.Text.Json;
 namespace WinStatusBar.ExecutorExpansion.Transport;
 
 public sealed record BridgeEndpoint(string Product, int ProcessId, long ProcessStartedUtcTicks,
-    string Pipe, string Token, DateTimeOffset ExpiresAt, int Protocol = 1);
-public sealed record BridgeCall(string RequestId, string Token, JsonElement Request);
+    string Pipe, string Token, DateTimeOffset ExpiresAt, int Protocol = 1)
+{
+    public bool SupportsStatus { get; init; }
+}
+public sealed record BridgeCall(string RequestId, string Token, JsonElement Request,
+    bool QueryOnly = false, DateTimeOffset? Deadline = null);
 public sealed record BridgeAnswer(bool Success, string Status, string Text, string? Data = null);
 
 /// <summary>Local, current-user-only transport; no Autodesk dependency and no off-process API calls.</summary>
 public sealed class InProcessBridgeServer : IAsyncDisposable
 {
     private readonly CancellationTokenSource lifetime = new(TimeSpan.FromHours(4));
-    private readonly Dictionary<string, (string Hash, Task<BridgeAnswer> Task)> calls = new();
+    private readonly Dictionary<Guid, (string Hash, Task<BridgeAnswer> Task)> calls = new();
+    // O add-in pode abrir outra ponte no mesmo processo enquanto a API ainda está ocupada.
+    private static readonly ConcurrentDictionary<string, byte> busy = new();
+    private readonly string receipts;
     private readonly Func<JsonElement, CancellationToken, Task<BridgeAnswer>> execute;
     private readonly string endpointPath;
     private readonly Task loop;
@@ -29,8 +37,8 @@ public sealed class InProcessBridgeServer : IAsyncDisposable
         using var process = Process.GetCurrentProcess();
         Endpoint = new(product, Environment.ProcessId, process.StartTime.ToUniversalTime().Ticks,
             "WinStatusBar.Bridge." + product + "." + Guid.NewGuid().ToString("N"),
-            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), DateTimeOffset.UtcNow.AddHours(4));
-        Directory.CreateDirectory(directory);
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), DateTimeOffset.UtcNow.AddHours(4)) { SupportsStatus = true };
+        receipts = Directory.CreateDirectory(Path.Combine(directory, "receipts")).FullName;
         endpointPath = Path.Combine(directory, product + "-" + Environment.ProcessId + ".json");
         string temporary = endpointPath + "." + Guid.NewGuid().ToString("N");
         File.WriteAllText(temporary, JsonSerializer.Serialize(Endpoint), new UTF8Encoding(false));
@@ -56,36 +64,24 @@ public sealed class InProcessBridgeServer : IAsyncDisposable
                     BridgeCall? call;
                     try { call = JsonSerializer.Deserialize<BridgeCall>(line); }
                     catch (JsonException) { continue; }
-                    if (call is null || !Guid.TryParse(call.RequestId, out _) || !Authenticated(call.Token)) continue;
-                    string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(call.Request.GetRawText())));
+                    if (call is null || !Guid.TryParse(call.RequestId, out var id) || !Authenticated(call.Token) ||
+                        call.Request.ValueKind == JsonValueKind.Undefined) continue;
+                    var monitor = WatchDisconnectAsync(reader, connection);
                     BridgeAnswer answer;
-                    if (calls.TryGetValue(call.RequestId, out var previous) && previous.Hash != hash)
-                        answer = new(false, "bloqueada", "RequestId pertence a outro pedido.");
-                    else
+                    try { answer = await DispatchAsync(id, call, connection).ConfigureAwait(false); }
+                    finally
                     {
-                        if (previous.Task is null)
-                        {
-                            if (calls.Count >= 1000)
-                            {
-                                answer = new(false, "bloqueada", "Sessão atingiu limite; consulte estado antes de iniciar nova sessão.");
-                                await writer.WriteLineAsync(JsonSerializer.Serialize(answer).AsMemory(), connection.Token);
-                                continue;
-                            }
-                            var operation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                            operation.CancelAfter(TimeSpan.FromSeconds(90));
-                            var actual = InvokeAsync(call.Request.Clone(), operation);
-                            previous = (hash, actual);
-                            calls.Add(call.RequestId, previous);
-                        }
-                        try { answer = await previous.Task.WaitAsync(connection.Token).ConfigureAwait(false); }
-                        catch (OperationCanceledException) { answer = new(false, "parcial", "Prazo/conexão encerrado; efeito não confirmado. Reconsulte o MESMO RequestId, sem repetir a mutação."); }
+                        await connection.CancelAsync().ConfigureAwait(false);
+                        await monitor.ConfigureAwait(false);
                     }
                     string encoded = JsonSerializer.Serialize(answer);
                     if (encoded.Length > 4_000_000)
                         encoded = JsonSerializer.Serialize(new BridgeAnswer(false, "parcial", "Resposta excedeu limite de 4 MB; reduza a consulta. Nenhuma mutação deve ser repetida automaticamente."));
-                    await writer.WriteLineAsync(encoded.AsMemory(), connection.Token).ConfigureAwait(false);
+                    using var write = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    write.CancelAfter(TimeSpan.FromSeconds(10));
+                    await writer.WriteLineAsync(encoded.AsMemory(), write.Token).ConfigureAwait(false);
                 }
-                catch (Exception e) when (e is IOException or OperationCanceledException or JsonException) { }
+                catch (Exception e) when (e is IOException or OperationCanceledException or JsonException or UnauthorizedAccessException) { }
             }
         }
         catch (OperationCanceledException) { }
@@ -100,14 +96,70 @@ public sealed class InProcessBridgeServer : IAsyncDisposable
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
         }
     }
-    private async Task<BridgeAnswer> InvokeAsync(JsonElement request, CancellationTokenSource operation)
+    private static async Task WatchDisconnectAsync(StreamReader reader, CancellationTokenSource connection)
     {
-        using (operation)
+        // Uma só mensagem por conexão. EOF ou mais bytes encerram a autorização.
+        try { await reader.ReadAsync(new char[1].AsMemory(), connection.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+        catch (IOException) { }
+        await connection.CancelAsync().ConfigureAwait(false);
+    }
+
+    private async Task<BridgeAnswer> DispatchAsync(Guid id, BridgeCall call, CancellationTokenSource connection)
+    {
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(call.Request.GetRawText())));
+        string marker = Path.Combine(receipts, $"{Endpoint.Product}-{id:N}.stamp");
+        if (calls.TryGetValue(id, out var previous))
         {
-            try { return await execute(request, operation.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return new(false, "parcial", "Operação interrompida; consulte estado antes de qualquer repetição."); }
-            catch { return new(false, "parcial", "Falha no host; resultado não confirmado. Consulte o estado."); }
+            if (!call.QueryOnly && previous.Hash != hash) return new(false, "bloqueada", "RequestId pertence a outro pedido.");
+            if (!previous.Task.IsCompleted) return new(false, "parcial", "O pedido ainda não terminou. Consulte o mesmo RequestId.");
+            return await previous.Task.ConfigureAwait(false);
         }
+        if (File.Exists(marker))
+            return new(false, "parcial", "Pedido registrado em outra sessão. Resultado incerto, confira o documento sem repetir a operação.");
+        if (call.QueryOnly) return new(false, "parcial", "Nenhum recibo nesta sessão. Confira o documento sem repetir a operação.");
+        if (calls.Count >= 1000) return new(false, "bloqueada", "Sessão atingiu o limite de pedidos.");
+        var remaining = call.Deadline.HasValue ? call.Deadline.Value - DateTimeOffset.UtcNow : TimeSpan.FromSeconds(90);
+        if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(1800))
+            return new(false, "bloqueada", "Prazo do pedido inválido ou esgotado.");
+        connection.CancelAfter(remaining);
+        if (!busy.TryAdd(Endpoint.Product, 0))
+            return new(false, "bloqueada", "A operação anterior ainda está em andamento. Confira o documento antes de continuar.");
+        Task<BridgeAnswer> operation;
+        try
+        {
+            connection.Token.ThrowIfCancellationRequested();
+            // Reserva durável e sem conteúdo do documento, credenciais ou resposta da API.
+            // Após reinício só o registro de tentativa continua válido, jamais uma permissão de repetição.
+            using (var file = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(file, new { Endpoint.ProcessId, Endpoint.ProcessStartedUtcTicks, Endpoint.Pipe, Hash = hash });
+                file.Flush(true);
+            }
+            var token = connection.Token;
+            operation = Task.Run(() => InvokeAsync(call.Request, token));
+        }
+        catch
+        {
+            busy.TryRemove(Endpoint.Product, out _);
+            throw;
+        }
+        calls.Add(id, (hash, operation));
+        return await operation.WaitAsync(connection.Token).ConfigureAwait(false);
+    }
+
+    private async Task<BridgeAnswer> InvokeAsync(JsonElement request, CancellationToken token)
+    {
+        try
+        {
+            var current = JsonSerializer.Deserialize<BridgeEndpoint>(File.ReadAllText(endpointPath));
+            if (current?.Pipe != Endpoint.Pipe || token.IsCancellationRequested)
+                return new(false, "cancelada", "Sessão encerrada antes do início da operação.");
+            return await execute(request, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { return new(false, "parcial", "Operação interrompida. Confira o estado antes de qualquer repetição."); }
+        catch { return new(false, "parcial", "Falha no host. Resultado não confirmado, consulte o estado."); }
+        finally { busy.TryRemove(Endpoint.Product, out _); }
     }
     private bool Authenticated(string? token)
     {
@@ -155,14 +207,23 @@ public static class InProcessBridgeClient
         }
         return endpoints.ToArray();
     }
-    public static async Task<BridgeAnswer> SendAsync(BridgeEndpoint endpoint, string requestId, JsonElement request, CancellationToken ct)
+    public static Task<BridgeAnswer> SendAsync(BridgeEndpoint endpoint, string requestId, JsonElement request, CancellationToken ct,
+        DateTimeOffset? deadline = null) =>
+        ExchangeAsync(endpoint, requestId, request, false, deadline, ct);
+
+    public static Task<BridgeAnswer> StatusAsync(BridgeEndpoint endpoint, string requestId, CancellationToken ct) =>
+        endpoint.SupportsStatus ? ExchangeAsync(endpoint, requestId, JsonSerializer.SerializeToElement<object?>(null), true, null, ct)
+            : Task.FromResult(new BridgeAnswer(false, "parcial", "Esta sessão não suporta consulta de recibos. Confira o documento sem repetir o pedido."));
+
+    private static async Task<BridgeAnswer> ExchangeAsync(BridgeEndpoint endpoint, string requestId, JsonElement request,
+        bool queryOnly, DateTimeOffset? deadline, CancellationToken ct)
     {
-        if (!Guid.TryParse(requestId, out _) || endpoint.ExpiresAt <= DateTimeOffset.UtcNow) throw new ArgumentException("Sessão/requestId inválido.");
+        if (!Guid.TryParse(requestId, out var id) || endpoint.ExpiresAt <= DateTimeOffset.UtcNow) throw new ArgumentException("Sessão/requestId inválido.");
         await using var pipe = new NamedPipeClientStream(".", endpoint.Pipe, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         await pipe.ConnectAsync(5000, ct).ConfigureAwait(false);
         using var reader = new StreamReader(pipe, new UTF8Encoding(false), false, 4096, true);
         using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 4096, true) { AutoFlush = true };
-        string line = JsonSerializer.Serialize(new BridgeCall(requestId, endpoint.Token, request));
+        string line = JsonSerializer.Serialize(new BridgeCall(id.ToString("D"), endpoint.Token, request, queryOnly, deadline));
         if (line.Length > 65536) throw new ArgumentException("Pedido excede 64 KiB.");
         await writer.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
         return JsonSerializer.Deserialize<BridgeAnswer>(await InProcessBridgeServer.ReadBoundedLineAsync(reader, ct, 4_000_000).ConfigureAwait(false))

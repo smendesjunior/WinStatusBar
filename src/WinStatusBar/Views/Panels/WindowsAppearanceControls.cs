@@ -16,6 +16,12 @@ internal sealed class WindowsAppearanceControls
     private readonly Grid _customModes = new() { ColumnSpacing = 8, Visibility = Visibility.Collapsed };
     private readonly TextBlock _colorFeedback = PanelKit.Caption("", 11), _themeFeedback = PanelKit.Caption("", 11);
     private readonly TextBlock _themeDescription = PanelKit.Caption("", 11);
+    private readonly Border _themeHost = new();
+    private readonly SnapshotReader<AppearanceSnapshot> _reader = new(() => new(WindowsAppearancePreferences.Read(),
+        WindowsThemeCatalog.AutomaticAccent(), WindowsThemeCatalog.RecentColors(), WindowsThemeCatalog.Read()));
+    private sealed record AppearanceSnapshot(WindowsAppearance State, bool Automatic, IReadOnlyList<uint> Recent,
+        IReadOnlyList<WindowsThemePreview> Themes);
+    private int _version;
     private bool _loading, _changing;
 
     public WindowsAppearanceControls()
@@ -46,7 +52,7 @@ internal sealed class WindowsAppearanceControls
         {
             var color = picker.Color;
             uint argb = 0xff000000u | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
-            _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccent(false, argb), true);
+            _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccentAsync(false, argb), true);
         }));
         moreColors.Children.Add(new Expander { Header = "Cor personalizada", Content = custom, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         moreColors.Children.Add(Row("Iniciar e barra de tarefas", _taskbar));
@@ -57,36 +63,40 @@ internal sealed class WindowsAppearanceControls
             _customModes.Visibility = _mode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
             if (!_loading && _mode.SelectedIndex < 2 && _mode.SelectedIndex >= 0) { bool light = _mode.SelectedIndex == 0; _ = ChangeAsync(() => WindowsAppearancePreferences.SetMode(light, light), true); }
         };
-        _accent.SelectionChanged += (_, _) => { if (!_loading && _accent.SelectedIndex >= 0) { bool automatic = _accent.SelectedIndex == 0; _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccent(automatic), true); } };
+        _accent.SelectionChanged += (_, _) => { if (!_loading && _accent.SelectedIndex >= 0) { bool automatic = _accent.SelectedIndex == 0; _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccentAsync(automatic), true); } };
 
         Colors.Children.Add(_colorFeedback);
         Themes.Children.Add(PanelKit.Title("Temas"));
-        Themes.Children.Add(BuildThemes());
+        Themes.Children.Add(_themeHost);
         Themes.Children.Add(_themeDescription);
         Themes.Children.Add(_themeFeedback);
-        _transparency.Toggled += (_, _) => { if (!_loading) _ = ChangeAsync(() => WindowsAppearancePreferences.SetTransparency(_transparency.IsOn), true); };
-        _borders.Toggled += (_, _) => { if (!_loading) _ = ChangeAsync(() => WindowsAppearancePreferences.SetAccentOnBorders(_borders.IsOn), true); };
-        _taskbar.Toggled += (_, _) => { if (!_loading) _ = ChangeAsync(() => WindowsAppearancePreferences.SetAccentOnTaskbar(_taskbar.IsOn), true); };
+        _transparency.Toggled += (_, _) => { if (!_loading) { bool on = _transparency.IsOn; _ = ChangeAsync(() => WindowsAppearancePreferences.SetTransparency(on), true); } };
+        _borders.Toggled += (_, _) => { if (!_loading) { bool on = _borders.IsOn; _ = ChangeAsync(() => WindowsAppearancePreferences.SetAccentOnBorders(on), true); } };
+        _taskbar.Toggled += (_, _) => { if (!_loading) { bool on = _taskbar.IsOn; _ = ChangeAsync(() => WindowsAppearancePreferences.SetAccentOnTaskbar(on), true); } };
         _apps.SelectionChanged += (_, _) => { if (!_loading && _apps.SelectedIndex >= 0) { bool light = _apps.SelectedIndex == 0; _ = ChangeAsync(() => WindowsAppearancePreferences.SetMode(light, null), false); } };
         _windows.SelectionChanged += (_, _) => { if (!_loading && _windows.SelectedIndex >= 0) { bool light = _windows.SelectedIndex == 0; _ = ChangeAsync(() => WindowsAppearancePreferences.SetMode(null, light), false); } };
     }
 
-    public void Refresh()
+    public async Task RefreshAsync()
     {
-        _loading = true;
+        int version = ++_version;
         try
         {
-            var state = WindowsAppearancePreferences.Read();
+            var data = await _reader.ReadAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            if (version != _version || _changing) return;
+            _loading = true;
+            _themeHost.Child = data.Themes.Count == 0 ? PanelKit.Caption("Temas indisponíveis.") : BuildThemes(data.Themes);
+            var state = data.State;
             _mode.SelectedIndex = state.AppsLight == state.WindowsLight ? (state.AppsLight ? 0 : 1) : 2;
-            _accent.SelectedIndex = WindowsThemeCatalog.AutomaticAccent() ? 0 : 1;
+            _accent.SelectedIndex = data.Automatic ? 0 : 1;
             _recent.Children.Clear();
-            foreach (uint color in WindowsThemeCatalog.RecentColors())
+            foreach (uint color in data.Recent)
             {
                 var swatch = new Button { Width = 46, Height = 38, CornerRadius = new CornerRadius(5), Background = Brush(color) };
                 string name = "#" + (color & 0xffffff).ToString("X6");
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(swatch, "Cor " + name);
                 ToolTipService.SetToolTip(swatch, name);
-                swatch.Click += (_, _) => _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccent(false, color), true);
+                swatch.Click += (_, _) => _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccentAsync(false, color), true);
                 _recent.Children.Add(swatch);
             }
             if (_recent.Children.Count == 0) _recent.Children.Add(PanelKit.Caption("Nenhuma cor recente registrada."));
@@ -99,21 +109,29 @@ internal sealed class WindowsAppearanceControls
             ToolTipService.SetToolTip(_taskbar, state.WindowsLight ? Localization.T("Disponível com o Windows no modo escuro.") : null);
             _themeDescription.Text = Localization.T(state.AppsLight == state.WindowsLight ? (state.AppsLight ? "Modo atual: claro" : "Modo atual: escuro") : "Modo atual: personalizado");
         }
-        catch (Exception ex) { _colorFeedback.Visibility = _themeFeedback.Visibility = Visibility.Visible; _colorFeedback.Text = _themeFeedback.Text = Localization.T("Não foi possível ler a personalização."); App.Log("Personalização: " + ex.Message); }
+        catch (Exception ex) { if (version != _version) return; _themeHost.Child = PanelKit.Caption("Temas indisponíveis."); _colorFeedback.Visibility = _themeFeedback.Visibility = Visibility.Visible; _colorFeedback.Text = _themeFeedback.Text = Localization.T("Não foi possível ler a personalização."); App.Log("Personalização: " + ex.Message); }
         finally { _loading = false; }
     }
 
-    private async Task ChangeAsync(Action change, bool colors)
+    private Task ChangeAsync(Action change, bool colors) =>
+        ChangeAsync(() => { change(); return Task.FromResult(true); }, colors);
+
+    private async Task ChangeAsync(Func<Task<bool>> change, bool colors)
     {
         if (_changing) return;
+        ++_version;
         _changing = true;
         SetEnabled(Colors, false); SetEnabled(Themes, false);
         var feedback = colors ? _colorFeedback : _themeFeedback;
         feedback.Visibility = Visibility.Visible;
         feedback.Text = Localization.T("Aplicando…");
-        try { await Task.Run(change); feedback.Text = Localization.T("Aplicado no Windows."); }
+        try
+        {
+            bool confirmed = await Task.Run(change);
+            feedback.Text = Localization.T(confirmed ? "Aplicado no Windows." : "Pedido enviado. O Windows ainda não confirmou a cor.");
+        }
         catch (Exception ex) { feedback.Text = Localization.T("O Windows não permitiu esta alteração."); App.Log("Personalização: " + ex.Message); }
-        finally { _changing = false; SetEnabled(Colors, true); SetEnabled(Themes, true); Refresh(); }
+        finally { _changing = false; SetEnabled(Colors, true); SetEnabled(Themes, true); await RefreshAsync(); }
     }
 
     private static Microsoft.UI.Xaml.Media.SolidColorBrush Brush(uint argb) => new(Windows.UI.Color.FromArgb(255, (byte)(argb >> 16), (byte)(argb >> 8), (byte)argb));
@@ -136,17 +154,18 @@ internal sealed class WindowsAppearanceControls
             string label = "#" + colors[i].ToString("X6");
             ToolTipService.SetToolTip(swatch, label);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(swatch, "Cor " + label);
-            swatch.Click += (_, _) => _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccent(false, color), true);
+            swatch.Click += (_, _) => _ = ChangeAsync(() => WindowsThemeCatalog.ApplyAccentAsync(false, color), true);
             Grid.SetColumn(swatch, i % 9); Grid.SetRow(swatch, i / 9); grid.Children.Add(swatch);
         }
         return grid;
     }
 
-    private static Grid BuildThemes()
+    private Grid BuildThemes(IReadOnlyList<WindowsThemePreview> themes)
     {
         var grid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
         for (int i = 0; i < 4; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-        var themes = WindowsThemeCatalog.Read();
+        var homonyms = themes.GroupBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.CurrentCultureIgnoreCase);
         for (int i = 0; i < themes.Count; i++)
         {
             if (i % 4 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -161,9 +180,16 @@ internal sealed class WindowsAppearanceControls
             var tile = new StackPanel { Spacing = 3 }; tile.Children.Add(preview);
             tile.Children.Add(new TextBlock { Text = theme.Name, FontSize = 10, MaxWidth = 98, TextTrimming = TextTrimming.CharacterEllipsis });
             var button = new Button { Content = tile, Padding = new Thickness(3), HorizontalAlignment = HorizontalAlignment.Stretch };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, theme.Name);
-            ToolTipService.SetToolTip(button, theme.Name);
-            button.Click += (_, _) => WindowsLauncherService.Shell(theme.Path);
+            string label = homonyms.Contains(theme.Name) ? $"{theme.Name} · {theme.Path}" : theme.Name;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, label);
+            ToolTipService.SetToolTip(button, label);
+            button.Click += async (_, _) =>
+            {
+                if (File.Exists(theme.Path)) { WindowsLauncherService.Shell(theme.Path); return; }
+                _themeFeedback.Text = "Tema indisponível.";
+                _themeFeedback.Visibility = Visibility.Visible;
+                await RefreshAsync();
+            };
             Grid.SetRow(button, i / 4); Grid.SetColumn(button, i % 4); grid.Children.Add(button);
         }
         return grid;
@@ -206,4 +232,3 @@ internal sealed class WindowsAppearanceControls
         return new Border { Child = row, Padding = new Thickness(10, 6, 10, 6), CornerRadius = new CornerRadius(6), Background = PanelKit.Res("CardBackgroundFillColorDefaultBrush") };
     }
 }
-

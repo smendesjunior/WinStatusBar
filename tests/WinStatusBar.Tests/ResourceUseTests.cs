@@ -228,10 +228,10 @@ public class ResourceUseTests
         Assert.NotNull(engines);
         Assert.NotEmpty(engines);
         Assert.All(engines, e => { Assert.StartsWith(adapter.LuidKey, e.Key); Assert.InRange(e.Value, 0, 100); });
-        // Uso por processo (o próprio teste): zero na primeira leitura, valor válido na segunda.
+        // Uso por processo (o próprio teste): a primeira leitura só inicia o intervalo, a segunda mede.
         var self = new HashSet<uint> { (uint)Environment.ProcessId };
         var luids = supported.Select(a => a.Luid).ToList();
-        Assert.Equal(0, stats.ProcessUtilization(luids, self));
+        Assert.Null(stats.ProcessUtilization(luids, self));
         Thread.Sleep(100);
         Assert.InRange(stats.ProcessUtilization(luids, self) ?? -1, 0, 100);
     }

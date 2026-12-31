@@ -13,6 +13,13 @@ public sealed class WindowsUpdateManualController(Func<WindowsUpdateStatus> read
 }
 public static class WindowsUpdatePresentation
 {
+    public const string GlobalRequestNotice = "O pedido vale para todas as atualizações elegíveis, inclusive novas. O Windows decide o que baixar e instalar.";
+    public static string Signature(WindowsUpdateEntry entry)
+        => $"{entry.UpdateId}|{entry.Revision}|{entry.Title}|{entry.Status}|{entry.ErrorCode}|{entry.Downloaded}|{entry.Activity}";
+    public static string RestartDetail((int Start, int End)? hours) => hours is { } h
+        ? $"Horário ativo informado das {h.Start:00}h às {h.End:00}h{(h.End < h.Start ? " do dia seguinte" : "")}. Horário de reinício não confirmado."
+        : "Reinicie para concluir a instalação das atualizações.";
+
     public static WindowsUpdateStatus FromNative(IReadOnlyList<WindowsUpdateEntry> pending,DateTime? last,bool updateNeedsRestart)
     {
         var state=WindowsUpdateStatus.FromResult(updateNeedsRestart,true,pending.Count,last);
@@ -33,5 +40,3 @@ public static class WindowsUpdatePresentation
         _ => s.Error is null ? "Verificar se há atualizações" : "Ocorreu um erro",
     };
 }
-
-

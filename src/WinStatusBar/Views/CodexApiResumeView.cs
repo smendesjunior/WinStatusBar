@@ -7,7 +7,7 @@ namespace WinStatusBar.Views;
 
 /// <summary>
 /// Seção "Conversas paradas pela cota" do menu da cota do Codex e os cartões das continuações pela API.
-/// Não guarda estado próprio: o menu é refeito a cada 5 s (e pausa enquanto a escolha ou uma confirmação está aberta).
+/// A barra atualiza a seção quando os dados mudam e pausa enquanto a escolha ou uma confirmação está aberta.
 /// Nada abre janela por cima: a barra tem só a altura da faixa, e uma janela de diálogo dela ficaria invisível.
 /// </summary>
 internal static class CodexApiResumeView
@@ -20,9 +20,9 @@ internal static class CodexApiResumeView
     /// </summary>
     public static UIElement? Section(CodexApiResumeService svc, ElementTheme theme, double columnsWidth = 0, double columnSpacing = 20, bool divider = true)
     {
-        if (!svc.Enabled && !svc.Supervisor.HasUnfinished) return null;
-        if (!ApiResumeText.ShowSection(svc.CodexBlocked, svc.Supervisor.HasUnfinished)) return null;
-        svc.SectionShown();
+        var visible = svc.VisibleJobs;
+        if (!ApiResumeText.ShowSection(svc.Enabled && svc.CodexBlocked, svc.Supervisor.HasUnfinished, visible.Count > 0)) return null;
+        if (svc.Enabled && svc.CodexBlocked) svc.SectionShown();
         bool wide = columnsWidth > Width;
         var root = new StackPanel { Spacing = 8, Width = wide ? columnsWidth : Width };
         if (divider)
@@ -45,9 +45,13 @@ internal static class CodexApiResumeView
         var panel = left;
         panel.Children.Add(Text(ApiResumeText.SectionTitle, bold: true));
         var stops = svc.LastScan?.Stops;
-        panel.Children.Add(Text(stops is null ? Localization.T("Procurando conversas paradas pela cota…") : ApiResumeText.Summary(stops)));
+        if (!svc.Enabled && svc.Supervisor.HasUnfinished) panel.Children.Add(Caption(ApiResumeText.Paused));
+        if (svc.Enabled && svc.CodexBlocked)
+            panel.Children.Add(Text(stops is null ? Localization.T("Procurando conversas paradas pela cota…")
+            : App.Current.Settings.Current.PrivacyMode && stops.Count > 0 ? $"{ApiResumeText.SectionTitle} · {stops.Count}"
+            : ApiResumeText.Summary(stops, svc.LastScan?.Partial == true)));
 
-        if (stops is { Count: > 0 })
+        if (svc.Enabled && svc.CodexBlocked && stops is { Count: > 0 })
         {
             var choose = new StackPanel { Spacing = 8 };
             var button = new Button
@@ -72,12 +76,13 @@ internal static class CodexApiResumeView
             if (svc.IsStoreBuild) choose.Children.Add(Caption(ApiResumeText.StoreHint));
             panel.Children.Add(choose);
         }
-        foreach (var job in svc.VisibleJobs) jobs.Children.Add(JobCard(job, svc));
+        foreach (var job in visible) jobs.Children.Add(JobCard(job, svc));
         return root;
     }
 
     public static FrameworkElement JobCard(ApiResumeJob job, CodexApiResumeService svc)
     {
+        job = Core.Ai.ActivityPrivacy.Job(job, App.Current.Settings.Current.PrivacyMode);
         var now = DateTimeOffset.Now;
         var card = new StackPanel { Spacing = 3 };
         card.Children.Add(Text(job.Title, bold: true));
@@ -112,6 +117,8 @@ internal static class CodexApiResumeView
             buttons.Children.Add(new Button { Content = ApiResumeText.Stopping, IsEnabled = false });
         foreach (var action in actions)
         {
+            if ((!svc.Enabled || svc.IsStoreBuild) &&
+                action is ApiResumeAction.AllowWhenQuotaBack or ApiResumeAction.Retry or ApiResumeAction.ContinueAgain) continue;
             var b = new Button { Content = ApiResumeText.ActionLabel(action) };
             b.Click += (_, _) => Run(action, job, svc, card, buttons);
             buttons.Children.Add(b);

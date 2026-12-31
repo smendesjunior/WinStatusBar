@@ -1,8 +1,6 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
+using WinStatusBar.Core.Ai;
+using WinStatusBar.Core.Ai.Codex.ApiResume;
 using System.Text.Json.Nodes;
-using WinStatusBar.Core.Settings;
 
 namespace CodexIAs;
 
@@ -60,32 +58,15 @@ internal static class OpenAiKey
         return result;
     }
 
-    private static string DpapiFile => Path.Combine(Paths.LocalAppData, "OpenAI", "CodexApiGateway", "openai-key.dpapi");
-
-    /// <summary>Chave da API OpenAI, ou null quando não há nenhuma cadastrada.</summary>
+    /// <summary>Usa o mesmo perfil do cartão da barra. Uma falha de leitura nunca libera a chave legada.</summary>
     public static string? Get()
     {
         try
         {
-            if (File.Exists(DpapiFile))
-            {
-                // ConvertFrom-SecureString do PowerShell: DPAPI do usuário, texto UTF-16LE, gravado em hexadecimal.
-                byte[] raw = Convert.FromHexString(File.ReadAllText(DpapiFile).Trim().TrimStart('﻿'));
-                byte[] plain = ProtectedData.Unprotect(raw, null, DataProtectionScope.CurrentUser);
-                try { if (Encoding.Unicode.GetString(plain) is { Length: > 0 } key) return key; }
-                finally { Array.Clear(plain); }
-            }
+            var settings = BarSettings.Load();
+            if (!BarSettings.Verified(settings)) return null;
+            return OpenAiApiKey.Resolve(settings, api => ApiCredentials.Resolve(api.Resource, api.Kind, api.BaseUrl)?.Key);
         }
-        catch (Exception ex) { Log.Write("OpenAI — minha API: chave protegida não lida: " + ex.GetType().Name); }
-        try
-        {
-            // BarSettings abre o settings.json sem travar a gravação da barra e guarda a leitura enquanto o arquivo não muda.
-            foreach (var api in BarSettings.Load().CustomApis)
-                if (Uri.TryCreate(api.BaseUrl.Trim(), UriKind.Absolute, out var u) && u.Host.Equals("api.openai.com", StringComparison.OrdinalIgnoreCase)
-                    && Providers.ApiProvider.Key(api.Resource) is { Length: > 0 } key)
-                    return key;
-        }
-        catch { }
-        return null;
+        catch (Exception ex) { Log.Write("OpenAI — minha API: chave indisponível (" + ex.GetType().Name + ")"); return null; }
     }
 }

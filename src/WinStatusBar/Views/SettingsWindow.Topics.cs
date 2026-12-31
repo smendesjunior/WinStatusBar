@@ -93,7 +93,12 @@ public sealed partial class SettingsWindow
             if (buttons.Count != 0)
                 for (int i = 0; i < buttons.Count; i++) buttons[i].IsChecked = i == index;
             if (current == index) return;
-            if (current >= 0) panels[current].Visibility = Visibility.Collapsed;
+            if (current >= 0)
+            {
+                if (tag == "command") CancelHotkeyRecording();
+                if (tag == "about") ResetDiagnostics();
+                panels[current].Visibility = Visibility.Collapsed;
+            }
             current = index;
             panels[index].Visibility = Visibility.Visible;
             if (bar.Items.Count != 0) bar.SelectedItem = bar.Items[index];
@@ -148,7 +153,12 @@ public sealed partial class SettingsWindow
         }
         else
         {
-            foreach (var text in names) bar.Items.Add(new SelectorBarItem { Text = text });
+            foreach (var text in names)
+            {
+                var item = new SelectorBarItem { Text = text };
+                AutomationProperties.SetName(item, text);
+                bar.Items.Add(item);
+            }
             bar.SelectionChanged += (_, _) => { if (bar.SelectedItem != null) Select(bar.Items.IndexOf(bar.SelectedItem)); };
             page.Children.Add(bar);
         }

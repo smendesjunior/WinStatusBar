@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using WinStatusBar.Core.Ai;
+using WinStatusBar.Automation;
 
 namespace WinStatusBar.ExecutorExpansion;
 
@@ -21,7 +22,7 @@ public static class VerifiedFileRename
                 throw new ArgumentException("Origem ausente ou destino já existe; nada foi renomeado.");
             if (!string.Equals(Path.GetDirectoryName(source), Path.GetDirectoryName(destination), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Renomeação mantém a pasta; para mover entre pastas use file/move com destino explícito.");
-            normalized.Add((source, destination));
+            normalized.Add((source, RenameDestination.Resolve(source, destination)));
         }
         var plan = new List<PlanStep>();
         foreach (var pair in normalized)
@@ -43,24 +44,29 @@ public static class VerifiedFileRename
         bool started = false;
         try
         {
-            // Prevent concurrent writers; allow our own atomic rename while keeping the source content handle.
-            await using var source = new FileStream(r.Path, FileMode.Open, FileAccess.Read,
-                FileShare.Read | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            string before = Convert.ToHexString(await SHA256.HashDataAsync(source, ct));
-            if (!before.Equals(r.Value, StringComparison.Ordinal))
-                return new("Origem mudou após planejamento; renomeação bloqueada.", Success: false, Status: DesktopStatus.Blocked);
-            ct.ThrowIfCancellationRequested();
-            started = true; File.Move(r.Path, r.To, false);
-            string after = await FingerprintAsync(r.To, ct);
-            return !File.Exists(r.Path) && before == after
-                ? new("Arquivo renomeado; origem ausente e SHA-256 do destino conferidos.", Method: "File.Move+SHA256")
-                : new("Renomeação ocorreu, mas a verificação não confere. Preserve o estado e não repita automaticamente.", Success: false, Status: DesktopStatus.Partial, Method: "File.Move+SHA256");
+            string from = Path.GetFullPath(r.Path);
+            string to = RenameDestination.Resolve(from, Path.GetFullPath(r.To));
+            string before;
+            using (var handle = FileTarget.OpenForRename(from))
+            {
+                await using var source = new FileStream(handle, FileAccess.Read, 65536, isAsync: false);
+                before = Convert.ToHexString(await SHA256.HashDataAsync(source, ct));
+                if (!before.Equals(r.Value, StringComparison.Ordinal))
+                    return new("Origem mudou após planejamento; renomeação bloqueada.", Success: false, Status: DesktopStatus.Blocked);
+                ct.ThrowIfCancellationRequested();
+                FileTarget.Rename(handle, to);
+                started = true;
+            }
+            string after = await FingerprintAsync(to, ct);
+            return !Path.Exists(from) && before == after
+                ? new("Arquivo renomeado; origem ausente e SHA-256 do destino conferidos.", Method: "FileRenameInfo+SHA256")
+                : new("Renomeação ocorreu, mas a verificação não confere. Preserve o estado e não repita automaticamente.", Success: false, Status: DesktopStatus.Partial, Method: "FileRenameInfo+SHA256");
         }
         catch (OperationCanceledException) when (started)
         { return new("Interrompida após iniciar renomeação; consulte os dois caminhos antes de repetir.", Success: false, Status: DesktopStatus.Partial); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         { return new(started ? "Resultado da renomeação não confirmado; consulte origem e destino." : "Arquivo em uso/sem acesso ou destino indisponível; não foi renomeado.",
-            Success: false, Status: started ? DesktopStatus.Partial : DesktopStatus.Blocked, Method: "File.Move+SHA256"); }
+            Success: false, Status: started ? DesktopStatus.Partial : DesktopStatus.Blocked, Method: "FileRenameInfo+SHA256"); }
     }
     private static async Task<string> FingerprintAsync(string path, CancellationToken ct)
     {

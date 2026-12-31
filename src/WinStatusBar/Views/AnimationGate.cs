@@ -40,6 +40,7 @@ internal static class AnimationGate
             subscribed = true;
             Core.Presence.Changed += OnChanged;
             EffectsChanged += Notify;
+            sync(); // o controle pode ter sido recarregado sem mudar de tamanho ou estado
         }
         if (element.IsLoaded) Subscribe();
         element.Loaded += (_, _) => Subscribe();

@@ -1,4 +1,5 @@
 ﻿using WinStatusBar.Core.Ai;
+using WinStatusBar.Core.Ai.Codex.ApiResume;
 using WinStatusBar.Core.Settings;
 
 namespace WinStatusBar.Services;
@@ -20,12 +21,13 @@ internal static class ProviderApiKeys
     public static readonly Provider Anthropic = new("anthropic", "anthropic", "Claude API", "https://api.anthropic.com", "api.anthropic.com",
         "WinStatusBar.AnthropicAdmin", "sk-ant-admin", "https://console.anthropic.com/settings/keys", "https://console.anthropic.com/settings/admin-keys");
 
-    /// <summary>A entrada da lista de APIs próprias que fala com este serviço (a primeira, se houver mais de uma).</summary>
-    public static CustomApi? Entry(AppSettings s, Provider p) => s.CustomApis.FirstOrDefault(a =>
-        string.Equals(a.Kind, p.Kind, StringComparison.OrdinalIgnoreCase)
-        && Uri.TryCreate(a.BaseUrl, UriKind.Absolute, out var u) && string.Equals(u.Host, p.Host, StringComparison.OrdinalIgnoreCase));
+    /// <summary>Somente o perfil da API oficial, no tipo e endereço exatos do cartão.</summary>
+    public static CustomApi? Entry(AppSettings s, Provider p) => p.Id == "openai"
+        ? OpenAiApiKey.Profile(s)
+        : s.CustomApis.FirstOrDefault(a => ApiCredentials.IsCustom(a.Resource) && a.Kind == p.Kind
+            && ApiCredentials.Endpoint(a.BaseUrl) == p.BaseUrl);
 
-    public static string? ChatKey(AppSettings s, Provider p) => Entry(s, p) is { } e ? ApiKeyStore.Get(e.Resource) : null;
+    public static string? ChatKey(AppSettings s, Provider p) => Entry(s, p) is { } e ? ApiKeyStore.Get(e) : null;
     public static string? AdminKey(Provider p) => ApiKeyStore.Get(p.AdminResource);
 
     /// <summary>Confere a chave de conversa listando os modelos; devolve o catálogo ou a explicação do erro.</summary>
@@ -39,15 +41,13 @@ internal static class ProviderApiKeys
     /// <summary>Grava a chave de conversa, criando a entrada "OpenAI API"/"Claude API" quando falta. Ativa a entrada se a API própria ativa era ela.</summary>
     public static void SaveChatKey(AppSettings s, Provider p, string key, AgentPrompt.Catalog catalog)
     {
-        var entry = Entry(s, p);
-        if (entry is null)
-        {
-            entry = new CustomApi { Name = p.Name, Kind = p.Kind, BaseUrl = p.BaseUrl, Resource = "WinStatusBar.CommandApi." + Guid.NewGuid().ToString("N")[..8] };
-            s.CustomApis.Add(entry);
-        }
+        var entry = Entry(s, p) ?? new CustomApi { Name = p.Name, Kind = p.Kind, BaseUrl = p.BaseUrl,
+            Resource = "WinStatusBar.CommandApi." + Guid.NewGuid().ToString("N")[..8] };
+        if (p.Id == "openai") OpenAiApiKey.RetireLegacy();
+        ApiKeyStore.Set(key, entry.Resource, p.Kind, p.BaseUrl);
+        if (!s.CustomApis.Contains(entry)) s.CustomApis.Add(entry);
         if (string.IsNullOrWhiteSpace(entry.DefaultModel) || catalog.Models.All(o => o.Id != entry.DefaultModel))
             entry.DefaultModel = PreferredModel(p, catalog);
-        ApiKeyStore.Set(key, entry.Resource);
         if (s.ApiCredentialResource == entry.Resource) AdditionalAiAccounts.ActivateCustom(s, entry);
     }
 
@@ -55,9 +55,9 @@ internal static class ProviderApiKeys
     public static void RemoveChatKey(AppSettings s, Provider p)
     {
         if (Entry(s, p) is not { } entry) return;
+        if (p.Id == "openai") OpenAiApiKey.RetireLegacy();
         ApiKeyStore.Set(null, entry.Resource);
-        s.CustomApis.Remove(entry);
-        if (s.ApiCredentialResource == entry.Resource && s.CustomApis.FirstOrDefault() is { } other) AdditionalAiAccounts.ActivateCustom(s, other);
+        ApiProfiles.Remove(s, entry);
     }
 
     public static async Task<string?> VerifyAdminKeyAsync(Provider p, string key, CancellationToken ct)

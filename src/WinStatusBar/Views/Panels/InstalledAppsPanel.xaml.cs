@@ -35,13 +35,34 @@ public sealed partial class InstalledAppsPanel : UserControl
         AppsList.ItemsSource = found;
         CountText.Text = $"{found.Length} de {_apps.Length} aplicativos";
     }
+    // O ListView reutiliza as imagens. Cancela a requisição anterior ao reciclar ou ocultar a linha.
+    private void IconLoaded(object sender, RoutedEventArgs e) => _ = LoadIconAsync((Image)sender);
+    private void IconChanged(FrameworkElement sender, DataContextChangedEventArgs e) => _ = LoadIconAsync((Image)sender);
+    private void IconUnloaded(object sender, RoutedEventArgs e) => ResetIcon((Image)sender);
+    private static void ResetIcon(Image image)
+    {
+        if (image.Tag is CancellationTokenSource loading) loading.Cancel();
+        image.Tag = null;
+        image.Source = null;
+    }
+    private static async Task LoadIconAsync(Image image)
+    {
+        ResetIcon(image);
+        if (!image.IsLoaded || image.DataContext is not InstalledAppRow row || row.App.IconPath is not string path) return;
+        using var loading = new CancellationTokenSource();
+        image.Tag = loading;
+        var icon = await IconService.ShellIconAsync(path, 32, loading.Token);
+        if (loading.IsCancellationRequested || !ReferenceEquals(image.Tag, loading)) return;
+        image.Tag = null;
+        if (ReferenceEquals(image.DataContext, row)) image.Source = icon;
+    }
     private void SearchChanged(object sender, TextChangedEventArgs e) => Filter();
     private async void RefreshClick(object sender, RoutedEventArgs e) => await RefreshAsync();
     private void UninstallClick(object sender, RoutedEventArgs e)
     {
         if (_busy || (sender as Button)?.Tag is not InstalledAppRow row) return;
         _selected = row.App;
-        ConfirmationText.Text = $"Desinstalar {row.Name}?";
+        ConfirmationText.Text = $"Desinstalar {row.Name}?" + (row.Details.Length == 0 ? "" : "\n" + row.Details);
         Confirmation.Visibility = Visibility.Visible;
     }
     private void CancelClick(object sender, RoutedEventArgs e)
@@ -72,14 +93,4 @@ public sealed class InstalledAppRow(InstalledApplication app)
     public string Name => App.Name;
     public string Details => App.Details;
     public bool CanUninstall => App.Removable && (App.PackageName is not null || InstalledApplications.ParseUninstallCommand(App.UninstallCommand) is not null);
-    private bool _iconLoaded;
-    private ImageSource? _icon;
-    public ImageSource? Icon
-    {
-        get
-        {
-            if (!_iconLoaded) { _iconLoaded = true; if (App.IconPath is { } path) _icon = IconService.ShellIcon(path, 32); }
-            return _icon;
-        }
-    }
 }

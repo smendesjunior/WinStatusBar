@@ -7,11 +7,11 @@ try
         return WinStatusBar.Core.Metrics.WindowsUpdateInstallation.InstallSelection(args[1]);
     if (args.Length == 3 && args[0] == "--install-update" && int.TryParse(args[2], out int revision))
         return WinStatusBar.Core.Metrics.WindowsUpdateInstallation.Install(args[1], revision);
+    if (args.Length == 2 && args[0] is "--enable" or "--disable")
+        return SensorPermissionTask.ChangePermission(args[0] == "--enable", args[1]);
     if (args.Length != 1) return 2;
     switch (args[0])
     {
-        case "--enable": SensorPermissionTask.EnableFromCurrentExecutable(); return 0;
-        case "--disable": SensorPermissionTask.Disable(); return 0;
         case "--worker":
         {
             // Uso da rede por processo (eventos de rede do Windows), ao lado do sensor de temperatura. Uma cópia só:

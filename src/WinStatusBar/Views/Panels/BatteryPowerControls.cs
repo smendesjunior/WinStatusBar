@@ -81,6 +81,7 @@ internal sealed class BatteryPowerControls
     private async Task ChangeAsync(Action change)
     {
         try { change(); _feedback.Text = Localization.T("Alteração aplicada no Windows."); }
+        catch (PartialPowerChangeException ex) { _feedback.Text = Localization.T(ex.Message); App.Log("Alterar energia: " + ex); }
         catch (Exception ex) { _feedback.Text = Localization.T("O Windows não permitiu esta alteração. Use as configurações do Windows."); App.Log("Alterar energia: " + ex.Message); }
         _feedback.Visibility = Visibility.Visible;
         await RefreshAsync();

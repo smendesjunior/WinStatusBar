@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using WinStatusBar.Interop;
 using static WinStatusBar.Interop.Win32;
 
 namespace WinStatusBar.Services;
@@ -62,8 +63,8 @@ public sealed class AppBarService : IDisposable
     {
         if (!_registered) return;
         var abd = NewData();
+        _registered = false; // a chamada ao Shell pode entregar outras mensagens à janela
         SHAppBarMessage(ABM_REMOVE, ref abd);
-        _registered = false;
     }
 
     /// <summary>ABM_QUERYPOS → ajusta a altura → ABM_SETPOS → move a janela exatamente para o retângulo aprovado.</summary>
@@ -201,10 +202,10 @@ public sealed class AppBarService : IDisposable
                 if ((int)wParam is PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND)
                     _ = Task.Delay(1500).ContinueWith(_ => PostMessageW(_hwnd, CallbackMessage, (IntPtr)ABN_POSCHANGED, IntPtr.Zero));
                 break;
-            case WM_QUERYENDSESSION:
+            // WM_QUERYENDSESSION permite cancelamento. Só o término confirmado libera a reserva.
             case WM_ENDSESSION:
             case WM_DESTROY:
-                Unregister();
+                if (WindowLifetime.ReleasesAppBar(msg, wParam)) Unregister();
                 break;
         }
         return DefSubclassProc(hWnd, msg, wParam, lParam);

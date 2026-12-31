@@ -21,19 +21,20 @@ public static class CodexParsers
             double? used = Num(w, "usedPercent") ?? Num(w, "used_percent");
             if (used is null) return null;
             long? resets = Long(w, "resetsAt") ?? Long(w, "resets_at");
-            long? mins = Long(w, "windowDurationMins") ?? Long(w, "window_minutes");
-            string lbl = mins switch { 300 => "5h", 10080 => "7d", null => label, _ => mins < 1440 ? $"{mins / 60}h" : $"{mins / 1440}d" };
-            return new QuotaWindow(AgentKind.Codex, lbl, used.Value,
-                resets is null ? null : DateTimeOffset.FromUnixTimeSeconds(resets.Value), (int?)mins, now, source);
+            long? rawMinutes = Long(w, "windowDurationMins") ?? Long(w, "window_minutes");
+            int? minutes = rawMinutes is > 0 and <= int.MaxValue ? (int)rawMinutes : null;
+            string? nameFromProvider = Str(w, "label") ?? Str(w, "windowName") ?? Str(w, "window_name");
+            string lbl = !string.IsNullOrWhiteSpace(nameFromProvider) ? nameFromProvider
+                : minutes is { } m ? QuotaService.DurationLabel(m) : label;
+            return new QuotaWindow(AgentKind.Codex, lbl, used.Value, UnixTime(resets), minutes, now, source);
         }
-        var primary = Window("primary", "5h");
-        var secondary = Window("secondary", "7d");
+        var primary = Window("primary", "Principal");
+        var secondary = Window("secondary", "Secundária");
         // O Codex pode enviar a semana como "primary". Na barra, Primary é sempre o período curto.
         if (primary?.WindowMinutes == 10080 && (secondary is null || secondary.WindowMinutes == 300)
             || primary is null && secondary?.WindowMinutes == 300)
             (primary, secondary) = (secondary, primary);
         var access = AccessOf(outer, rl, official, now);
-        if (primary is null && secondary is null && access is null) return null;
         string? plan = Str(rl, "planType") ?? Str(rl, "plan_type");
         string? mainId = Str(rl, "limitId") ?? Str(rl, "limit_id");
 
@@ -64,15 +65,20 @@ public static class CodexParsers
         var credits = new List<ResetCredit>();
         if (outer.TryGetProperty("rateLimitResetCredits", out var rc) && rc.ValueKind == JsonValueKind.Object)
         {
-            if (rc.TryGetProperty("availableCount", out var ac) && ac.TryGetInt32(out var n)) resetCount = n;
+            if (rc.TryGetProperty("availableCount", out var ac) && ac.ValueKind == JsonValueKind.Number && ac.TryGetInt32(out var n) && n >= 0) resetCount = n;
             if (rc.TryGetProperty("credits", out var list) && list.ValueKind == JsonValueKind.Array)
                 foreach (var item in list.EnumerateArray())
                 {
-                    long? exp = Long(item, "expiresAt");
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var expires = UnixTime(Long(item, "expiresAt"));
+                    // Validade inválida não pode tornar um crédito consumível por prazo indeterminado.
+                    bool invalid = item.TryGetProperty("expiresAt", out var raw) && raw.ValueKind != JsonValueKind.Null && expires is null;
                     credits.Add(new ResetCredit(Str(item, "title") ?? global::WinStatusBar.Core.LocalizedText.T("Reset de limite"), Str(item, "description"),
-                        exp is null ? null : DateTimeOffset.FromUnixTimeSeconds(exp.Value), Str(item, "status") ?? "unknown") { Id = Str(item, "id") });
+                        expires, invalid ? "unknown" : Str(item, "status") ?? "unknown") { Id = Str(item, "id") });
                 }
         }
+        if (primary is null && secondary is null && access is null && extra.Count == 0
+            && resetCount is null && credits.Count == 0 && creditsText is null) return null;
         return new QuotaSnapshot
         {
             Primary = primary, Secondary = secondary, PlanType = plan, ObservedAt = now,
@@ -103,7 +109,7 @@ public static class CodexParsers
         foreach (var name in new[] { "reset_at", "resetAt" })
         {
             if (upsell.ValueKind != JsonValueKind.Object || !upsell.TryGetProperty(name, out var r)) continue;
-            if (r.ValueKind == JsonValueKind.Number && r.TryGetInt64(out var secs)) resetAt = DateTimeOffset.FromUnixTimeSeconds(secs);
+            if (r.ValueKind == JsonValueKind.Number && r.TryGetInt64(out var secs)) resetAt = UnixTime(secs);
             else if (r.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(r.GetString(), System.Globalization.CultureInfo.InvariantCulture,
                          System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed)) resetAt = parsed;
             if (resetAt is not null) break;
@@ -111,19 +117,30 @@ public static class CodexParsers
         return new CodexAccess(allowed, reached, spend, hasCredits, balance, title, resetAt, observedAt, official);
     }
 
+    private static DateTimeOffset? UnixTime(long? seconds) =>
+        seconds is { } value && value >= DateTimeOffset.MinValue.ToUnixTimeSeconds() && value <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? DateTimeOffset.FromUnixTimeSeconds(value) : null;
+
     /// <summary>Aplica uma linha do rollout à sessão. Retorna uma cota se a linha trouxer rate_limits.</summary>
-    public static QuotaSnapshot? ApplyRolloutLine(AgentSession session, string line)
+    public static QuotaSnapshot? ApplyRolloutLine(AgentSession session, string line) => ApplyRolloutLine(session, line, null);
+
+    internal static QuotaSnapshot? ApplyRolloutLine(AgentSession session, string line, Action? invalid)
     {
-        if (string.IsNullOrWhiteSpace(line) || line[0] != '{') return null;
+        if (string.IsNullOrWhiteSpace(line) || line[0] != '{') { invalid?.Invoke(); return null; }
         JsonDocument doc;
-        try { doc = JsonDocument.Parse(line); } catch (JsonException) { return null; }
+        try { doc = JsonDocument.Parse(line); } catch (JsonException) { invalid?.Invoke(); return null; }
         using (doc)
         {
             var root = doc.RootElement;
             string? type = Str(root, "type");
             if (!root.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return null;
-            DateTimeOffset ts = root.TryGetProperty("timestamp", out var t) && t.ValueKind == JsonValueKind.String
-                && DateTimeOffset.TryParse(t.GetString(), out var parsed) ? parsed : DateTimeOffset.Now;
+            DateTimeOffset ts = DateTimeOffset.Now;
+            if (root.TryGetProperty("timestamp", out var t)
+                && (t.ValueKind != JsonValueKind.String || !DateTimeOffset.TryParse(t.GetString(), out ts)))
+            {
+                invalid?.Invoke();
+                return null;
+            }
             string? ptype = Str(p, "type");
 
             switch (type)
@@ -173,13 +190,7 @@ public static class CodexParsers
             ExecutionProgress.FinishResponse(s);
             return;
         }
-        string code = "error";
-        if (error.TryGetProperty("codex_error_info", out var info))
-        {
-            if (info.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(info.GetString())) code = info.GetString()!;
-            else if (info.ValueKind == JsonValueKind.Object)
-                foreach (var prop in info.EnumerateObject()) { code = prop.Name; break; }
-        }
+        string code = ErrorCode(error);
         s.ExecutionEnded = true;
         s.StopReason = code;
         if (code == UsageLimitExceeded)
@@ -191,6 +202,15 @@ public static class CodexParsers
         s.State = AgentState.Error;
         s.Caption = global::WinStatusBar.Core.LocalizedText.F("Falha na execução · {0}",
             AiErrorExplainer.Explain(AgentPrompt.Target.Codex, Str(error, "message") ?? code).Short);
+    }
+
+    internal static string ErrorCode(JsonElement error)
+    {
+        if (Str(error, "codex_error_info") is { Length: > 0 } code) return code;
+        if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("codex_error_info", out var info)
+            && info.ValueKind == JsonValueKind.Object)
+            foreach (var prop in info.EnumerateObject()) return prop.Name;
+        return "error";
     }
 
     private static QuotaSnapshot? ApplyEvent(AgentSession s, string? ptype, JsonElement p, DateTimeOffset ts)
@@ -351,7 +371,7 @@ public static class CodexParsers
         try
         {
             using var doc = JsonDocument.Parse(argumentsJson);
-            if (!doc.RootElement.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Array) return null;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("plan", out var plan) || plan.ValueKind != JsonValueKind.Array) return null;
             double total = 0, done = 0;
             foreach (var step in plan.EnumerateArray())
             {
@@ -378,7 +398,7 @@ public static class CodexParsers
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     internal static double? Num(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var n) && double.IsFinite(n) ? n : null;
 
     internal static long? Long(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var l) ? l : null;

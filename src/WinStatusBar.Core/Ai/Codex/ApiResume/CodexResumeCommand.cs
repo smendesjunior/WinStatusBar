@@ -101,7 +101,10 @@ public static class CodexResumeCommand
             args.AddRange(["-c", "sandbox_workspace_write.network_access=" + (network ? "true" : "false")]);
         var excludes = configEnvExcludes.Where(e => !string.IsNullOrEmpty(e)).ToList();
         if (!excludes.Contains(KeyVariable, StringComparer.OrdinalIgnoreCase)) excludes.Add(KeyVariable);
-        args.AddRange(["-c", "shell_environment_policy.exclude=[" + string.Join(",", excludes.Select(Toml)) + "]"]);
+        string policy = "shell_environment_policy.exclude=[" + string.Join(",", excludes.Select(Toml)) + "]";
+        args.AddRange(["-c", policy]);
+        if (!string.IsNullOrWhiteSpace(activeProfile))
+            args.AddRange(["-c", "profiles." + TomlKey(activeProfile) + "." + policy]);
         args.AddRange(["--", Message]);
         return args;
     }
@@ -109,85 +112,10 @@ public static class CodexResumeCommand
     private static string TomlKey(string key) =>
         Regex.IsMatch(key, "^[A-Za-z0-9_-]+$") ? key : Toml(key);
 
-    private static string Toml(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    private static string Toml(string value) => "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"")
+        .Replace("\t", "\\t").Replace("\n", "\\n").Replace("\r", "\\r") + "\"";
 
-    /// <summary>Lê as exclusões de [shell_environment_policy] (ou da chave pontuada) e o forced_login_method da raiz.</summary>
-    public static CodexConfigFacts ReadConfig(string? configToml)
-    {
-        if (string.IsNullOrWhiteSpace(configToml)) return new([], false);
-        var excludes = new List<string>();
-        bool forced = false;
-        string? profile = null, provider = null;
-        string? table = null;
-        string? capturing = null; // texto do array de exclusões ainda aberto (multilinha)
-        foreach (var rawLine in configToml.Replace("\r\n", "\n").Split('\n'))
-        {
-            string line = StripComment(rawLine).Trim();
-            if (capturing is not null)
-            {
-                capturing += " " + line;
-                if (ArrayClosed(capturing)) { excludes.AddRange(Strings(capturing)); capturing = null; }
-                continue;
-            }
-            if (line.Length == 0) continue;
-            if (line.StartsWith('['))
-            {
-                table = line.Trim('[', ']', ' ').Replace(" ", "");
-                continue;
-            }
-            int eq = line.IndexOf('=');
-            if (eq <= 0) continue;
-            string key = line[..eq].Trim().Replace("\"", "").Replace("'", "").Replace(" ", "");
-            string value = line[(eq + 1)..].Trim();
-            string full = table is null ? key : table + "." + key;
-            if (full == "shell_environment_policy.exclude" && value.StartsWith('['))
-            {
-                if (ArrayClosed(value)) excludes.AddRange(Strings(value));
-                else capturing = value;
-            }
-            else if (table is null && key == "profile" && Strings(value).FirstOrDefault() is { Length: > 0 } p) profile = p;
-            else if (table is null && key == "model_provider" && Strings(value).FirstOrDefault() is { Length: > 0 } mp) provider = mp;
-            else if (table is null && key == "forced_login_method" && Strings(value).FirstOrDefault() is { } method
-                     && method.Equals("chatgpt", StringComparison.OrdinalIgnoreCase))
-                forced = true;
-        }
-        return new CodexConfigFacts(excludes, forced) { Profile = profile, ModelProvider = provider };
-    }
-
-    private static readonly Regex TomlString = new("\"((?:[^\"\\\\]|\\\\.)*)\"|'([^']*)'", RegexOptions.CultureInvariant);
-
-    private static IEnumerable<string> Strings(string value) =>
-        TomlString.Matches(value).Select(m => m.Groups[1].Success ? Regex.Unescape(m.Groups[1].Value) : m.Groups[2].Value);
-
-    private static bool ArrayClosed(string value)
-    {
-        int depth = 0; bool dq = false, sq = false;
-        for (int i = 0; i < value.Length; i++)
-        {
-            char c = value[i];
-            if (dq) { if (c == '\\') i++; else if (c == '"') dq = false; continue; }
-            if (sq) { if (c == '\'') sq = false; continue; }
-            if (c == '"') dq = true;
-            else if (c == '\'') sq = true;
-            else if (c == '[') depth++;
-            else if (c == ']' && --depth == 0) return true;
-        }
-        return false;
-    }
-
-    /// <summary>Tira o comentário "#" que não está dentro de um texto.</summary>
-    private static string StripComment(string line)
-    {
-        bool dq = false, sq = false;
-        for (int i = 0; i < line.Length; i++)
-        {
-            char c = line[i];
-            if (dq) { if (c == '\\') i++; else if (c == '"') dq = false; continue; }
-            if (sq) { if (c == '\'') sq = false; continue; }
-            if (c == '"') dq = true;
-            else if (c == '\'') sq = true;
-            else if (c == '#') return line[..i];
-        }
-        return line;
-    }
+    /// <summary>Somente a ausência comprovada do arquivo admite as regras padrão.</summary>
+    public static CodexConfigFacts ReadConfig(string? configToml) =>
+        string.IsNullOrWhiteSpace(configToml) ? new([], false) : new ResumeConfigReader(configToml).Read();
 }

@@ -12,7 +12,7 @@ public static partial class SetupErrorText
     private const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
     private const int DiskFull = unchecked((int)0x80070070), HandleDiskFull = unchecked((int)0x80070027);
 
-    public static string Explain(Exception ex, bool hadInstall, bool filesReplaced)
+    public static string Explain(Exception ex, bool hadInstall, bool filesReplaced, bool recoveryPending = false)
     {
         string reason = ex switch
         {
@@ -22,6 +22,7 @@ public static partial class SetupErrorText
             InvalidOperationException or InvalidDataException when IsOwnMessage(ex.Message) => ex.Message,
             _ => "A instalação falhou por um erro inesperado.",
         };
+        if (recoveryPending) return reason + " A recuperação da instalação ainda está pendente. Preserve os arquivos e abra o instalador novamente.";
         if (filesReplaced) return reason + " Os arquivos novos já foram copiados; abra o instalador de novo para concluir.";
         return hadInstall ? reason + " Nada foi alterado na instalação anterior." : reason;
     }

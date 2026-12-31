@@ -2,6 +2,7 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using WinStatusBar.Core.Ai.Claude;
+using WinStatusBar.Core.Ipc;
 using Xunit;
 namespace WinStatusBar.Tests;
 public class ClaudeUsageTests
@@ -225,6 +226,35 @@ public class ClaudeUsageTests
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => Now;
     }
+    [Fact]
+    public async Task LateAccountResponseFillsMissingWeekWithoutReplacingANewerStatusLine()
+    {
+        string path = Credentials();
+        var clock = new Clock();
+        var started = clock.Now;
+        try
+        {
+            ClaudeCodeProvider? provider = null;
+            var client = new ClaudeUsageClient(new HttpClient(new Handler(_ =>
+            {
+                clock.Now += TimeSpan.FromSeconds(2);
+                provider!.Apply(new EventMessage { Kind = "statusline", Event = "StatusLine", SessionId = "s",
+                    FiveHourUsed = 40, Timestamp = clock.Now.ToUnixTimeMilliseconds() });
+                clock.Now += TimeSpan.FromSeconds(2);
+                return new(HttpStatusCode.OK) { Content = new StringContent("""
+                    {"five_hour":{"utilization":20},"seven_day":{"utilization":33}}
+                    """) };
+            })), path);
+            using var active = provider = new ClaudeCodeProvider(client, clock);
+            await active.RefreshUsageAsync();
+            Assert.Equal(40, active.Quota!.Primary!.UsedPercent);
+            Assert.Equal(33, active.Quota.Secondary!.UsedPercent);
+            Assert.Equal(started.ToUnixTimeMilliseconds(), active.Quota.Secondary.ObservedAt.ToUnixTimeMilliseconds());
+            Assert.Equal(started.AddSeconds(2).ToUnixTimeMilliseconds(), active.Quota.ObservedAt.ToUnixTimeMilliseconds());
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact] public async Task AutomaticQueriesFollowConfiguredInterval_RealTimeIsOneMinute()
     {
         string path = Credentials(); int requests = 0; var clock = new Clock();

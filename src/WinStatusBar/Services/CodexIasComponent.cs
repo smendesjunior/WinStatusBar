@@ -18,19 +18,11 @@ internal static class CodexIasComponent
     public static bool Available => File.Exists(ExePath);
     public static bool Running => Process.GetProcessesByName(CodexIntegration.ProcessName).Length > 0;
 
-    private static readonly System.Net.Http.HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    private static readonly string Version = (typeof(CodexIasComponent).Assembly
+        .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+        .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "0").Split('+')[0];
 
-    /// <summary>O encaminhador responde na porta 11435 e é o da barra (e não outro programa).</summary>
-    public static async Task<bool> GatewayOnlineAsync()
-    {
-        try
-        {
-            string json = await Http.GetStringAsync($"http://127.0.0.1:{CodexIntegration.GatewayPort}/health");
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            return doc.RootElement.TryGetProperty("app", out var app) && app.GetString() == CodexIntegration.ProcessName;
-        }
-        catch { return false; }
-    }
+    private static Task<GatewayState> GatewayOnlineAsync() => GatewayHealth.CheckAsync(ExePath, Version);
 
     /// <summary>Muda a cada verificação de modelos: as listas guardadas pela barra são lidas de novo.</summary>
     public static int Generation { get; private set; }
@@ -56,16 +48,30 @@ internal static class CodexIasComponent
         try
         {
             if (!Available || CommandInFlight || !CodexIntegration.GatewayWanted()) return false;
-            // Pela resposta do encaminhador, não pelo nome do processo: --verificar e --entrar têm o mesmo nome, e um
-            // encaminhador travado continua na lista de processos.
-            if (await GatewayOnlineAsync().ConfigureAwait(false)) { _startsWithoutAnswer = 0; _nextStartUtc = default; return false; }
+            var status = await GatewayOnlineAsync().ConfigureAwait(false);
+            if (status != GatewayState.Missing)
+            {
+                if (status == GatewayState.Online) { _startsWithoutAnswer = 0; _nextStartUtc = default; }
+                else App.Log("IAs no Codex: " + GatewayHealth.Notice(status));
+                return false;
+            }
             if (CommandInFlight || !CodexIntegration.GatewayWanted() || DateTime.UtcNow < _nextStartUtc) return false;
-            // Uma segunda cópia sai sozinha (o encaminhador garante uma só). Se ele não responde depois de 3 inícios
-            // (porta ocupada por outro programa), as tentativas passam a ser a cada 10 minutos.
             if (++_startsWithoutAnswer >= 3) _nextStartUtc = DateTime.UtcNow.AddMinutes(10);
-            Process.Start(new ProcessStartInfo(ExePath) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(ExePath)! })?.Dispose();
-            App.Log("IAs no Codex: encaminhador iniciado.");
-            return true;
+            using var process = Process.Start(new ProcessStartInfo(ExePath)
+                { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(ExePath)! });
+            if (process is null) return false;
+            for (int attempt = 0; attempt < 8 && !process.HasExited; attempt++)
+            {
+                await Task.Delay(350).ConfigureAwait(false);
+                status = await GatewayOnlineAsync().ConfigureAwait(false);
+                if (status != GatewayState.Online || process.HasExited) continue;
+                _startsWithoutAnswer = 0;
+                _nextStartUtc = default;
+                App.Log("IAs no Codex: encaminhador iniciado.");
+                return true;
+            }
+            App.Log("IAs no Codex: " + GatewayHealth.Notice(status));
+            return false;
         }
         catch (Exception ex) { App.Log("IAs no Codex: " + ex.Message); return false; }
         finally { Volatile.Write(ref _ensuring, 0); }
@@ -75,18 +81,26 @@ internal static class CodexIasComponent
     public static async Task<CodexIntegration.CommandResult> RunAsync(string[] args, CancellationToken ct)
     {
         if (!Available) return new(args.FirstOrDefault() ?? "", false, "Componente das IAs no Codex ausente nesta instalação da barra.", DateTime.Now);
-        var started = DateTime.Now.AddSeconds(-1);
+        ct.ThrowIfCancellationRequested();
+        string operation = (args.FirstOrDefault() ?? "").TrimStart('-').ToLowerInvariant();
+        var requestId = Guid.NewGuid();
         var psi = new ProcessStartInfo(ExePath) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(ExePath)! };
         foreach (var a in args) psi.ArgumentList.Add(a);
+        psi.ArgumentList.Add("--pedido");
+        psi.ArgumentList.Add(requestId.ToString("N"));
         Interlocked.Increment(ref _commands); // enquanto o comando roda, EnsureRunning não inicia o encaminhador por conta própria
         try
         {
             using var process = Process.Start(psi) ?? throw new InvalidOperationException("O componente das IAs no Codex não iniciou.");
             try { await process.WaitForExitAsync(ct); }
-            catch (OperationCanceledException) { try { process.Kill(entireProcessTree: true); } catch { } throw; }
-            var result = CodexIntegration.LoadCommand();
-            return result is not null && result.Em >= started ? result
-                : new(args.FirstOrDefault() ?? "", process.ExitCode == 0, process.ExitCode == 0 ? "Concluído." : $"O componente terminou com o código {process.ExitCode}.", DateTime.Now);
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                CodexIntegration.TakeCommand(requestId, operation, -1);
+                throw;
+            }
+            return CodexIntegration.TakeCommand(requestId, operation, process.ExitCode)
+                ?? new(operation, false, $"O componente terminou sem confirmar o comando (código {process.ExitCode}).", DateTime.Now, requestId);
         }
         finally { Interlocked.Decrement(ref _commands); }
     }

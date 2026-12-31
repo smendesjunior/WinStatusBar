@@ -36,11 +36,19 @@ public static class AiErrorExplainer
         string inner = InnerMessage(text);
         string all = inner == text ? text : text + " " + inner;
         int? status = HttpStatus(all);
-        string? technical = Technical(text);
+        string? technical = Technical(Clip.SecretMask.ForLog(text));
         AiErrorExplanation E(string shortLabel, string message) => new(LocalizedText.T(shortLabel), message, technical);
 
+        // O código do serviço tem prioridade sobre palavras soltas do corpo do erro.
+        if (status == 401)
+            return E("login recusado", LocalizedText.F("{0} recusou o login ou a chave da sua conta (expirou ou é inválida).", new object?[] { who.Subject }) + " " + LoginAction(target));
+        if (status == 403)
+            return E("sem permissão", LocalizedText.F("A sua conta não tem permissão para usar isso {0} (modelo, recurso ou região). Escolha outro modelo ou confira o plano da conta.", new object?[] { who.In }));
+        if (target != AgentPrompt.Target.Local && (status is >= 500 and <= 599 || Has(all, @"out of memory|cudaMalloc|CUDA error")))
+            return E("serviço instável", LocalizedText.F("O serviço {0} está com problema ou sobrecarregado agora; não é falha do seu PC. Tente de novo em alguns minutos ou use outra IA.", new object?[] { who.Of }));
+
         // 1) Recursos que o modelo não tem.
-        if (Has(all, @"multimodal|does not support (images?|vision)|image input|images? (are|is) not supported|vision is not supported|unsupported content type.*image|image_url.*not supported"))
+        if (Has(inner, @"does not support (images?|vision|multimodal)|(?:image input|images?|vision|multimodal requests?) (?:(?:are|is) )?not supported|unsupported content type.*image|image_url.*not supported|text[- ]only model"))
             return E("modelo só lê texto", LocalizedText.F("O modelo {0} só entende texto, e a mensagem levou uma imagem (a captura da janela do botão Contexto ou um anexo). Desligue o Contexto ou remova a imagem, ou escolha um modelo que lê imagens.", new object?[] { m }));
         if (Has(all, @"does not support thinking|thinking is not supported|think value .* not supported"))
             return E("modelo sem raciocínio", LocalizedText.F("O modelo {0} não tem modo de raciocínio. No seletor de modelo, use o nível padrão ou \"Sem raciocínio\".", new object?[] { m }));
@@ -59,14 +67,14 @@ public static class AiErrorExplainer
 
         // 4) Placa de vídeo errando cálculos (erro de CUDA que não é falta de memória): costuma ser overclock instável.
         //    Caso real (09/11/2026): RTX 4050 com o núcleo a +300 MHz quebrava o Ollama em pedidos grandes.
-        if (Has(all, @"illegal memory access|misaligned address|illegal instruction|illegal address|unspecified launch failure|device-side assert"))
+        if (target == AgentPrompt.Target.Local && Has(all, @"illegal memory access|misaligned address|illegal instruction|illegal address|unspecified launch failure|device-side assert"))
             return E("falha da placa de vídeo", LocalizedText.F("A placa de vídeo errou um cálculo ao rodar o modelo {0} (erro de CUDA). Isso costuma acontecer com a placa em overclock: reduza ou desligue o overclock e tente de novo. Sem overclock, atualize o driver da placa de vídeo.", new object?[] { m }));
         // O motor do Ollama caiu no meio da resposta e está reabrindo o modelo (falha da placa ou falta de memória).
         if (target == AgentPrompt.Target.Local && Has(all, @"health resp"))
             return E("IA local reiniciando", LocalizedText.T("A IA local (Ollama) parou no meio da resposta e está reabrindo o modelo. Tente de novo em alguns segundos. Se repetir, a causa costuma ser a placa de vídeo: com overclock, reduza ou desligue; sem overclock, escolha um modelo menor."));
 
         // 5) Memória do PC (IA local).
-        if (Has(all, @"out of memory|requires more system memory|unable to allocate|insufficient memory|not enough memory|cudaMalloc|CUDA error|llama runner process has terminated|failed to load model"))
+        if (target == AgentPrompt.Target.Local && Has(all, @"out of memory|requires more system memory|unable to allocate|insufficient memory|not enough memory|cudaMalloc|CUDA error|llama runner process has terminated|failed to load model"))
             return E("falta memória", LocalizedText.F("O PC não conseguiu carregar o modelo {0}: falta memória (RAM ou placa de vídeo). Feche programas pesados ou escolha um modelo menor.", new object?[] { m }));
 
         // 6) Cota, créditos e limites de uso.
@@ -77,9 +85,9 @@ public static class AiErrorExplainer
             return E("muitos pedidos", LocalizedText.F("Foram muitos pedidos em pouco tempo e {0} pediu para esperar. Aguarde um minuto e envie de novo.", new object?[] { who.Lower }));
 
         // 7) Login, chave e permissão.
-        if (status == 401 || Has(all, @"unauthori[sz]ed|invalid.{0,12}api.?key|api key not valid|api_key_invalid|x-api-key|authentication|not logged in|please run /login|login required|log ?in again|token (has )?expired|expired token|invalid_grant|invalid token|refresh token"))
+        if (Has(all, @"unauthori[sz]ed|invalid.{0,12}api.?key|api key not valid|api_key_invalid|x-api-key|authentication|not logged in|please run /login|login required|log ?in again|token (has )?expired|expired token|invalid_grant|invalid token|refresh token"))
             return E("login recusado", LocalizedText.F("{0} recusou o login ou a chave da sua conta (expirou ou é inválida).", new object?[] { who.Subject }) + " " + LoginAction(target));
-        if (status == 403 || Has(all, @"forbidden|permission.?denied|not allowed to|does not have access|access denied|not authori[sz]ed|unsupported (country|region)|region not supported"))
+        if (Has(all, @"forbidden|permission.?denied|not allowed to|does not have access|access denied|not authori[sz]ed|unsupported (country|region)|region not supported"))
             return E("sem permissão", LocalizedText.F("A sua conta não tem permissão para usar isso {0} (modelo, recurso ou região). Escolha outro modelo ou confira o plano da conta.", new object?[] { who.In }));
 
         // 8) Regras de segurança do provedor.
@@ -282,6 +290,20 @@ public static class AiErrorExplainer
 
     private static int? HttpStatus(string text)
     {
+        int brace = text.IndexOf('{');
+        if (brace >= 0)
+        {
+            try
+            {
+                if (JsonNode.Parse(text[brace..]) is JsonObject root)
+                {
+                    var error = root["error"] as JsonObject ?? root;
+                    foreach (var field in new[] { "status", "status_code", "code" })
+                        if (int.TryParse(error[field]?.ToString(), out int value) && value is >= 400 and <= 599) return value;
+                }
+            }
+            catch (System.Text.Json.JsonException) { }
+        }
         var match = Regex.Match(text, @"(?:HTTP|status(?: code)?|API Error)\s*:?\s*(\d{3})\b", Ci);
         return match.Success && int.TryParse(match.Groups[1].Value, out int code) ? code : null;
     }

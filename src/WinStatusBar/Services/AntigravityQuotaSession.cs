@@ -84,16 +84,18 @@ internal static class AntigravityQuotaSession
             Changed?.Invoke();
             var read = await AntigravityQuota.ReadAsync(CancellationToken.None);
             _retryAt = DateTimeOffset.Now + AntigravityQuota.RetryInterval;
-            if (read is null) return;
+            if (read is null) { MarkUnavailable("O agy está indisponível."); return; }
             if (read.Error is { } error && read.SignedIn)
             {
                 _loginUnconfirmed = false;
+                MarkUnavailable(error);
                 App.Log("Cota do Antigravity: " + error);
                 return;
             }
             if (!read.SignedIn && Current?.SignedIn == true && !_loginUnconfirmed)
             {
                 _loginUnconfirmed = true;
+                MarkUnavailable("Aguardando confirmação do login.");
                 App.Log("Cota do Antigravity: o agy pediu login; aguardando nova leitura para confirmar");
                 return;
             }
@@ -109,6 +111,7 @@ internal static class AntigravityQuotaSession
         {
             _loginUnconfirmed = false;
             _retryAt = DateTimeOffset.Now + AntigravityQuota.RetryInterval;
+            MarkUnavailable(ex.Message);
             App.Log("Cota do Antigravity: leitura falhou: " + ex.Message);
         }
         finally
@@ -118,9 +121,13 @@ internal static class AntigravityQuotaSession
         }
     }
 
-    /// <summary>Leitura recente (até 6 h) com grupos.</summary>
-    public static AntigravityQuota.Snapshot? Fresh
-        => Current is { SignedIn: true, Groups.Count: > 0 } c && DateTimeOffset.Now - c.Updated < TimeSpan.FromHours(6) ? c : null;
+    private static void MarkUnavailable(string error)
+    {
+        // A tentativa não altera a data da última leitura válida.
+        if (Current is { SignedIn: true } last) Current = last with { Error = error };
+    }
+
+    public static AntigravityQuota.Snapshot? Fresh => AntigravityQuota.FreshAt(Current, DateTimeOffset.Now);
 
     /// <summary>Login oficial: o agy num terminal visível (ele mostra o link do Google; a pessoa entra e fecha).</summary>
     public static void OpenSignIn()

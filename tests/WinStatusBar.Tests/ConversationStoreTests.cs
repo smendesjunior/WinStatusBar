@@ -3,6 +3,9 @@ using Xunit;
 
 namespace WinStatusBar.Tests;
 
+// A pasta de teste e o registro de App são globais. Os outros testes de serviço não podem usá-los
+// durante esta classe. O Parallel.For abaixo continua exercitando os gravadores simultâneos.
+[Collection("SettingsServiceCollection")]
 public class ConversationStoreTests
 {
     [Fact]
@@ -262,9 +265,14 @@ public class ConversationStoreTests
         try
         {
             App.Messages.Clear();
-            Parallel.For(0, 100, i => ConversationStore.Save(new() { Id = "test", Title = i.ToString() }));
+            // Mesma versão para que a regra que descarta títulos mais antigos não dispense gravações.
+            var now = DateTimeOffset.UtcNow;
+            var saved = new string?[100];
+            Parallel.For(0, saved.Length, i => saved[i] = ConversationStore.Save(new()
+                { Id = "test", Target = "local", Title = i.ToString(), Created = now, Updated = now }));
             Assert.Empty(App.Messages);
-            Assert.Single(ConversationStore.List());
+            Assert.All(saved, folder => Assert.Equal(dir, folder));
+            Assert.Equal("test", Assert.Single(ConversationStore.List()).Id);
             Assert.Empty(Directory.GetFiles(dir, "*.tmp", SearchOption.AllDirectories));
         }
         finally
