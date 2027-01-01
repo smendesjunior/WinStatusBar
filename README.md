@@ -52,11 +52,15 @@ The bar blends into whatever is below it. Over a maximized window it takes on th
 
 ## Install
 
+Download **`WinStatusBar-Setup.exe`** from the [latest release](https://github.com/smendesjunior/WinStatusBar/releases/latest) and run the three-step wizard. It installs the bar for the current user without administrator rights. The installer is unsigned, so Windows may show a SmartScreen warning on first use.
+
+Read the [privacy policy](#privacy) for details on clipboard history, active window context, AI providers and how to control what gets saved or shared.
+
+The [WinGet submission](https://github.com/microsoft/winget-pkgs/pull/475540) is under review. Once the package appears in the catalog, you can install it with the following command.
+
 ```
 winget install winstatusbar
 ```
-
-Or download **`WinStatusBar-Setup.exe`** from the [latest release](https://github.com/smendesjunior/WinStatusBar/releases/latest) and run it: a 3-step wizard installs the bar for the current user, with no administrator rights. The installer is not code-signed yet, so Windows may show a SmartScreen prompt the first time (More info › Run anyway). winget installs don't show it.
 
 <p align="center"><img src="docs/screenshots/setup.png" width="480" alt="Setup wizard, step 1: what WinStatusBar is, what the installation does and the Install button"></p>
 
@@ -134,10 +138,45 @@ The installed bar checks [GitHub Releases](https://github.com/smendesjunior/WinS
 
 ## Privacy
 
-- No telemetry.
-- The Claude Code hook collector only sends metadata (event, tool, file name, a short description) over a named pipe restricted to your Windows user — no conversations, file contents or credentials.
-- API keys are stored in the Windows Credential Manager on this PC and are never synced.
-- Logins for Claude Code, Codex, Gemini and Copilot stay with those tools; the bar only reads what it needs to show quotas and status.
+**WinStatusBar privacy policy** · This policy covers the Windows app, the per-user installer and the integrations included in version 2.17.0. The publisher is Sidney Junior. For privacy questions, contact [the publisher by email](mailto:s.mendesjunior@outlook.com). Please leave out passwords, API keys, clipboard contents and private documents.
+
+### What runs on your PC
+
+The bar reads system and application information to show hardware usage, battery history, network activity, running applications and AI account status. Depending on the panel, it can read adapter names, process and file names, installed applications, account labels, usage limits and timestamps. Connection history is off by default. If you enable it, the bar keeps up to 100 entries from the last 24 hours on this PC. Each entry records the connection type and start and end times. Its export and clear controls are in the Network panel.
+
+The Claude Code hook collector sends event metadata, such as the tool name, file name and a short description, to the bar over a local named pipe restricted to your Windows user account.
+
+The application keeps preferences, caches, diagnostics and an installation record under `%LOCALAPPDATA%\WinStatusBar`. Logs and diagnostic reports can include file paths, identifiers and error details. Review anything you choose to share with support. The installation record is local. Setup also writes technical logs in the Windows temporary folder.
+
+### Clipboard history
+
+**Clipboard history is enabled by default.** It can retain copied text, formatted content, links, images, paths, copies of files, the source application and timestamps. Its separate storage folder is `%APPDATA%\Windows Clipmanager`. The default item limit is 500. There is no default age limit. Pinned items are exempt from automatic cleanup. The storage limit for unpinned media applies to images and file copies.
+
+You can pause or disable capture, exclude applications, turn off image or file capture, adjust backup and retention limits, and remove individual items. Clearing history preserves pinned items. Unpin or remove those items separately. Some password managers are excluded by default, but filtering cannot recognize every sensitive item. Pause capture before copying confidential material.
+
+**Automatic AI naming requires a separate choice on each PC.** When enabled, it can send the source app, item type and a filtered excerpt of up to 160 text characters, a domain, a file name or image dimensions to a configured assistant. Naming does not send the image or file contents. Disable naming to stop future naming requests. Choosing an item as an attachment in a chat is a separate action and may transmit its contents.
+
+### AI requests and connected services
+
+When you use chat, the bar may include your prompt, previous messages, attachments and relevant context from the active window. Context can include the application, window title, file path, selected text, files or slides, and content captured for the requested task. Active file detection and web search are enabled by default for supported workflows. Check the selected context and destination before sending. You can change settings for automatic context, history and integrations. Editing and local commands have their own permission controls.
+
+The chosen model, automatic routing and enabled features determine the recipients. These may include OpenAI, Anthropic, Google, Microsoft, Lenovo, DeepSeek, xAI, a custom API endpoint or a local model service such as Ollama. Account panels can contact providers in the background to refresh sign-in, usage, limits and credits. Optional summaries, titles and helper tasks can create additional requests. Local models may run on this device, but a custom endpoint, web search, connector or tool may still use a network service.
+
+Configured connectors and plugins can access or change data in linked services under your account permissions. The bar allows supported connector requests automatically by default. Review or disable this access before using connected accounts. External tools, web sessions and providers have their own privacy, retention and deletion controls. Removing a local chat does not remove a provider's copy.
+
+### Saved conversations, settings and credentials
+
+**Saving chat history and backing up preferences are enabled by default.** When personal OneDrive is available, the default conversation folder is `OneDrive\WinStatusBar\Conversas`. Otherwise it is `%LOCALAPPDATA%\WinStatusBar\conversas`. You can change the history folder or stop saving messages. Stored conversations and associated files may include questions, model responses, file references and private context. A folder managed by a sync service can upload its contents to that service and make them available to other signed-in devices.
+
+The settings backup uses personal OneDrive when available. It can include preferences, account labels, project identifiers and paths. The common copy and per-installation copies can retain earlier versions. You can disable settings backup separately from conversation history. Turning off either option does not erase existing files. Delete unwanted conversations in the app and review the current and previous folders, backups, recycle bins and any cloud version history.
+
+WinStatusBar stores the API keys it manages in Windows Credential Manager on this PC. These keys are separate from preference backups. Authenticated requests use the credential for the configured service. Check custom service addresses before saving credentials. WebView2 profiles can store cookies and login state, and external command-line tools maintain their own authentication data. Sign out, remove saved keys and revoke access at the provider to invalidate credentials. Protect your Windows account and synced folders. Do not assume a local file is encrypted just because it is stored in your profile.
+
+### Connectivity and removal
+
+The installer and updater may contact Microsoft for the WebView2 runtime and GitHub for releases. An installation configured to use a local update source reads that folder. Network speed tests use Cloudflare test endpoints and generated data. Automatic speed tests are enabled by default and can be turned off. Network services receive connection information such as IP address and request time.
+
+Uninstalling can remove the application's local data folder or preserve it when requested. The separate clipboard folder, custom history folders, synced files, credentials, provider records, logs and files you exported may remain. Review these locations and the relevant service accounts separately. If you contact the publisher about data you shared directly, identify the request without including additional sensitive data.
 
 ## Build from source
 
