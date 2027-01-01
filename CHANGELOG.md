@@ -7,6 +7,25 @@ As mudanças relevantes de cada versão entregue. O formato segue o [Keep a Chan
 
 A compilação (data e hora UTC) é o que o atualizador compara. A versão é para as pessoas.
 
+## [2.17.0] - 2027-01-01 · compilação 20270101190253
+
+### Adicionado
+
+- Em Rede, o histórico opcional registra até 100 períodos de conexão nas últimas 24 horas. Fica desligado por padrão, guarda os dados neste PC sem nomes ou endereços de rede e permite exportar ou apagar os registros.
+- Em Sobre e suporte, o comprovante da última instalação mostra as etapas confirmadas, as pendências e a situação atual do WebView2.
+
+### Corrigido
+
+- A barra confere a origem dos processos do Qira antes de encerrá-los, respeita o cancelamento e distingue uma saída pendente. As ações em arquivos informam o que foi concluído mesmo quando parte da seleção desaparece ou a verificação final falha.
+- O painel de energia separa atualizações da tela de ações do usuário. As configurações recuperam durações inválidas sem perder outras preferências e retomam a cópia no OneDrive após uma falha temporária, preservando alterações de outro computador.
+- Rede identifica o conjunto de adaptadores e as lacunas de medição. Os testes manual e automático respeitam a mesma fila e o upload contabiliza apenas blocos confirmados. Reabrir o painel Wi-Fi mantém a tentativa em andamento.
+- A barra respeita o prazo de nova consulta do Claude e confere a origem das leituras do Gemini e dos créditos Microsoft. Os painéis de CPU, GPU, aplicativos, bateria e área de transferência indicam leituras incompletas.
+- Ajustes na bandeja, nos atalhos, no contraste, na escala, nos gráficos de uso e na busca das configurações. O instalador verifica o WebView2 antes da troca de arquivos e a remoção confere as etapas antes de informar sucesso.
+
+### Alterado
+
+- Atualizamos o Windows App SDK para 2.7.2, o Win2D para 1.4.0 e o SDK do WebView2 para 1.0.4443.33.
+
 ## [2.16.3] - 2026-12-31 · compilação 20261231122903
 
 ### Corrigido

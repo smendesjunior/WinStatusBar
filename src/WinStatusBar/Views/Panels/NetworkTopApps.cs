@@ -15,7 +15,9 @@ internal sealed class NetworkTopApps
 {
     private readonly StackPanel _rows = new() { Spacing = 0 };
     private readonly TextBlock _note = PanelKit.Caption("", 11);
-    private bool _busy;
+    private bool _busy, _open;
+    private int _generation;
+    private readonly ProcessPathCache _paths = new();
     private readonly Button _retry = new() { Content = Localization.T("Tentar de novo"), Visibility = Visibility.Collapsed };
     private readonly Button _enable = new() { FontSize = 12, Padding = new Thickness(10, 4, 10, 5), Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
 
@@ -60,19 +62,29 @@ internal sealed class NetworkTopApps
         finally { _enable.IsEnabled = true; }
     }
 
-    /// <summary>Chamado a cada segundo com o painel aberto; lê a cada 2.</summary>
-    public void Tick(int ticks) { if (ticks % 2 == 0) _ = RefreshAsync(); }
+    public void Start()
+    {
+        _open = true;
+        _rows.Children.Clear();
+        _note.Text = Localization.T("Lendo…");
+        _ = RefreshAsync();
+    }
+
+    public void Stop() { _open = false; _generation++; }
 
     public async Task RefreshAsync()
     {
-        if (_busy) return;
+        if (_busy || !_open) return;
+        int generation = _generation;
         _busy = true;
         try
         {
             var reading = await NetUsagePipe.ReadAsync(CancellationToken.None);
+            if (generation != _generation) return;
             if (reading is null || reading.State is not (NetUsageState.Measured or NetUsageState.Partial))
             {
                 bool enabled = reading is not null || await Task.Run(WinStatusBar.Core.Integration.SensorPermissionTask.IsEnabled);
+                if (generation != _generation) return;
                 bool legacy = reading?.State == NetUsageState.Unconfirmed;
                 Unavailable(!enabled
                     ? Localization.T("O Windows só mostra o uso da rede por aplicativo com permissão de administrador. Autorize o auxiliar de sensores da barra uma vez (o mesmo da temperatura da CPU).")
@@ -86,6 +98,7 @@ internal sealed class NetworkTopApps
             }
             var groups = await Task.Run(() => reading.Rank(Identify)
                 .Select(g => (Info: Describe(g.Key), g.Recv, g.Send, g.Count)).ToList());
+            if (generation != _generation) return;
             if (!reading.IsCurrent(DateTimeOffset.UtcNow))
             {
                 Unavailable(Localization.T("Sem resposta atual do auxiliar de rede."));
@@ -101,10 +114,15 @@ internal sealed class NetworkTopApps
         }
         catch (Exception ex)
         {
+            if (generation != _generation) return;
             Unavailable(Localization.T("Sem resposta atual do auxiliar de rede."));
             App.Log("Painel rede (aplicativos): " + ex.Message);
         }
-        finally { _busy = false; }
+        finally
+        {
+            _busy = false;
+            if (_open && generation != _generation) _ = RefreshAsync();
+        }
     }
 
     private void Unavailable(string message)
@@ -115,14 +133,14 @@ internal sealed class NetworkTopApps
         _note.Text = message;
     }
 
-    private static string Identify(NetUsageEntry entry)
+    private string Identify(NetUsageEntry entry)
     {
         try
         {
             using var p = Process.GetProcessById(checked((int)entry.Pid));
-            if (entry.FirstEvent is { } first && p.StartTime.ToUniversalTime() <= first.UtcDateTime &&
-                p.MainModule?.FileName is { Length: > 0 } path && !p.HasExited)
-                return Path.GetFullPath(path);
+            var path = _paths.Resolve(entry, p.StartTime.ToUniversalTime(), Environment.TickCount64, () =>
+                p.MainModule?.FileName is { Length: > 0 } file && !p.HasExited ? Path.GetFullPath(file) : null);
+            if (path is not null && !p.HasExited) return path;
         }
         catch { /* Sem acesso ou PID reciclado: não atribuir dados a outro aplicativo. */ }
         return $"#{entry.Pid}";

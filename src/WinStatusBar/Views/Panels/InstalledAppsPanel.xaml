@@ -5,7 +5,7 @@
   <TextBox x:Name="Search" PlaceholderText="Pesquisar aplicativos" TextChanged="SearchChanged" />
   <Grid ColumnSpacing="8">
    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <TextBlock x:Name="CountText" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
+   <TextBlock x:Name="CountText" AutomationProperties.LiveSetting="Polite" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap"/>
    <Button x:Name="RefreshButton" Grid.Column="1" Content="Atualizar" Click="RefreshClick" FontSize="12"/>
   </Grid>
   <ListView x:Name="AppsList" MaxHeight="310" SelectionMode="None" HorizontalContentAlignment="Stretch">

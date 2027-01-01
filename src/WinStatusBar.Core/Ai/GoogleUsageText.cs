@@ -7,6 +7,19 @@ public static class GoogleUsageText
 {
     public sealed record Usage(string? Plan, double? CurrentPercent, string? CurrentReset, double? WeeklyPercent, string? WeeklyReset);
 
+    public static (string? Email, string? Name) Identity(IEnumerable<string> labels)
+    {
+        var identities = labels.Select(label => Regex.Match(label.Trim(),
+            @"\A(?:Conta do Google|Google Account)\s*:\s*([^@()]*)\s*\(([\w.+-]+@[\w-]+\.[\w.-]+)\)\s*\z", RegexOptions.IgnoreCase))
+            .Where(match => match.Success)
+            .Select(match => (Email: match.Groups[2].Value, Name: match.Groups[1].Value.Trim()))
+            .Distinct().Take(2).ToList();
+        return identities.Count == 1 ? (identities[0].Email, identities[0].Name.Length > 0 ? identities[0].Name : null) : (null, null);
+    }
+
+    public static bool SameAccount(string? current, string? next)
+        => !string.IsNullOrWhiteSpace(current) && string.Equals(current, next, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Extrai plano, uso atual e semanal (porcentagens e horários de renovação) do texto da página.</summary>
     public static Usage? Parse(string text)
     {

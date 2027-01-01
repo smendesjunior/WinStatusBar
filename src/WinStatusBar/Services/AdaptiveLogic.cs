@@ -52,7 +52,7 @@ internal static class AdaptiveLogic
     // Uma única cor de texto, escolhida pelo ponto de menor contraste. O pincel primário
     // do WinUI pode ser translúcido, então a leitura considera a cor composta sobre o fundo.
     public static bool UseDarkText(Color color) => UseDarkText([color]);
-    public static bool UseDarkText(IEnumerable<Color> colors, Color? dark = null, Color? light = null)
+    public static bool UseDarkText(IEnumerable<Color> colors, Color? dark = null, Color? light = null, bool? current = null)
     {
         double black = 21, white = 21;
         foreach (var color in colors)
@@ -60,7 +60,7 @@ internal static class AdaptiveLogic
             black = Math.Min(black, TextContrast(color, dark ?? Color.FromArgb(255, 0, 0, 0)));
             white = Math.Min(white, TextContrast(color, light ?? Color.FromArgb(255, 255, 255, 255)));
         }
-        return black >= white;
+        return PreferDark(black, white, current);
     }
 
     private static double TextContrast(Color background, Color text)
@@ -101,11 +101,21 @@ internal static class AdaptiveLogic
     {
         if (luminance is not { } y) return null;
         double withBlack = (y + 0.05) / 0.05, withWhite = 1.05 / (y + 0.05);
+        return PreferDark(withBlack, withWhite, currentDarkText);
+    }
+
+    public static bool PreferDark(double withBlack, double withWhite, bool? currentDarkText)
+    {
+        if ((withBlack >= 4.5) != (withWhite >= 4.5)) return withBlack >= 4.5;
         const double Margin = 1.15;
         if (withBlack > withWhite * Margin) return true;
         if (withWhite > withBlack * Margin) return false;
         return currentDarkText ?? withBlack >= withWhite;
     }
+
+    public static List<(int X, Color Color)> Wallpaper(
+        IEnumerable<(int X, Color Color)> behind, IEnumerable<(int X, Color Color)> below) =>
+        behind.Concat(below).DistinctBy(b => b.X).OrderBy(b => b.X).ToList();
 
     /// <summary>
     /// Como reproduzir a barra de título de uma janela maximizada:

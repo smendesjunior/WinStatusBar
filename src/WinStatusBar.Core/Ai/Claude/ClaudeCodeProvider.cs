@@ -29,33 +29,40 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
 
     private void SaveNextQuery()
     {
-        try { if (NextQueryFile is { } f) File.WriteAllText(f, NextQuotaQuery.ToUnixTimeSeconds().ToString()); } catch { }
+        if (NextQueryFile is not { } file) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
+            File.WriteAllText(file + ".new", NextQuotaQuery.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+            File.Move(file + ".new", file, overwrite: true);
+        }
+        catch { LastQuotaError += " Não foi possível guardar o prazo para a próxima abertura."; }
     }
+
+    private string Waiting => LocalizedText.F("O Claude limitou as consultas. Nova tentativa a partir de {0}.", NextQuotaQuery.LocalDateTime.ToString("G"));
 
     private void LoadNextQuery()
     {
         try
         {
-            if (NextQueryFile is { } f && File.Exists(f) && long.TryParse(File.ReadAllText(f), out var s))
-            {
-                var next = DateTimeOffset.FromUnixTimeSeconds(s);
-                var now = _time.GetUtcNow();
-                // Esperas longas gravadas por versões antigas (até 60 min) não seguram a cota parada depois de reabrir.
-                if (next > now + MaxRateLimitWait) next = now + MaxRateLimitWait;
-                if (next > now) { NextQuotaQuery = next; _rateLimited = true; _consecutiveLimits = 1; }
-            }
+            if (NextQueryFile is not { } file || !File.Exists(file)) return;
+            string value = File.ReadAllText(file);
+            var next = long.TryParse(value, out long seconds) ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+                : DateTimeOffset.ParseExact(value, "O", System.Globalization.CultureInfo.InvariantCulture);
+            if (next <= _time.GetUtcNow()) return;
+            NextQuotaQuery = next;
+            _rateLimited = true;
+            _consecutiveLimits = 1;
+            LastQuotaError = Waiting;
         }
-        catch { }
+        catch { LastQuotaError = "Não foi possível ler o prazo da última consulta."; }
     }
-    /// <summary>Espera máxima depois de um HTTP 429. Antes dobrava até 60 min e a cota ficava parada por quase uma hora
-    /// mesmo com o serviço já liberado.</summary>
-    internal static readonly TimeSpan MaxRateLimitWait = TimeSpan.FromMinutes(15);
 
+    // Só a espera calculada localmente tem teto. O prazo do serviço é um mínimo.
     internal static TimeSpan RateLimitWait(int consecutiveLimits, TimeSpan retryAfter)
     {
-        var backoff = TimeSpan.FromMinutes(5 * Math.Max(1, consecutiveLimits));
-        var wait = retryAfter > backoff ? retryAfter : backoff;
-        return wait > MaxRateLimitWait ? MaxRateLimitWait : wait;
+        var backoff = TimeSpan.FromMinutes(5 * Math.Clamp(consecutiveLimits, 1, 3));
+        return retryAfter > backoff ? retryAfter : backoff;
     }
 
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
@@ -83,23 +90,24 @@ public sealed class ClaudeCodeProvider : IAiQuotaProvider, IAgentActivityProvide
         try
         {
             var now = _time.GetUtcNow();
-            if (!force && now < NextQuotaQuery) return;
+            if ((!force || _rateLimited) && now < NextQuotaQuery) return;
             // Mesmo o botão manual respeita o intervalo de segurança e o Retry-After do servidor.
-            if (force && LastQuotaQuery is not null && (now - LastQuotaQuery < TimeSpan.FromSeconds(30)
-                || (_rateLimited && now < NextQuotaQuery))) return;
+            if (force && LastQuotaQuery is { } last && now - last < TimeSpan.FromSeconds(30)) return;
             LastQuotaQuery = now;
             var result = await _usage.FetchAsync(ct);
             LastQuotaError = result.Error;
             _rateLimited = result.RateLimited;
             if (result.RateLimited)
             {
-                // Bloqueio do serviço (HTTP 429): espera 5 → 10 → 15 min (no máximo 15, mesmo com Retry-After maior).
-                _consecutiveLimits++;
-                NextQuotaQuery = _time.GetUtcNow() + RateLimitWait(_consecutiveLimits, result.RetryDelay);
+                var received = _time.GetUtcNow();
+                var delay = RateLimitWait(++_consecutiveLimits, result.RetryDelay);
+                NextQuotaQuery = delay >= DateTimeOffset.MaxValue - received ? DateTimeOffset.MaxValue : received + delay;
+                LastQuotaError = Waiting;
                 SaveNextQuery(); // reabrir a barra não fura o bloqueio
             }
             else
             {
+                if (_consecutiveLimits > 0 && NextQueryFile is { } file) try { File.Delete(file); } catch { }
                 _consecutiveLimits = 0;
                 NextQuotaQuery = _time.GetUtcNow() + PollInterval;
             }

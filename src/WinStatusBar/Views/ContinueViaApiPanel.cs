@@ -15,17 +15,17 @@ internal static class ContinueViaApiPanel
     private const double Width = QuotaDetailsView.ContentWidth;
 
     /// <param name="close">Chamado ao cancelar ou confirmar: a seção volta ao botão.</param>
-    public static FrameworkElement Build(CodexApiResumeService svc, Action close)
+    public static FrameworkElement Build(CodexApiResumeService svc, Action close, double width = Width)
     {
         bool privacy = App.Current.Settings.Current.PrivacyMode;
-        var root = new StackPanel { Spacing = 8, Width = Width };
+        var root = new StackPanel { Spacing = 8, Width = width };
         var release = ApiResumeInline.Hold(root);
         void Close() { release(); close(); }
 
         root.Children.Add(Text(Localization.T("Continuar pela API"), bold: true));
         var body = new StackPanel { Spacing = 8 };
         root.Children.Add(body);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var buttons = new StackPanel { Orientation = width < Width ? Orientation.Vertical : Orientation.Horizontal, Spacing = 6 };
         root.Children.Add(buttons);
 
         var loading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };

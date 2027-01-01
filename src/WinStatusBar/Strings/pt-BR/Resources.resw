@@ -5280,4 +5280,241 @@ Fonte: {0} · {1:HH:mm}</value>
   <data name="S17BF6859DF2B9066" xml:space="preserve">
     <value>Resposta incompleta. O provedor enviou dados inválidos.</value>
   </data>
+  <data name="SC627F8BA2BB8CDE7" xml:space="preserve">
+    <value>O dia escolhido saiu do período. Exibindo o dia mais recente.</value>
+  </data>
+  <data name="SE952C99D0E5E4EEF" xml:space="preserve">
+    <value>Mais recente</value>
+  </data>
+  <data name="S71B02B4C727490CB" xml:space="preserve">
+    <value>Nível da bateria indisponível</value>
+  </data>
+  <data name="S93D536A329AF3DA7" xml:space="preserve">
+    <value>Cobertura</value>
+  </data>
+  <data name="SA5121730503F1EA7" xml:space="preserve">
+    <value>Atividade</value>
+  </data>
+  <data name="SDB7352A181832CCA" xml:space="preserve">
+    <value>Nível</value>
+  </data>
+  <data name="SF0EFFD16B9AA89E7" xml:space="preserve">
+    <value>O Claude limitou as consultas. Nova tentativa a partir de {0}.</value>
+  </data>
+  <data name="S06D7BF80BCA79421" xml:space="preserve">
+    <value>A página mudou. Seleção de modo não confirmada.</value>
+  </data>
+  <data name="S4D147F3A4AFCE9E9" xml:space="preserve">
+    <value>O seletor não respondeu. Modo não confirmado. A próxima tentativa usará outra página.</value>
+  </data>
+  <data name="S219140EF937993BE" xml:space="preserve">
+    <value>Créditos indisponíveis</value>
+  </data>
+  <data name="S43340DA4FF0662D6" xml:space="preserve">
+    <value>identidade não confirmada</value>
+  </data>
+  <data name="SEA4844F752D181F5" xml:space="preserve">
+    <value>Projeto no AI Studio</value>
+  </data>
+  <data name="S58070D263303B9B3" xml:space="preserve">
+    <value>Lido às {0} em aistudio.google.com (vínculo com a chave não confirmado)</value>
+  </data>
+  <data name="SF5D4DF6ED9B4D23F" xml:space="preserve">
+    <value>Lendo os limites do projeto no Google AI Studio…</value>
+  </data>
+  <data name="S6A8E6094962AB9B2" xml:space="preserve">
+    <value>Lido às {0} em account.microsoft.com.</value>
+  </data>
+  <data name="S07B340F6FF0B21D1" xml:space="preserve">
+    <value>Saldo indisponível. Use Atualizar agora ou consulte a página oficial.</value>
+  </data>
+  <data name="SEC80C470BEE5E4FC" xml:space="preserve">
+    <value>Copilot: saldo indisponível.</value>
+  </data>
+  <data name="SEC0628F83302D1C0" xml:space="preserve">
+    <value>O agente ainda não confirmou o encerramento. Aguarde antes de iniciar outro pedido.</value>
+  </data>
+  <data name="SB2EF666F61DAD295" xml:space="preserve">
+    <value>Limite de mídia não fixada</value>
+  </data>
+  <data name="SF79EB070F360B7E3" xml:space="preserve">
+    <value>Imagens e cópias de arquivos não fixados. Ao passar do limite, saem as mais antigas.</value>
+  </data>
+  <data name="SB050400951CF582A" xml:space="preserve">
+    <value>Não foi possível iniciar o histórico.</value>
+  </data>
+  <data name="SD46368852FEA26BA" xml:space="preserve">
+    <value>Falha na leitura. Aguardando nova tentativa.</value>
+  </data>
+  <data name="S4F1DF07DFBD9757B" xml:space="preserve">
+    <value>{0:N0} itens · {1:N0} fixados · estimativa dos itens {2}</value>
+  </data>
+  <data name="SCCD4AF36AB2636F4" xml:space="preserve">
+    <value>Mídia não fixada sujeita ao limite</value>
+  </data>
+  <data name="SC99302C861D202F5" xml:space="preserve">
+    <value>Captura pausada</value>
+  </data>
+  <data name="SAB27DAB3A0041009" xml:space="preserve">
+    <value>Última instalação</value>
+  </data>
+  <data name="S7C7FD3846053F9BE" xml:space="preserve">
+    <value>Sem comprovante local para esta instalação.</value>
+  </data>
+  <data name="S07D6FCBA2E1BE627" xml:space="preserve">
+    <value>Não foi possível ler o comprovante local. Tente novamente.</value>
+  </data>
+  <data name="SEBB01C5471B980F0" xml:space="preserve">
+    <value>Reavaliar</value>
+  </data>
+  <data name="S3B8A89C4C7AA94CB" xml:space="preserve">
+    <value>confirmado</value>
+  </data>
+  <data name="S913D38B99BED0A3C" xml:space="preserve">
+    <value>não confirmado</value>
+  </data>
+  <data name="S07ADC85579777AED" xml:space="preserve">
+    <value>não solicitado</value>
+  </data>
+  <data name="SB02B6687F852633E" xml:space="preserve">
+    <value>Falha</value>
+  </data>
+  <data name="S154B61B1E9DAD2A8" xml:space="preserve">
+    <value>Parcial</value>
+  </data>
+  <data name="S671B10D63268C0E9" xml:space="preserve">
+    <value>Etapas confirmadas</value>
+  </data>
+  <data name="S019F16C93F6E6935" xml:space="preserve">
+    <value>Última tentativa em {0:g} · versão {1} · {2}</value>
+  </data>
+  <data name="SF9D802036AAA345A" xml:space="preserve">
+    <value>Arquivos do aplicativo</value>
+  </data>
+  <data name="S8B940FDABDBCBB03" xml:space="preserve">
+    <value>Registro do aplicativo</value>
+  </data>
+  <data name="S9B3A1C7DB1B770FB" xml:space="preserve">
+    <value>WebView2 na instalação</value>
+  </data>
+  <data name="S6899BF01FA7342F1" xml:space="preserve">
+    <value>Integração com Claude Code</value>
+  </data>
+  <data name="SE11377BCA62D37AB" xml:space="preserve">
+    <value>Inicialização com o Windows</value>
+  </data>
+  <data name="S99DBB95ED4F664A3" xml:space="preserve">
+    <value>Pedido de abertura</value>
+  </data>
+  <data name="SE261E3369FC84A4E" xml:space="preserve">
+    <value>Agora · versão {0} · WebView2 {1}</value>
+  </data>
+  <data name="S82C944AE02638996" xml:space="preserve">
+    <value>Abra o instalador novamente para conferir o requisito.</value>
+  </data>
+  <data name="S61FB900C3228C508" xml:space="preserve">
+    <value>Lista de aplicativos indisponível. Tente atualizar.</value>
+  </data>
+  <data name="S2F88801D71B98669" xml:space="preserve">
+    <value>Lista parcial · {0} de {1} conhecidos · fontes lidas {2}/{3} · falhas em itens {4}</value>
+  </data>
+  <data name="S86B388A8BC61AFC7" xml:space="preserve">
+    <value>{0} de {1} aplicativos</value>
+  </data>
+  <data name="SC5D8032FCC48467B" xml:space="preserve">
+    <value>Registrar neste computador</value>
+  </data>
+  <data name="SB4899B0108C14E9B" xml:space="preserve">
+    <value>Exportar…</value>
+  </data>
+  <data name="S1A283380B8CCB90B" xml:space="preserve">
+    <value>Apagar eventos</value>
+  </data>
+  <data name="S45F7288798A0336B" xml:space="preserve">
+    <value>Eventos da conexão</value>
+  </data>
+  <data name="SAF8713742C07F725" xml:space="preserve">
+    <value>Até 100 períodos nas últimas 24 h. Registra os tipos de link ativos, sem nomes ou endereços. Não verifica acesso à internet.</value>
+  </data>
+  <data name="S65C42CCAF093E59B" xml:space="preserve">
+    <value>Nenhum período registrado.</value>
+  </data>
+  <data name="S847674BA9C0086B7" xml:space="preserve">
+    <value>Não foi possível ler ou salvar o histórico local.</value>
+  </data>
+  <data name="SFA3AD2E4D38C4BEC" xml:space="preserve">
+    <value>Sem leitura</value>
+  </data>
+  <data name="SFE38060BA4F38C0A" xml:space="preserve">
+    <value>Outro link</value>
+  </data>
+  <data name="S1FD846A7C6DB26F4" xml:space="preserve">
+    <value>Não foi possível exportar os eventos.</value>
+  </data>
+  <data name="S1FB11CB3A588481B" xml:space="preserve">
+    <value>Todos os adaptadores</value>
+  </data>
+  <data name="S90F0B4EC7E9C6566" xml:space="preserve">
+    <value>{0} indisponível · automático</value>
+  </data>
+  <data name="SE6AA1E92BE0FE4F0" xml:space="preserve">
+    <value>Link em destaque: {0}</value>
+  </data>
+  <data name="S2213F02939D1E57E" xml:space="preserve">
+    <value>Link em destaque</value>
+  </data>
+  <data name="S46332F9D834EF8DD" xml:space="preserve">
+    <value>Descrição</value>
+  </data>
+  <data name="S1B62EA6DAFB52E11" xml:space="preserve">
+    <value>Tempo esgotado</value>
+  </data>
+  <data name="SEAC52BEC13A7230D" xml:space="preserve">
+    <value>Teste desativado</value>
+  </data>
+  <data name="S2492B1A3A1953659" xml:space="preserve">
+    <value>Outro teste em andamento</value>
+  </data>
+  <data name="S5DFE08BBA4F2760B" xml:space="preserve">
+    <value>Parcial · tempo esgotado</value>
+  </data>
+  <data name="S8102AE46A898E342" xml:space="preserve">
+    <value>Resultado parcial</value>
+  </data>
+  <data name="S3C1C4B579B828D43" xml:space="preserve">
+    <value>Teste indisponível</value>
+  </data>
+  <data name="S189C43C0535ECDB6" xml:space="preserve">
+    <value>— indica uma etapa sem medição confirmada.</value>
+  </data>
+  <data name="SADCE47729E5861F9" xml:space="preserve">
+    <value>Maior uso fora dos gráficos: {0} · {1:0}%</value>
+  </data>
+  <data name="SB12A6B26926AFD50" xml:space="preserve">
+    <value>Outro motor</value>
+  </data>
+  <data name="S2C8D8A86963BE0D1" xml:space="preserve">
+    <value>Pesquisando…</value>
+  </data>
+  <data name="S0282279AF9655D71" xml:space="preserve">
+    <value>Não foi possível consultar os aplicativos. Tentando novamente…</value>
+  </data>
+  <data name="S083913DA93DABD15" xml:space="preserve">
+    <value>Conectando… Fechar o painel não cancela o pedido.</value>
+  </data>
+  <data name="SEE77508767CC86DF" xml:space="preserve">
+    <value>Aguardando confirmação do Windows…</value>
+  </data>
+  <data name="S5223FE875B928642" xml:space="preserve">
+    <value>Conexão confirmada</value>
+  </data>
+  <data name="S1FBB0A4548082967" xml:space="preserve">
+    <value>Resultado desconhecido. Verifique a conexão atual antes de tentar de novo.</value>
+  </data>
+  <data name="S293F7FD315741690" xml:space="preserve">
+    <value>Não foi possível conectar</value>
+  </data>
+  <data name="S37C3A27F1CABF180" xml:space="preserve">
+    <value>Interfaces: {0}</value>
+  </data>
 </root>

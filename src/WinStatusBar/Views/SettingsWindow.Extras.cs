@@ -521,6 +521,13 @@ public sealed partial class SettingsWindow
 
         ClipPage.Children.Add(TopicTitle(Localization.T("Limites do histórico"), Localization.T("Limites")));
         _clipStats = Help(string.Empty);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(_clipStats, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        void UsageChanged()
+        {
+            if (!_closingForExit && _visiblePage == "clip" && AppWindow.IsVisible) UpdateClipStats();
+        }
+        ClipHost.UsageChanged += UsageChanged;
+        Closed += (_, _) => ClipHost.UsageChanged -= UsageChanged;
         var open = new HyperlinkButton { Content = global::WinStatusBar.Services.Localization.T("Abrir pasta do histórico"), Padding = new Thickness(0) };
         open.Click += (_, _) => ClipHost.OpenDataFolder();
         var clear = new Button { Content = global::WinStatusBar.Services.Localization.T("Limpar histórico…") };
@@ -534,7 +541,7 @@ public sealed partial class SettingsWindow
                 [(global::WinStatusBar.Services.Localization.T("Ilimitada"), 0), ("100", 100), ("250", 250), ("500", 500), ("1.000", 1000), ("5.000", 5000)], s => s.ClipboardMaxItems, (s, v) => s.ClipboardMaxItems = v),
             Choice(global::WinStatusBar.Services.Localization.T("Apagar itens sem uso há mais de"), global::WinStatusBar.Services.Localization.T("Conta a partir da última vez que o item foi copiado ou colado."),
                 [(global::WinStatusBar.Services.Localization.T("Nunca"), 0), (global::WinStatusBar.Services.Localization.T("1 dia"), 1), (global::WinStatusBar.Services.Localization.T("7 dias"), 7), (global::WinStatusBar.Services.Localization.T("30 dias"), 30), (global::WinStatusBar.Services.Localization.T("90 dias"), 90), ("1 ano", 365)], s => s.ClipboardMaxAgeDays, (s, v) => s.ClipboardMaxAgeDays = v),
-            Choice(global::WinStatusBar.Services.Localization.T("Espaço máximo em disco"), global::WinStatusBar.Services.Localization.T("Imagens e cópias de arquivos. Ao passar do limite, saem as mais antigas."),
+            Choice(global::WinStatusBar.Services.Localization.T("Limite de mídia não fixada"), global::WinStatusBar.Services.Localization.T("Imagens e cópias de arquivos não fixados. Ao passar do limite, saem as mais antigas."),
                 [(global::WinStatusBar.Services.Localization.T("Ilimitado"), 0), ("100 MB", 100), ("250 MB", 250), ("500 MB", 500), ("1 GB", 1024), ("5 GB", 5120)], s => s.ClipboardMaxStorageMb, (s, v) => s.ClipboardMaxStorageMb = v),
             summary));
     }
@@ -542,6 +549,7 @@ public sealed partial class SettingsWindow
     /// <summary>Confirmação dentro da própria página antes de apagar (fixados são mantidos).</summary>
     private void ConfirmClear(StackPanel host, Button clear)
     {
+        if (!S.ClipboardEnabled || ClipHost.Stats() is null) { UpdateClipStats(); return; }
         var pending = ClipHost.PlanClear();
         int n = pending.Length;
         if (n <= 0) { _clipStats!.Text = global::WinStatusBar.Services.Localization.T("Não há itens não fixados para apagar."); return; }
@@ -575,10 +583,19 @@ public sealed partial class SettingsWindow
     private void UpdateClipStats()
     {
         if (_clipStats is null) return;
-        if (!ClipHost.Started) { _clipStats.Text = global::WinStatusBar.Services.Localization.T("A área de transferência está desligada."); return; }
-        var (items, pinned, bytes) = ClipHost.Stats();
-        string size = bytes >= 1073741824 ? $"{bytes / 1073741824.0:0.0} GB" : $"{bytes / 1048576.0:0.0} MB";
-        _clipStats.Text = $"{items:N0} itens · {pinned:N0} fixados · {size} em disco" + (ClipHost.Paused ? " · captura pausada" : string.Empty);
+        if (!S.ClipboardEnabled) { _clipStats.Text = Localization.T("A área de transferência está desligada."); return; }
+        if (ClipHost.StartFailed) { _clipStats.Text = Localization.T("Não foi possível iniciar o histórico."); return; }
+        if (ClipHost.Stats() is not { } usage)
+        {
+            _clipStats.Text = ClipHost.RetryingHistory ? Localization.T("Falha na leitura. Aguardando nova tentativa.") : Localization.T("Carregando histórico…");
+            return;
+        }
+        static string Size(long bytes) => bytes >= 1073741824 ? $"{bytes / 1073741824.0:0.0} GB"
+            : bytes >= 1048576 ? $"{bytes / 1048576.0:0.0} MB" : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KB" : $"{bytes} B";
+        _clipStats.Text = (usage.Partial ? Localization.T("Leitura parcial") + " · " : "")
+            + Localization.F("{0:N0} itens · {1:N0} fixados · estimativa dos itens {2}", usage.Count, usage.Pinned, Size(usage.Estimated))
+            + "\n" + Localization.T("Mídia não fixada sujeita ao limite") + " · " + Size(usage.LimitedMedia)
+            + (ClipHost.Paused ? " · " + Localization.T("Captura pausada") : string.Empty);
     }
 
     internal void ReloadAfterRestore()

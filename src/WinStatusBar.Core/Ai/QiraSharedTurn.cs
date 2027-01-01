@@ -47,33 +47,38 @@ public static class QiraSharedTurn
     /// <summary>Mesma trava com outro nome (testes).</summary>
     public static async Task<IDisposable?> AcquireAsync(string name, TimeSpan timeout, CancellationToken ct)
     {
+        if (ct.IsCancellationRequested) return null;
         var acquired = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new ManualResetEventSlim(false);
-        var cancelled = new ManualResetEvent(false);
+        var release = new ManualResetEventSlim();
         var thread = new Thread(() =>
         {
-            using var mutex = new Mutex(false, name);
-            bool owned = false;
             try
             {
-                try { owned = WaitHandle.WaitAny([mutex, cancelled], timeout) == 0; }
-                catch (AbandonedMutexException) { owned = true; } // o dono anterior caiu: a vez passa para cá
-                acquired.TrySetResult(owned);
-                if (owned) release.Wait();
+                using var mutex = new Mutex(false, name);
+                bool owned;
+                // O cancelamento tem precedência mesmo quando ambos os sinais chegaram juntos.
+                try { owned = WaitHandle.WaitAny([ct.WaitHandle, mutex], timeout) == 1; }
+                catch (AbandonedMutexException) { owned = true; }
+                try
+                {
+                    bool admitted = owned && !ct.IsCancellationRequested;
+                    acquired.TrySetResult(admitted);
+                    if (admitted) release.Wait();
+                }
+                finally { if (owned) mutex.ReleaseMutex(); }
             }
             catch (Exception ex) { acquired.TrySetException(ex); }
-            finally { if (owned) try { mutex.ReleaseMutex(); } catch { } }
+            finally { release.Dispose(); }
         }) { IsBackground = true, Name = "Vez do Qira" };
         thread.Start();
-        using (ct.Register(() => { try { cancelled.Set(); } catch { } }))
-        {
-            bool owned = await acquired.Task;
-            if (!owned) { thread.Join(1000); cancelled.Dispose(); release.Dispose(); return null; }
-        }
-        return new Holder(release, thread, cancelled);
+        if (!await acquired.Task) return null;
+        var turn = new Holder(release, thread);
+        if (!ct.IsCancellationRequested) return turn;
+        turn.Dispose();
+        return null;
     }
 
-    private sealed class Holder(ManualResetEventSlim release, Thread thread, ManualResetEvent cancelled) : IDisposable
+    private sealed class Holder(ManualResetEventSlim release, Thread thread) : IDisposable
     {
         private int _done;
         public void Dispose()
@@ -81,20 +86,28 @@ public static class QiraSharedTurn
             if (Interlocked.Exchange(ref _done, 1) == 1) return;
             release.Set();
             thread.Join(2000);
-            release.Dispose();
-            cancelled.Dispose();
         }
     }
 
-    /// <summary>Hora (UTC) do último reinício completo do Qira feito por qualquer um dos dois apps.</summary>
-    public static DateTime LastRestartUtc()
+    internal static DateTime? ReadUtc(string path)
     {
-        try { return DateTime.TryParse(File.ReadAllText(RestartFile).Trim(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var at) ? at.ToUniversalTime() : DateTime.MinValue; }
-        catch { return DateTime.MinValue; }
+        try
+        {
+            return DateTime.TryParseExact(File.ReadAllText(path).Trim(), "o", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.RoundtripKind, out var value) && value.Kind == DateTimeKind.Utc
+                && value > DateTime.MinValue ? value : null;
+        }
+        catch { return null; }
     }
 
-    public static void MarkRestart()
+    public static bool Elapsed(DateTime? at, DateTime now, TimeSpan interval)
+        => at is { } known && known <= now && now - known >= interval;
+
+    /// <summary>Hora (UTC) do último reinício completo do Qira feito por qualquer um dos dois apps.</summary>
+    public static DateTime? LastRestartUtc() => ReadUtc(RestartFile);
+
+    public static bool MarkRestart()
     {
-        try { Directory.CreateDirectory(Path.GetDirectoryName(RestartFile)!); File.WriteAllText(RestartFile, DateTime.UtcNow.ToString("o")); } catch { }
+        try { Directory.CreateDirectory(Path.GetDirectoryName(RestartFile)!); File.WriteAllText(RestartFile, DateTime.UtcNow.ToString("o")); return true; } catch { return false; }
     }
 }

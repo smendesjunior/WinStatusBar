@@ -7,6 +7,7 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
 using Windows.UI;
 using WinStatusBar.Services;
 
@@ -60,12 +61,16 @@ internal sealed class ContourGlow : IDisposable
     private readonly CompositionRoundedRectangleGeometry _geometry;
     private readonly CompositionLinearGradientBrush _lineBrush, _glowBrush, _outerBrush;
     private readonly Canvas _outerHost = new() { IsHitTestVisible = false };
+    private readonly InsetClip _clip;
+    private ScrollViewer? _viewport;
+    private readonly GlowMaskRetry _retry = new();
+    private bool _masksReady;
+    private float _maskScale;
     private readonly AppBarService _bar;
     private bool _disposed;
     private Vector3 _placed = new(float.NaN);
     private bool _active, _running, _attached;
     private Vector2 _size;
-    private (Vector2 Size, float Scale) _maskDrawn = (new(float.NaN), float.NaN);
 
     public bool Enabled { get; set; } = true;
 
@@ -89,6 +94,7 @@ internal sealed class ContourGlow : IDisposable
         _root.Children.InsertAtTop(_lineRoot);
         // O halo compartilha a escala da barra e fica fora do ScrollViewer que recorta a pílula.
         _outerRoot = Masked(_outerBrush, out _outerMask);
+        _outerRoot.Clip = _clip = _c.CreateInsetClip();
         Grid.SetColumnSpan(_outerHost, Math.Max(1, layout.ColumnDefinitions.Count));
         layout.Children.Add(_outerHost);
         ElementCompositionPreview.SetElementChildVisual(_outerHost, _outerRoot);
@@ -107,7 +113,8 @@ internal sealed class ContourGlow : IDisposable
         {
             DeviceReplaced -= OnDeviceReplaced;
             _attached = false;
-            _maskDrawn = (new(float.NaN), float.NaN);
+            SetViewport(null);
+            InvalidateMasks();
             Update(restart: false);
         };
         if (element.IsLoaded) Loaded();
@@ -141,7 +148,19 @@ internal sealed class ContourGlow : IDisposable
         if (_graphics is not null) CanvasComposition.SetCanvasDevice(_graphics, next);
     }
 
-    private void OnDeviceReplaced() => _element.DispatcherQueue?.TryEnqueue(() => { _maskDrawn = (new(float.NaN), float.NaN); if (_running) DrawMasks(_size); });
+    private void OnDeviceReplaced() => _element.DispatcherQueue?.TryEnqueue(() =>
+    {
+        if (_disposed) return;
+        InvalidateMasks();
+        if (_running) Update(restart: true);
+    });
+
+    private void InvalidateMasks()
+    {
+        _masksReady = false;
+        _retry.Reset();
+        _outerRoot.IsVisible = _glowRoot.IsVisible = false;
+    }
 
     /// <summary>Gradiente (que desliza) visto através de uma máscara parada: o contorno já desfocado.</summary>
     private SpriteVisual Masked(CompositionBrush source, out CompositionDrawingSurface mask)
@@ -161,7 +180,12 @@ internal sealed class ContourGlow : IDisposable
     private void DrawMasks(Vector2 size)
     {
         float scale = (float)(_element.XamlRoot?.RasterizationScale ?? 1.0);
-        if (_maskDrawn.Size == size && _maskDrawn.Scale == scale) return;
+        if (_maskScale != scale)
+        {
+            _maskScale = scale;
+            InvalidateMasks();
+        }
+        if (_masksReady || !_retry.Ready(Environment.TickCount64)) return;
         float corner = Math.Min(_corner, (size.Y - 1) / 2);
         try
         {
@@ -170,13 +194,20 @@ internal sealed class ContourGlow : IDisposable
             int width = (int)Math.Ceiling(outer.X * scale), height = (int)Math.Ceiling(outer.Y * scale);
             _outerMask.Resize(new Windows.Graphics.SizeInt32 { Width = width, Height = height });
             var pixels = GlowRim.Create(width, height, size.X, size.Y, Math.Min(_corner, size.Y / 2));
-            using var ds = CanvasComposition.CreateDrawingSession(_outerMask);
-            using var bitmap = CanvasBitmap.CreateFromBytes(ds.Device, pixels, width, height, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized);
-            ds.Blend = CanvasBlend.Copy;
-            ds.DrawImage(bitmap);
-            _maskDrawn = (size, scale);
+            using (var ds = CanvasComposition.CreateDrawingSession(_outerMask))
+            using (var bitmap = CanvasBitmap.CreateFromBytes(ds.Device, pixels, width, height, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized))
+            {
+                ds.Blend = CanvasBlend.Copy;
+                ds.DrawImage(bitmap);
+            }
+            _masksReady = _glowRoot.IsVisible = true;
+            _retry.Reset();
         }
-        catch (Exception ex) { App.Log("Brilho do contorno: máscara não desenhada: " + ex.Message); }
+        catch (Exception ex)
+        {
+            _retry.Failed(Environment.TickCount64);
+            App.Log("Brilho do contorno: máscara não desenhada: " + ex.Message);
+        }
     }
 
     private static void DrawStroke(CompositionDrawingSurface surface, Vector2 sizeDip, float scale, Vector2 offset, Vector2 rect, float corner, float stroke, float blur)
@@ -232,6 +263,7 @@ internal sealed class ContourGlow : IDisposable
         _disposed = true;
         _bar.Positioned -= OnPositioned;
         _bar.FullscreenChanged -= OnFullscreenChanged;
+        SetViewport(null);
         DeviceReplaced -= OnDeviceReplaced;
         SetActive(false);
         if (_outerHost.Parent is Grid layout) layout.Children.Remove(_outerHost);
@@ -252,11 +284,42 @@ internal sealed class ContourGlow : IDisposable
         _glowOpacity = GlowOpacity(dark);
     }
 
+    private void SetViewport(ScrollViewer? viewport)
+    {
+        if (_viewport == viewport) return;
+        if (_viewport is not null) _viewport.ViewChanged -= OnScrolled;
+        _viewport = viewport;
+        if (_viewport is not null) _viewport.ViewChanged += OnScrolled;
+    }
+
+    private void OnScrolled(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (_running) Place();
+    }
+
     private void Place()
     {
+        if (!_masksReady || _disposed) return;
         try
         {
+            // O módulo pode trocar de lado. Localize o viewport atual, não o da criação da barra.
+            DependencyObject? parent = _element;
+            while (parent is not null && parent is not ScrollViewer && parent != _outerHost.Parent)
+                parent = VisualTreeHelper.GetParent(parent);
+            SetViewport(parent as ScrollViewer);
+            if (parent is not FrameworkElement bounds) { _outerRoot.IsVisible = false; return; }
             var p = _element.TransformToVisual(_outerHost).TransformPoint(new Windows.Foundation.Point(0, 0));
+            var origin = bounds.TransformToVisual(_outerHost).TransformPoint(new Windows.Foundation.Point(0, 0));
+            if (GlowRim.Clip(p.X, p.Y, _size.X, _size.Y, origin.X, origin.Y,
+                origin.X + bounds.ActualWidth, origin.Y + bounds.ActualHeight) is not { } clip)
+            {
+                _outerRoot.IsVisible = false;
+                return;
+            }
+            if (_clip.LeftInset != clip.Left) _clip.LeftInset = clip.Left;
+            if (_clip.TopInset != clip.Top) _clip.TopInset = clip.Top;
+            if (_clip.RightInset != clip.Right) _clip.RightInset = clip.Right;
+            if (_clip.BottomInset != clip.Bottom) _clip.BottomInset = clip.Bottom;
             var offset = new Vector3((float)p.X - OuterPad, (float)p.Y - OuterPad, 0);
             if (!_outerRoot.IsVisible) _outerRoot.IsVisible = true;
             if (offset != _placed) { _outerRoot.Offset = offset; _placed = offset; }
@@ -289,6 +352,12 @@ internal sealed class ContourGlow : IDisposable
 
     private void OnFrame(double t)
     {
+        if (!_running || _disposed) return;
+        if (!_masksReady && _retry.Ready(Environment.TickCount64))
+        {
+            DrawMasks(_size);
+            Place();
+        }
         foreach (var slide in _slides) slide.Brush.Offset = new Vector2((float)(slide.Distance * FrameClock.Phase(t, slide.Seconds)), 0);
         _glowRoot.Opacity = Breath(t, 7.3, _glowOpacity);
         _outerRoot.Opacity = GlowRim.Opacity(HaloBackground, Breath(t, 9.1, 1f));
@@ -312,7 +381,8 @@ internal sealed class ContourGlow : IDisposable
             _outerRoot.IsVisible = false;
             return;
         }
-        if (_running && !restart && size == _size) return;
+        if (_running && !restart && size == _size && _maskScale == (float)(_element.XamlRoot?.RasterizationScale ?? 1.0)) return;
+        if (size != _size || (!_running && !_masksReady)) InvalidateMasks();
         _size = size;
         float corner = Math.Min(_corner, (size.Y - 1) / 2);
         // O visual filho de um elemento não herda o tamanho dele: tamanhos explícitos.

@@ -50,14 +50,12 @@ public class AiLifecycleTests
     [Fact]
     public void OnlyTheQiraWeOpenedIsOurs()
     {
-        var started = new DateTime(2026, 11, 11, 12, 0, 0, DateTimeKind.Utc);
-        string stamp = QiraLifecycle.OwnerStamp(1168, started);
-        Assert.True(QiraLifecycle.StampMatches(stamp + "\r\n", 1168, started));
-        // PID reaproveitado por outro processo (outra hora de início) ou outro ProcessHub: não é o nosso.
-        Assert.False(QiraLifecycle.StampMatches(stamp, 1168, started.AddSeconds(1)));
-        Assert.False(QiraLifecycle.StampMatches(stamp, 1169, started));
-        Assert.False(QiraLifecycle.StampMatches(null, 1168, started));
-        Assert.False(QiraLifecycle.StampMatches("", 1168, started));
+        string group = Guid.NewGuid().ToString("N");
+        Assert.Equal(@"Local\WinStatusBar.Qira." + group, QiraLifecycle.GroupName(group));
+        Assert.Null(QiraLifecycle.GroupName("1168|638654321000000000")); // PID antigo não autoriza encerramento
+        Assert.Null(QiraLifecycle.GroupName(Guid.Empty.ToString("N")));
+        Assert.Null(QiraLifecycle.GroupName(null));
+        Assert.Null(QiraLifecycle.GroupName(""));
     }
 
     [Fact]
@@ -118,9 +116,12 @@ public class AiLifecycleTests
         string source = RepoSource.Read("src", "WinStatusBar.Core", "Ai", "QiraLifecycle.cs");
         string stop = ApiResumeSourceTests.Body(source, "public static async Task<bool> StopIfIdleAsync(");
         Assert.Contains("QiraSharedTurn.AcquireAsync(TimeSpan.Zero", stop);
-        Assert.Contains("parts = Parts();", stop);
-        Assert.Contains("foreach (var p in parts) { try { p.Kill(); } catch { } }", stop);
-        Assert.Contains("if (!Owned", stop);
+        Assert.Contains("StopOwnedAsync(log)", stop);
+        var owned = ApiResumeSourceTests.Body(source, "public static async Task<bool> StopOwnedAsync(");
+        Assert.Contains("parts = Parts();", owned);
+        Assert.Contains("if (Member(group, p)) p.Kill()", owned);
+        Assert.Contains("await p.WaitForExitAsync", owned);
+        Assert.True(owned.IndexOf("confirmed != parts.Count || AnyRunning()") < owned.IndexOf("File.Delete(OwnedFile)"));
     }
 
     [Fact]

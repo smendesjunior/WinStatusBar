@@ -10,6 +10,7 @@ namespace WinStatusBar.Views;
 internal static class ConnectionsFlyout
 {
     private static readonly BluetoothPairing Pairing = new();
+    private static readonly WifiOperations Wifi = new();
 
     public static void Show(Button anchor, bool wifi)
     {
@@ -23,6 +24,8 @@ internal static class ConnectionsFlyout
         windows.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri(wifi ? "ms-settings:network-wifi" : "ms-settings:bluetooth"));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 }; actions.Children.Add(refresh); actions.Children.Add(windows);
         root.Children.Add(title); root.Children.Add(status);
+        var operation = PanelKit.Caption("", 12);
+        if (wifi) root.Children.Add(operation);
         var scroll = PanelKit.Body(rows, contentWidth);
         scroll.MaxHeight = 320;
         root.Children.Add(scroll);
@@ -81,10 +84,38 @@ internal static class ConnectionsFlyout
                 rows.Children.Add(button);
             }
         }
+        var wifiButtons = new List<(WifiNetwork Network, Button Connect)>();
+        bool scanAgain = false;
+        void RenderWifi(WifiAttempt? updated = null)
+        {
+            foreach (var (network, button) in wifiButtons)
+                button.IsEnabled = !WifiNetworks.NeedsWindowsSetup(network) && Wifi.Current(network.Adapter)?.Pending != true;
+            var messages = Wifi.Pending().Select(a => a.Network + " · " + (a.Stage == WifiStage.Connecting
+                ? Localization.T("Conectando… Fechar o painel não cancela o pedido.")
+                : Localization.T("Aguardando confirmação do Windows…"))).ToList();
+            if (updated is { Pending: false })
+                messages.Add(updated.Network + " · " + (updated.Stage switch
+                {
+                    WifiStage.Connected => Localization.T("Conexão confirmada"),
+                    WifiStage.Unknown => Localization.T("Resultado desconhecido. Verifique a conexão atual antes de tentar de novo."),
+                    _ => updated.Detail ?? Localization.T("Não foi possível conectar"),
+                }));
+            operation.Text = string.Join("\n", messages);
+            operation.Visibility = messages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        void WifiChanged(WifiAttempt attempt) => anchor.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (closed || !ReferenceEquals(Wifi.Current(attempt.Adapter), attempt)) return;
+            RenderWifi(attempt);
+            if (attempt.Pending) return;
+            if (busy) scanAgain = true;
+            else _ = LoadWifi();
+        });
         async Task LoadWifi()
         {
             if (busy || closed) return;
             busy = true; refresh.IsEnabled = false; status.Text = "Procurando redes…"; rows.Children.Clear();
+            wifiButtons.Clear();
             try
             {
                 var scan = await Task.Run(() => WifiNetworks.ScanAsync(lifetime.Token), lifetime.Token);
@@ -108,23 +139,32 @@ internal static class ConnectionsFlyout
                     details.Children.Add(password); details.Children.Add(connect); item.Children.Add(details);
                     choose.Click += (_, _) => { if (network.Connected) return; details.Visibility = details.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible; if (password.Visibility == Visibility.Visible) password.Focus(FocusState.Programmatic); };
                     if (WifiNetworks.NeedsWindowsSetup(network)) { connect.IsEnabled = false; details.Children.Add(PanelKit.Caption("Configure a segurança desta rede no Windows uma vez. Depois, selecione o perfil salvo aqui.", 11)); }
-                    connect.Click += async (_, _) =>
+                    wifiButtons.Add((network, connect));
+                    connect.IsEnabled &= Wifi.Current(network.Adapter)?.Pending != true;
+                    connect.Click += (_, _) =>
                     {
-                        if (busy) return;
-                        bool connected = false; busy = true; refresh.IsEnabled = false; connect.IsEnabled = false;
-                        status.Text = "Conectando a " + network.Name + "…";
-                        try { string secret = password.Password; password.Password = ""; await Task.Run(() => WifiNetworks.ConnectAsync(network, secret, lifetime.Token), lifetime.Token); connected = true; if (!closed) { status.Text = network.Name + " · conectado"; ((TextBlock)label.Children[1]).Text = "Conectado"; if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var accent)) choose.Style = (Style)accent; foreach (var text in label.Children.OfType<TextBlock>()) text.Foreground = ThemeBrushes.Get("TextOnAccentFillColorPrimaryBrush"); details.Visibility = Visibility.Collapsed; choose.IsEnabled = true; } }
-                        catch (OperationCanceledException) { }
-                        catch (Exception ex) { if (!closed) status.Text = ex.Message; }
-                        finally { busy = false; refresh.IsEnabled = true; connect.IsEnabled = true; }
-                        if (connected && !closed) await LoadWifi();
+                        if (closed || busy || !wifiButtons.Contains((network, connect))) return;
+                        if (Wifi.TryConnect(network, password.Password))
+                        {
+                            password.Password = "";
+                            details.Visibility = Visibility.Collapsed;
+                        }
+                        RenderWifi();
                     };
                     rows.Children.Add(item);
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { if (!closed) status.Text = ex.Message; }
-            finally { busy = false; refresh.IsEnabled = true; }
+            finally
+            {
+                busy = false;
+                if (!closed)
+                {
+                    refresh.IsEnabled = true;
+                    if (scanAgain) { scanAgain = false; _ = LoadWifi(); }
+                }
+            }
         }
         void LoadBluetooth()
         {
@@ -167,9 +207,17 @@ internal static class ConnectionsFlyout
             current.Start();
         }
         if (!wifi) Pairing.Completed += PairingCompleted;
+        else { Wifi.Changed += WifiChanged; RenderWifi(Wifi.RecentResult()); }
         refresh.Click += async (_, _) => { try { if (wifi) await LoadWifi(); else LoadBluetooth(); } catch (Exception ex) { status.Text = ex.Message; } };
         flyout.Opened += async (_, _) => { try { if (wifi) await LoadWifi(); else LoadBluetooth(); } catch (Exception ex) { status.Text = ex.Message; } };
-        flyout.Closed += (_, _) => { closed = true; lifetime.Cancel(); if (!wifi) Pairing.Completed -= PairingCompleted; if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop(); };
+        flyout.Closed += (_, _) =>
+        {
+            closed = true;
+            lifetime.Cancel();
+            if (wifi) Wifi.Changed -= WifiChanged;
+            else Pairing.Completed -= PairingCompleted;
+            if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop();
+        };
         flyout.ShowAt(anchor);
     }
 }

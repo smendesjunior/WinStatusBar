@@ -39,6 +39,7 @@ public static class AgentPrompt
         /// <summary>Aviso para a pessoa sobre como o pedido foi adaptado (ex.: imagem enviada como texto a um modelo só de texto).</summary>
         public string? Notice { get; init; }
         public ProviderUsage? Usage { get; init; }
+        public string? DesktopOutcome { get; init; }
     }
 
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
@@ -654,24 +655,28 @@ public static class AgentPrompt
         Process? proc = null;
         try
         {
+            ct.ThrowIfCancellationRequested();
+            if (CliExchange.HasPending) return new("", null, CliExchange.Pending);
             proc = Process.Start(psi);
             if (proc is null) return new(string.Empty, null, LocalizedText.T("Não foi possível iniciar o agente"));
-            if (stdinPrompt is not null)
-            {
-                try { await proc.StandardInput.WriteAsync(stdinPrompt.AsMemory(), ct); proc.StandardInput.Close(); }
-                catch (IOException) { } // o processo fechou antes de ler: o motivo vem pela saída de erro, logo abaixo
-                catch { try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { } throw; }
-            }
-            else proc.StandardInput.Close();
-            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
             using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { } });
-
-            while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+            await CliExchange.PumpAsync(async () =>
             {
-                if (line.Length == 0 || line[0] != '{') continue;
-                try
+                if (stdinPrompt is not null)
                 {
-                    using var doc = JsonDocument.Parse(line);
+                    try { await proc.StandardInput.WriteAsync(stdinPrompt.AsMemory(), ct); proc.StandardInput.Close(); }
+                    catch (IOException) when (proc.HasExited) { }
+                }
+                else proc.StandardInput.Close();
+            }, proc.StandardOutput, line =>
+            {
+                if (line.Length == 0 || line[0] != '{') return;
+                JsonDocument parsed;
+                try { parsed = JsonDocument.Parse(line); }
+                catch (JsonException) { return; }
+                using (var doc = parsed)
+                {
                     var root = doc.RootElement;
                     string type = Str(root, "type") ?? string.Empty;
                     if (target == Target.Claude)
@@ -713,8 +718,7 @@ public static class AgentPrompt
                             error = Str(root, "message") ?? (root.TryGetProperty("error", out var e) ? Str(e, "message") : null);
                     }
                 }
-                catch (JsonException) { }
-            }
+            }, ct);
             await proc.WaitForExitAsync(ct);
             string stderr = await stderrTask;
             if (lastMessageFile is not null && File.Exists(lastMessageFile))
@@ -727,8 +731,13 @@ public static class AgentPrompt
                 error = LastLine(stderr) ?? LocalizedText.T("O agente terminou sem resposta");
             return new(CliAnswer(target, error, answer, text.ToString()), sessionId, error) { Blocked = blocked, Servers = loaded };
         }
-        catch (OperationCanceledException) { return new(text.ToString().Trim(), sessionId, LocalizedText.T("Interrompido")); }
-        catch (Exception ex) { return new(text.ToString().Trim(), sessionId, ex.Message); }
+        catch (Exception ex)
+        {
+            string message = ex is OperationCanceledException ? LocalizedText.T("Interrompido") : ex.Message;
+            if (!await CliExchange.FinishAsync(proc)) message = CliExchange.Pending;
+            proc = null;
+            return new(text.ToString().Trim(), sessionId, message);
+        }
         finally
         {
             proc?.Dispose();

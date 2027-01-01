@@ -110,6 +110,7 @@ public sealed class ClaudeProvider : IProvider
         try
         {
             ct.ThrowIfCancellationRequested();
+            if (CliExchange.HasPending) return new("", CliExchange.Pending);
             proc = Process.Start(StartInfo(exe, args, workDir, commands));
             if (proc is null) return new("", "Não foi possível iniciar o Claude Code.");
             // No grupo que encerra tudo junto com o componente (fechado ou atualizado no meio: o claude e os comandos param).
@@ -122,21 +123,25 @@ public sealed class ClaudeProvider : IProvider
             if (commands && !BarSettings.ClaudeCommands) return new("", "A execução de comandos foi desligada antes do envio.");
             ct.ThrowIfCancellationRequested();
             if (commands) submitted();
-            await proc.StandardInput.WriteAsync(prompt.AsMemory(), ct);
-            proc.StandardInput.Close();
             var stderrTask = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
-            while (await proc.StandardOutput.ReadLineAsync(ct) is { } line) output.Line(line);
+            await CliExchange.PumpAsync(async () =>
+            {
+                await proc.StandardInput.WriteAsync(prompt.AsMemory(), ct);
+                proc.StandardInput.Close();
+            }, proc.StandardOutput, output.Line, ct);
             await proc.WaitForExitAsync(ct);
             await stderrTask;
             return output.Finish(proc.ExitCode);
         }
-        catch (OperationCanceledException) { return new(output.Streamed.TrimEnd(), "Interrompido"); }
-        catch (Exception ex) { return new(output.Streamed.TrimEnd(), ex.Message); }
+        catch (Exception ex)
+        {
+            bool exited = await CliExchange.FinishAsync(proc);
+            proc = null;
+            return new(output.Streamed.TrimEnd(), !exited ? CliExchange.Pending : ex is OperationCanceledException ? "Interrompido" : ex.Message);
+        }
         finally
         {
-            // Saída por erro ou cancelamento com o claude ainda aberto: nunca fica um processo sem dono.
-            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
-            proc?.Dispose();
+            await CliExchange.FinishAsync(proc);
         }
     }
 

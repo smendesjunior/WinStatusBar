@@ -10,6 +10,7 @@ namespace WinStatusBar.Views;
 public sealed partial class SettingsWindow
 {
     private StackPanel? _shortcutRows;
+    private int _shortcutRevision;
 
     private FrameworkElement BuildShortcutSettings()
     {
@@ -44,17 +45,18 @@ public sealed partial class SettingsWindow
             // Button consumes pointer events for Click; observe handled events and capture the gesture.
             Windows.Foundation.Point? pressed = null;
             bool moving = false;
+            int pressedRevision = -1;
             handle.CanDrag = false;
             handle.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
             {
                 var point = e.GetCurrentPoint(_shortcutRows);
                 if (!point.Properties.IsLeftButtonPressed) return;
-                pressed = point.Position; moving = false;
+                pressed = point.Position; moving = false; pressedRevision = _shortcutRevision;
                 handle.CapturePointer(e.Pointer);
             }), true);
             handle.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_, e) =>
             {
-                if (pressed is not { } start) return;
+                if (pressed is not { } start || pressedRevision != _shortcutRevision) return;
                 var point = e.GetCurrentPoint(_shortcutRows);
                 if (!point.Properties.IsLeftButtonPressed) { pressed = null; ClearShortcutDrag(); return; }
                 if (!moving && Math.Abs(point.Position.Y - start.Y) < 5 && Math.Abs(point.Position.X - start.X) < 5) return;
@@ -63,7 +65,7 @@ public sealed partial class SettingsWindow
             }), true);
             handle.Releasing += (_, e) =>
             {
-                if (moving && pressed is not null)
+                if (moving && pressed is not null && pressedRevision == _shortcutRevision)
                 {
                     MoveShortcut(row, ShortcutDestination(e.GetCurrentPoint(_shortcutRows).Position.Y, row));
                     e.Handled = true;
@@ -124,7 +126,9 @@ public sealed partial class SettingsWindow
 
     private void MoveShortcut(Grid row, int index)
     {
-        if (_shortcutRows is null || _shortcutRows.Children.IndexOf(row) == index) return;
+        if (_shortcutRows is null || _displayedRevision != _app.Settings.RestoreRevision ||
+            !_shortcutRows.Children.Contains(row) || _shortcutRows.Children.IndexOf(row) == index) return;
+        _shortcutRevision++;
         _shortcutRows.Children.Remove(row); _shortcutRows.Children.Insert(index, row);
         Commit(s => s.ShortcutOrder = _shortcutRows.Children.OfType<Grid>().Select(r => (string)r.Tag).ToList());
     }
@@ -138,6 +142,8 @@ public sealed partial class SettingsWindow
     private void RefreshShortcutOrder()
     {
         if (_shortcutRows is null) return;
+        _shortcutRevision++;
+        ClearShortcutDrag();
         var rows = _shortcutRows.Children.OfType<Grid>().ToDictionary(r => (string)r.Tag);
         _shortcutRows.Children.Clear();
         foreach (string key in S.ShortcutOrder) if (rows.TryGetValue(key, out var row)) _shortcutRows.Children.Add(row);

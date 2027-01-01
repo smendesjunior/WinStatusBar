@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Localization = WinStatusBar.Services.Localization;
+using WinStatusBar.Core.Integration;
 namespace WinStatusBar.Views;
 
 /// <summary>
@@ -52,6 +53,24 @@ public sealed partial class SettingsWindow
             try { Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dataFolder + "\"") { UseShellExecute = true }); } catch { }
         });
         page.Children.Add(TopicTitle(Localization.T("Suporte")));
+        var status = Help("");
+        var receipt = new Expander { Header = Localization.T("Última instalação"), HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        void RefreshReceipt()
+        {
+            try
+            {
+                var path = Path.Combine(dataFolder, SetupReceipt.FileName);
+                var last = System.Text.Json.JsonSerializer.Deserialize<SetupReceipt>(File.ReadAllText(path));
+                status.Text = last?.Describe(SetupChecks.RuntimePresent(), version) ?? Localization.T("Sem comprovante local para esta instalação.");
+            }
+            catch (FileNotFoundException) { status.Text = Localization.T("Sem comprovante local para esta instalação."); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            { status.Text = Localization.T("Não foi possível ler o comprovante local. Tente novamente."); }
+        }
+        receipt.Expanding += (_, _) => RefreshReceipt();
+        receipt.Content = Group(status, ActionButton(Localization.T("Reavaliar"), RefreshReceipt));
+        page.Children.Add(receipt);
         page.Children.Add(Group(
             Row("Contato", "Dúvidas, sugestões e relatos de problemas.", mail),
             Row(Localization.T("Relatar um problema"), "Copie a versão e o sistema para enviar junto do relato, ou abra a pasta com o registro (log) do aplicativo.", Buttons(copy, openData)),

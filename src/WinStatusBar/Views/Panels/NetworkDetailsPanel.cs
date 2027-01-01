@@ -27,9 +27,11 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     private readonly Grid _specs = new();
     private string? _alias;
     private long _detailsGeneration;
-    private int _topTicks;
-    private long _nextDetailsMs;
+    private ulong? _link;
+    private readonly PanelRefresh _detailsTimer, _rankingTimer;
+    private bool _readingDetails, _detailsPending;
     private readonly NetworkTopApps _top = new();
+    private readonly ConnectionEvents _events;
     private bool _open, _disposed;
     public FrameworkElement Content { get; }
 
@@ -51,7 +53,10 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     public NetworkDetailsPanel(MonitoringHub hub, WinStatusBar.Core.Settings.SettingsService settings)
     {
         _hub = hub; _settings = settings;
-        _speed = new SpeedTestView(() => ShowMain(true));
+        _detailsTimer = new(5, RefreshDetails);
+        _rankingTimer = new(2, () => _ = _top.RefreshAsync());
+        _speed = new SpeedTestView(() => ShowMain(true), () => _open && !_disposed &&
+            _settings.Current.SpeedTestEnabled && !WinStatusBar.Core.Presence.Away);
 
         var header = new Grid { ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new ColumnDefinition());
@@ -138,6 +143,8 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
         _main.Children.Add(PanelKit.Summary(live, _specs));
         // Os 5 aplicativos que mais usam a rede agora (pelo auxiliar com permissão dos sensores).
         _main.Children.Add(_top.Root);
+        _events = new(hub.Connections);
+        _main.Children.Add(_events.Root);
 
         _speed.Root.Visibility = Visibility.Collapsed;
         _root.Children.Add(_main); _root.Children.Add(_speed.Root);
@@ -148,70 +155,95 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
     {
         _main.Visibility = main ? Visibility.Visible : Visibility.Collapsed;
         _speed.Root.Visibility = main ? Visibility.Collapsed : Visibility.Visible;
+        if (_open && main) StartRefresh();
+        else StopRefresh();
     }
 
     public void Start()
     {
         if (_disposed || _open) return;
         _open = true;
-        _ = RefreshWifiButtonAsync();
-        _ = RefreshHotspotButtonAsync();
         StartBluetoothWatcher();
         _testButton.Visibility = _settings.Current.SpeedTestEnabled ? Visibility.Visible : Visibility.Collapsed;
         Grid.SetColumnSpan(_ethernetButton, _settings.Current.SpeedTestEnabled ? 1 : 2);
         _hub.CpuSampled += Render;
-        _hub.CpuSampled += TickTop;
         AutoSpeedTest.Changed += OnAutoTestChanged;
+        StartRefresh();
+    }
+
+    private void StartRefresh()
+    {
+        _detailsTimer.Start();
+        _rankingTimer.Start();
+        if (_readingDetails) _detailsPending = true;
         Render();
-        _topTicks = 0;
-        _ = _top.RefreshAsync();
+        RefreshDetails();
+        _top.Start();
+    }
+
+    private void StopRefresh()
+    {
+        _detailsTimer.Stop();
+        _rankingTimer.Stop();
+        _top.Stop();
+        _detailsGeneration++;
+        _detailsPending = false;
     }
 
     public void Stop()
     {
         if (!_open) return;
         _open = false;
-        _detailsGeneration++;
-        _nextDetailsMs = 0;
         var watcher = _bluetoothWatcher;
         _bluetoothWatcher = null;
         if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop();
         _bluetoothDevices.Clear();
         _hub.CpuSampled -= Render;
-        _hub.CpuSampled -= TickTop;
         AutoSpeedTest.Changed -= OnAutoTestChanged;
         _speed.Cancel();
         ShowMain(true);
     }
 
-    private void TickTop() { if (_open && !_disposed) _top.Tick(++_topTicks); }
+    private void RefreshDetails()
+    {
+        if (!_open || _disposed || _main.Visibility != Visibility.Visible) return;
+        _events.Refresh();
+        if (!_readingDetails) _ = LoadDetailsAsync(_alias);
+        _ = RefreshWifiButtonAsync();
+        _ = RefreshHotspotButtonAsync();
+    }
 
     private bool _warming;
     public void Prewarm()
     {
         if (_open || _disposed) return;
-        _warming = true; _nextDetailsMs = 0;
+        _warming = true;
         try { Render(); } finally { _warming = false; }
-        _ = _top.RefreshAsync();
     }
 
     private void Render()
     {
-        if (!(_open || _warming) || _disposed || _hub.LastNetwork is not { } net) return;
+        if (!(_open || _warming) || _disposed || _main.Visibility != Visibility.Visible) return;
+        var (net, recv, send) = _hub.NetworkHistory.Snapshot();
+        if (net is null) return;
         try
         {
             string up = net.UploadBytesPerSec is double u ? PanelKit.Bits(u) : "—";
             string down = net.DownloadBytesPerSec is double d ? PanelKit.Bits(d) : "—";
             _recvValue.Text = down; _sendValue.Text = up;
             _fields[global::WinStatusBar.Services.Localization.T("Enviar")].Text = up; _fields[global::WinStatusBar.Services.Localization.T("Receber")].Text = down;
-            var recv = _hub.NetDownHistory.ChartSnapshot(); var send = _hub.NetUpHistory.ChartSnapshot();
-            static double Peak(ChartHistory h) => h.Values.TakeLast(ChartHistory.Window).DefaultIfEmpty(0).Max();
+            static double Peak(ChartHistory h) => h.Values.TakeLast(ChartHistory.Window).Where(double.IsFinite).DefaultIfEmpty(0).Max();
             double max = Math.Max(12_500, Math.Max(Peak(recv), Peak(send)) * 1.2);
             _chart.Update(new ChartSeries(recv, max), new ChartSeries(send, max, Dashed: true, Fill: false, Opacity: 0.75));
 
             // Adaptador ativo (Wi-Fi tem prioridade, como o ícone da barra); detalhes a cada 5 s ou quando muda.
-            var active = net.AllInterfaces.Where(n => net.ActiveInterfaces.Contains(n.Alias)).OrderByDescending(n => n.Type == 71).ThenByDescending(n => n.Type == 6).FirstOrDefault();
-            var ethernet = net.AllInterfaces.FirstOrDefault(n => n.Type == 6 && net.ActiveInterfaces.Contains(n.Alias));
+            var active = net.Highlight;
+            var ethernet = net.AllInterfaces.FirstOrDefault(n => n.Type == 6 && n.IsUp && n.IsHardware && !n.IsFilter && n.ConnectorPresent);
+            _title.Text = net.Manual ? active!.Alias : Localization.T("Todos os adaptadores");
+            string fallback = net.Fallback ? Localization.F("{0} indisponível · automático", net.RequestedInterface!) + " · " : "";
+            _subtitle.Text = fallback + (active is null ? Localization.T("Sem conexão")
+                : Localization.F("Link em destaque: {0}", active.Alias));
+            ToolTipService.SetToolTip(_title, string.Join(", ", net.ActiveInterfaces));
             bool cabled = ethernet is not null;
             if (_ethernetButton.IsEnabled != cabled || _ethernetButton.Style is null == cabled)
             {
@@ -220,13 +252,13 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
             }
             _ethernetButton.Content = cabled ? ethernet!.Alias + " · conectada" : "Ethernet · desconectada";
             string? alias = active?.Alias;
-            if (alias != _alias || Environment.TickCount64 >= _nextDetailsMs)
+            if (alias != _alias || active?.Luid != _link)
             {
+                _detailsGeneration++;
                 _alias = alias;
-                _nextDetailsMs = Environment.TickCount64 + 5000;
-                _ = LoadDetailsAsync(alias);
-                _ = RefreshWifiButtonAsync();
-                _ = RefreshHotspotButtonAsync();
+                _link = active?.Luid;
+                PanelKit.FillSpecs(_specs, []);
+                if (_open) _ = LoadDetailsAsync(alias);
             }
         }
         catch (Exception ex) { App.Log("Painel rede: " + ex.Message); }
@@ -239,13 +271,19 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
         try
         {
             var connected = await Task.Run(() => WifiNetworks.Read(false).FirstOrDefault(n => n.Connected));
-            if (!_open || _disposed) return;
+            if (!_open || _disposed || _main.Visibility != Visibility.Visible) return;
             _wifiLabel.Text = connected?.Name ?? "Wi-Fi";
             ToolTipService.SetToolTip(_wifiButton, connected is null ? "Escolher rede Wi-Fi" : connected.Name + " · conectado · escolher rede");
             if (connected is not null) _wifiButton.Style = _accentStyle;
             else _wifiButton.ClearValue(FrameworkElement.StyleProperty);
         }
-        catch (Exception ex) { App.Log("Estado Wi-Fi: " + ex.Message); _wifiLabel.Text = "Wi-Fi"; _wifiButton.ClearValue(FrameworkElement.StyleProperty); }
+        catch (Exception ex)
+        {
+            App.Log("Estado Wi-Fi: " + ex.Message);
+            if (!_open || _disposed || _main.Visibility != Visibility.Visible) return;
+            _wifiLabel.Text = "Wi-Fi";
+            _wifiButton.ClearValue(FrameworkElement.StyleProperty);
+        }
         finally { _wifiRefreshing = false; }
     }
 
@@ -257,7 +295,7 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
         try
         {
             var state = await Task.Run(HotspotState.Read);
-            if (!_open || _disposed) return;
+            if (!_open || _disposed || _main.Visibility != Visibility.Visible) return;
             _hotspotLabel.Text = HotspotState.Label(state);
             ToolTipService.SetToolTip(_hotspotButton, HotspotState.Tooltip(state));
             if (state is { On: true }) _hotspotButton.Style = _accentStyle;
@@ -307,20 +345,28 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
 
     private async Task LoadDetailsAsync(string? alias)
     {
+        if (_readingDetails) { _detailsPending = true; return; }
+        if (alias is null) { PanelKit.FillSpecs(_specs, []); return; }
+        _readingDetails = true;
         long generation = ++_detailsGeneration;
-        if (alias is null) { _title.Text = global::WinStatusBar.Services.Localization.T("Rede"); _subtitle.Text = global::WinStatusBar.Services.Localization.T("Sem conexão"); PanelKit.FillSpecs(_specs, []); return; }
-        var d = await Task.Run(() => NetworkDetails.Read(alias));
+        AdapterDetails? d;
+        try { d = await Task.Run(() => NetworkDetails.Read(alias)); }
+        finally
+        {
+            _readingDetails = false;
+            if (_detailsPending)
+            {
+                _detailsPending = false;
+                if (_open && !_disposed) _ = LoadDetailsAsync(_alias);
+            }
+        }
         if (_disposed || generation != _detailsGeneration || alias != _alias) return;
         if (d is null)
         {
-            _title.Text = alias;
-            _subtitle.Text = Localization.T("Detalhes indisponíveis");
-            PanelKit.FillSpecs(_specs, []);
+            PanelKit.FillSpecs(_specs, [(alias, Localization.T("Detalhes indisponíveis"))]);
             return;
         }
-        _title.Text = d.IsWireless ? "Wi-Fi" : d.Alias;
-        _subtitle.Text = d.Description;
-        var rows = new List<(string, string)> { (global::WinStatusBar.Services.Localization.T("Nome do adaptador"), d.Alias) };
+        var rows = new List<(string, string)> { (Localization.T("Link em destaque"), d.Alias), (Localization.T("Descrição"), d.Description) };
         if (d.Wifi is { } w)
         {
             rows.Add(("SSID", w.Ssid));
@@ -355,10 +401,13 @@ internal sealed class NetworkDetailsPanel : IDetailsPanel
         int minutes = (int)(DateTimeOffset.Now - AutoSpeedTest.LastAt).TotalMinutes;
         string ago = minutes < 1 ? global::WinStatusBar.Services.Localization.T("agora") : global::WinStatusBar.Services.Localization.F("há {0} min", minutes);
         string ping = r.LatencyMs is double p ? $" · ping {p:0} ms" : "";
-        return $"D {Mbps(r.DownloadMbps)} · U {Mbps(r.UploadMbps)}{ping} · {ago}";
+        if (r.Status == SpeedTestStatus.Unavailable)
+            return (r.TimedOut ? Localization.T("Tempo esgotado") : Localization.T("Indisponível")) + " · " + ago;
+        string state = r.Status == SpeedTestStatus.Partial ? Localization.T("Parcial") + " · " : "";
+        return $"{state}D {Mbps(r.DownloadMbps)} · U {Mbps(r.UploadMbps)}{ping} · {ago}";
     }
 
-    private void OnAutoTestChanged() { if (_open && !_disposed) _ = LoadDetailsAsync(_alias); }
+    private void OnAutoTestChanged() { if (_open && !_disposed && _main.Visibility == Visibility.Visible) _ = LoadDetailsAsync(_alias); }
 
     public void Dispose() { _disposed = true; Stop(); }
 }
@@ -390,8 +439,11 @@ internal sealed class SpeedTestView
     private bool _animating;
     private readonly TranslateTransform _knobPosition = new();
 
-    public SpeedTestView(Action back)
+    private readonly Func<bool> _enabled;
+
+    public SpeedTestView(Action back, Func<bool> enabled)
     {
+        _enabled = enabled;
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var backButton = new Button { Content = new FontIcon { Glyph = "", FontSize = 13 }, Padding = new Thickness(8, 6, 8, 6), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0) };
         backButton.Click += (_, _) => { Cancel(); back(); };
@@ -560,7 +612,7 @@ internal sealed class SpeedTestView
         _knobBrush.Color = GaugeColor(f);
         var p = PointAt(f, Radius);
         _knobPosition.X = p.X - _knob.Width / 2; _knobPosition.Y = p.Y - _knob.Height / 2;
-        string text = mbps >= 100 ? mbps.ToString("0") : mbps.ToString("0.#");
+        string text = mbps == 0 ? "—" : mbps >= 100 ? mbps.ToString("0") : mbps.ToString("0.#");
         if (_value.Text != text) _value.Text = text;
     }
     public void Cancel() { _cts?.Cancel(); StopAnimation(); }
@@ -602,12 +654,15 @@ internal sealed class SpeedTestView
     private async Task RunAsync()
     {
         if (_cts is not null) { Cancel(); return; }
-        using var run = new CancellationTokenSource();
+        if (!_enabled()) { _phase.Text = Localization.T("Teste desativado"); return; }
+        using var operation = AutoSpeedTest.Coordinator.Reserve(manual: true);
+        if (operation is null) { _phase.Text = Localization.T("Outro teste em andamento"); return; }
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
         _cts = run;
-        AutoSpeedTest.ManualRunning = true;
-        AutoSpeedTest.CancelCurrent();
         var ui = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
         _run.Content = global::WinStatusBar.Services.Localization.T("Cancelar");
+        StopAnimation(); DrawGauge(_displayed = _target = 0);
+        ToolTipService.SetToolTip(_phase, null);
         _down.Text = _up.Text = _ping.Text = "—";
         var test = new SpeedTest();
         test.Progress += (phase, value) => ui.TryEnqueue(() =>
@@ -623,16 +678,26 @@ internal sealed class SpeedTestView
         try
         {
             _phase.Text = "Conectando…";
+            await operation.Ready.WaitAsync(run.Token);
+            if (!_enabled()) run.Cancel();
+            run.Token.ThrowIfCancellationRequested();
             var r = await Task.Run(() => test.RunAsync(run.Token));
             run.Token.ThrowIfCancellationRequested();
             _down.Text = r.DownloadMbps is double d ? d.ToString(d >= 100 ? "0" : "0.#") : "—";
             _up.Text = r.UploadMbps is double u ? u.ToString(u >= 100 ? "0" : "0.#") : "—";
             _ping.Text = r.LatencyMs is double p ? p.ToString("0") : "—";
-            SetGauge(r.DownloadMbps ?? 0);
-            _phase.Text = r.DownloadMbps is null ? global::WinStatusBar.Services.Localization.T("Não foi possível concluir o teste.") : global::WinStatusBar.Services.Localization.T("Teste concluído");
+            if ((r.DownloadMbps ?? r.UploadMbps) is double speed) SetGauge(speed);
+            _phase.Text = r.Status switch
+            {
+                SpeedTestStatus.Complete => Localization.T("Teste concluído"),
+                SpeedTestStatus.Partial => r.TimedOut ? Localization.T("Parcial · tempo esgotado") : Localization.T("Resultado parcial"),
+                _ => r.TimedOut ? Localization.T("Tempo esgotado") : Localization.T("Teste indisponível"),
+            };
+            ToolTipService.SetToolTip(_phase, r.Status == SpeedTestStatus.Complete ? null :
+                Localization.T("— indica uma etapa sem medição confirmada."));
         }
         catch (OperationCanceledException) { _phase.Text = global::WinStatusBar.Services.Localization.T("Teste cancelado."); StopAnimation(); DrawGauge(_displayed = _target = 0); }
         catch (Exception ex) { _phase.Text = "Falha no teste: " + ex.Message; StopAnimation(); DrawGauge(_displayed = _target = 0); }
-        finally { _cts = null; AutoSpeedTest.ManualRunning = false; _run.Content = global::WinStatusBar.Services.Localization.T("Testar novamente"); }
+        finally { _cts = null; _run.Content = global::WinStatusBar.Services.Localization.T("Testar novamente"); }
     }
 }

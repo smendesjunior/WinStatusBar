@@ -59,7 +59,7 @@ internal sealed class DesktopControlClient : IDisposable
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(request.EffectiveTimeoutSeconds + 10));
             var result=await ExchangeAsync(request,_writer!,_reader!,deadline.Token);
-            if(result.Method==DesktopStatus.UncertainMethod)Close();
+            if(result.Method==DesktopStatus.UncertainMethod || deadline.IsCancellationRequested)Close();
             return result;
         }
         catch(OperationCanceledException) when(!ct.IsCancellationRequested)
@@ -79,10 +79,30 @@ internal sealed class DesktopControlClient : IDisposable
         {
             await writer.WriteLineAsync(payload.AsMemory(),ct);
             await writer.FlushAsync(ct);
-            string? line=await reader.ReadLineAsync(ct);
+            string? line;
+            if (request is { Action: "file", Op: "organize_by_extension" or "rename" } or { Action: "system", Op: "recipe" })
+            {
+                // Um pedido em trânsito. O cancelamento usa o mesmo GUID e não reenvia a mutação.
+                var pending = reader.ReadLineAsync(CancellationToken.None).AsTask();
+                try { line = await pending.WaitAsync(ct); }
+                catch (OperationCanceledException)
+                {
+                    using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    try
+                    {
+                        await writer.WriteLineAsync(("cancel:" + delivery.Id).AsMemory(), grace.Token);
+                        await writer.FlushAsync(grace.Token);
+                    }
+                    catch (IOException) { /* O comprovante pode já ter chegado. */ }
+                    line = await pending.WaitAsync(grace.Token);
+                }
+            }
+            else line = await reader.ReadLineAsync(ct);
             if(line is not null && JsonSerializer.Deserialize<DesktopReceipt>(line) is { Result.Text: not null } receipt
                 && receipt.Id==delivery.Id) return receipt.Result;
         }
+        catch (OperationCanceledException) when (request.Op is "organize_by_extension" or "rename" or "recipe")
+        { return DesktopStatus.Unconfirmed("Operação interrompida sem comprovante."); }
         catch(Exception ex) when(ex is IOException or JsonException or ObjectDisposedException or InvalidOperationException)
         { /* A linha pode ter sido recebida, inclusive quando a gravação falhou. */ }
         return DesktopStatus.Unconfirmed("O auxiliar não confirmou a entrega ou o resultado da operação.");

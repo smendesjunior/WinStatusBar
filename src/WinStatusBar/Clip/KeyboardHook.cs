@@ -55,6 +55,11 @@ public sealed class KeyboardHook
         IntPtr antigo = hook;
         hook = novo;
         if (antigo != IntPtr.Zero) Native.UnhookWindowsHookEx(antigo);
+        var foreground = Native.GetForegroundWindow();
+        // Sem desktop interativo um zero não comprova que a tecla foi solta.
+        bool canRead = foreground != 0 && !Core.Presence.Away;
+        Router.Reconcile(key => canRead && Native.GetForegroundWindow() == foreground
+            ? Native.GetAsyncKeyState(key) < 0 : null, foreground, Environment.TickCount64);
     }
 
     void Report()
@@ -95,7 +100,8 @@ public sealed class KeyboardHook
                 }
                 var action = Router.Handle(vk, down, mods,
                     Pressed != null && ClipHost.HandlesWinV, Pressed != null && ClipHost.HandlesEmojiKeys,
-                    Router.IsRecording ? Native.GetForegroundWindow() : 0, Environment.TickCount64);
+                    Router.IsRecording ? Native.GetForegroundWindow() : 0, Environment.TickCount64,
+                    previouslyDown: down && Native.GetAsyncKeyState(vk) < 0);
                 if (action != HotkeyAction.Pass)
                 {
                     if (action == HotkeyAction.Swallow) return (IntPtr)1;

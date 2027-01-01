@@ -14,8 +14,10 @@ public sealed class TrayIconService : IDisposable
     private static readonly uint TaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
     private readonly WNDPROC _proc;
     private readonly IntPtr _hwnd;
-    private IntPtr _icon;
-    private bool _added;
+    private readonly Core.TrayRegistration _registration = new(icon => DestroyIcon(icon));
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _retry;
+    private string _tip = "WinStatusBar";
+    private bool _disposed;
 
     public event Action<Command>? CommandInvoked;
     public event Action<int, int>? MenuRequested;
@@ -26,6 +28,10 @@ public sealed class TrayIconService : IDisposable
 
     public TrayIconService(string iconPath)
     {
+        _iconPath = iconPath;
+        _retry = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _retry.IsRepeating = false;
+        _retry.Tick += (_, _) => Publish();
         _proc = WndProc;
         var wc = new WNDCLASSEX
         {
@@ -37,9 +43,7 @@ public sealed class TrayIconService : IDisposable
         RegisterClassExW(ref wc);
         // Janela oculta comum (não message-only) para receber a mensagem TaskbarCreated em broadcast.
         _hwnd = CreateWindowExW(WS_EX_TOOLWINDOW_U, wc.lpszClassName, "WinStatusBar Tray", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
-        _iconPath = iconPath;
-        LoadIcon();
-        Add();
+        Publish();
         WatchPresence();
     }
 
@@ -109,18 +113,18 @@ public sealed class TrayIconService : IDisposable
     /// Carrega o quadro do .ico no tamanho que a bandeja usa na escala atual (16 px a 100%, 24 px a 150%…).
     /// Um ícone de 16 px esticado pelo Shell, ou um quadro PNG pequeno, pode aparecer em branco no Windows 11.
     /// </summary>
-    private void LoadIcon()
+    private nint LoadIcon()
     {
-        if (_icon != IntPtr.Zero) { DestroyIcon(_icon); _icon = IntPtr.Zero; }
-        if (!File.Exists(_iconPath)) return;
+        if (!File.Exists(_iconPath)) return 0;
         try
         {
             int size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem());
-            _icon = LoadImageW(IntPtr.Zero, _iconPath, IMAGE_ICON, size, size, LR_LOADFROMFILE);
+            nint icon = LoadImageW(IntPtr.Zero, _iconPath, IMAGE_ICON, size, size, LR_LOADFROMFILE);
+            if (icon != 0) return icon;
         }
-        catch { _icon = IntPtr.Zero; }
-        if (_icon == IntPtr.Zero) ExtractIconExW(_iconPath, 0, out _, out _icon, 1);
-        if (_icon == IntPtr.Zero) App.Log(global::WinStatusBar.Services.Localization.T("Bandeja: não foi possível carregar o ícone ") + _iconPath);
+        catch { }
+        ExtractIconExW(_iconPath, 0, out var large, out var small, 1);
+        return Core.TrayRegistration.SelectIcon(large, small, handle => DestroyIcon(handle));
     }
 
     private const int SM_CXSMICON = 49;
@@ -139,43 +143,56 @@ public sealed class TrayIconService : IDisposable
         uID = 1,
         uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
         uCallbackMessage = CallbackMsg,
-        hIcon = _icon,
+        hIcon = _registration.Icon,
         szTip = tip,
         szInfo = string.Empty,
         szInfoTitle = string.Empty,
     };
 
-    /// <summary>Dica que o ícone mostra agora (última enviada com sucesso); null depois de qualquer envio que a troque
-    /// pela dica padrão (ícone registrado de novo, ícone recarregado), para a próxima ser enviada de novo.</summary>
-    private string? _shownTip;
-
-    private void Add()
+    private bool Send(nint icon, string tip, bool add)
     {
-        var d = Data();
-        _shownTip = null;
-        _added = Shell_NotifyIconW(NIM_ADD, ref d);
-        d.uVersion = NOTIFYICON_VERSION_4;
-        Shell_NotifyIconW(NIM_SETVERSION, ref d);
+        var d = Data(tip);
+        d.hIcon = icon;
+        if (!Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, ref d)) return false;
+        if (add || !_registration.Present)
+        {
+            d.uVersion = NOTIFYICON_VERSION_4;
+            if (!Shell_NotifyIconW(NIM_SETVERSION, ref d)) return false;
+        }
+        return true;
+    }
+
+    private void Publish(bool reload = false, bool explorerRestarted = false)
+    {
+        if (_disposed || _hwnd == 0) return;
+        _retry.Stop();
+        nint icon = reload || _registration.Icon == 0 ? LoadIcon() : 0;
+        _registration.Publish(icon, _tip, explorerRestarted, Send);
+        RetryIfNeeded();
+    }
+
+    private void RetryIfNeeded()
+    {
+        if (_disposed || _registration.RetryMilliseconds == 0) return;
+        _retry.Interval = TimeSpan.FromMilliseconds(_registration.RetryMilliseconds);
+        _retry.Start();
     }
 
     public void SetTooltip(string text)
     {
-        if (!_added) return;
-        string tip = text.Length > 120 ? text[..120] : text;
-        if (tip == _shownTip) return; // a barra pede a cada atualização dos agentes; o Shell só precisa saber quando muda
-        var d = Data(tip);
-        _shownTip = Shell_NotifyIconW(NIM_MODIFY, ref d) ? tip : null;
+        _tip = text.Length > 120 ? text[..120] : text;
+        if (!_disposed && !_retry.IsRunning) Publish();
     }
 
     public void ShowBalloon(string title, string message)
     {
-        if (!_added) return;
+        if (!_registration.Present) return;
         var d = Data();
         d.uFlags = NIF_INFO;
         d.szInfoTitle = title.Length > 60 ? title[..60] : title;
         d.szInfo = message.Length > 250 ? message[..250] : message;
         d.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-        Shell_NotifyIconW(NIM_MODIFY, ref d);
+        if (!Shell_NotifyIconW(NIM_MODIFY, ref d)) { _registration.Failed(); RetryIfNeeded(); }
     }
 
     private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
@@ -196,11 +213,10 @@ public sealed class TrayIconService : IDisposable
             return IntPtr.Zero;
         }
         // Explorer reiniciado ou escala alterada: recarrega no novo tamanho e registra de novo.
-        if (msg == TaskbarCreated && TaskbarCreated != 0) { _added = false; LoadIcon(); Add(); return IntPtr.Zero; }
+        if (msg == TaskbarCreated && TaskbarCreated != 0) { Publish(reload: true, explorerRestarted: true); return IntPtr.Zero; }
         if (msg == WM_SETTINGCHANGE_U || msg == WM_DISPLAYCHANGE_U)
         {
-            LoadIcon();
-            if (_added) { var d = Data(); _shownTip = null; Shell_NotifyIconW(NIM_MODIFY, ref d); }
+            Publish(reload: true);
         }
         return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
@@ -213,8 +229,11 @@ public sealed class TrayIconService : IDisposable
 
     public void Dispose()
     {
-        if (_added) { var d = Data(); Shell_NotifyIconW(NIM_DELETE, ref d); _added = false; }
-        if (_icon != IntPtr.Zero) { DestroyIcon(_icon); _icon = IntPtr.Zero; }
+        if (_disposed) return;
+        _disposed = true;
+        _retry.Stop();
+        if (_hwnd != 0) { var d = Data(); Shell_NotifyIconW(NIM_DELETE, ref d); }
+        _registration.Dispose();
         if (_displayNotification != IntPtr.Zero) { UnregisterPowerSettingNotification(_displayNotification); _displayNotification = IntPtr.Zero; }
         if (_hwnd != IntPtr.Zero) { WTSUnRegisterSessionNotification(_hwnd); DestroyWindow(_hwnd); }
     }

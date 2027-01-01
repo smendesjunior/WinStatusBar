@@ -68,9 +68,13 @@ public class QiraSharedTurnTests
         string source = RepoSource.Read(file);
         int restart = source.IndexOf("private static async Task RestartQiraAsync(", StringComparison.Ordinal);
         Assert.True(restart > 0);
-        string body = source[restart..source.IndexOf("Process.Start(", restart, StringComparison.Ordinal)];
-        Assert.Contains("QiraSharedTurn.ProcessNames", body);
-        Assert.Contains("QiraSharedTurn.IsQiraProcess(p)", body);
+        string body = ApiResumeSourceTests.Body(source, "private static async Task RestartQiraAsync(");
+        Assert.Contains("QiraLifecycle.StopOwnedAsync", body);
+        Assert.Contains("QiraLifecycle.StartPart", body);
+        Assert.DoesNotContain(".Kill(", source);
+        string lifecycle = RepoSource.Read("src", "WinStatusBar.Core", "Ai", "QiraLifecycle.cs");
+        Assert.Contains("QiraSharedTurn.ProcessNames", lifecycle);
+        Assert.Contains("QiraSharedTurn.IsQiraProcess(p)", lifecycle);
         Assert.DoesNotContain("string[] QiraProcesses", source); // sem cópia própria da lista
     }
 
@@ -85,5 +89,43 @@ public class QiraSharedTurnTests
         int restart = body.IndexOf("RestartQiraAsync", StringComparison.Ordinal);
         Assert.True(turn > 0 && turn < restart);
         Assert.Contains("turn?.Dispose()", body);
+    }
+
+    [Fact]
+    public async Task PedidoCanceladoNaoRecebeAVezLivre()
+    {
+        string name = TestLock + ".cancel";
+        for (int i = 0; i < 5; i++)
+            Assert.Null(await QiraSharedTurn.AcquireAsync(name, TimeSpan.Zero, new CancellationToken(true)));
+        using var held = await QiraSharedTurn.AcquireAsync(name, TimeSpan.Zero, default);
+        Assert.NotNull(held);
+    }
+
+    [Fact]
+    public void InstanciaConcorrenteOuVisivelImpedeEncerramento()
+    {
+        Assert.True(QiraLifecycle.CanManage([true, true], false));
+        Assert.False(QiraLifecycle.CanManage([true, false], false));
+        Assert.False(QiraLifecycle.CanManage([false], false));
+        Assert.False(QiraLifecycle.CanManage([true, true], true));
+        Assert.False(QiraLifecycle.CanManage([], false));
+    }
+
+    [Fact]
+    public void SemHorarioConfiavelNaoHaEncerramentoOuReinicioAutomatico()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            var now = DateTime.UtcNow;
+            Assert.Null(QiraSharedTurn.ReadUtc(path));
+            File.WriteAllText(path, "inválido");
+            Assert.False(QiraSharedTurn.Elapsed(QiraSharedTurn.ReadUtc(path), now, TimeSpan.Zero));
+            File.WriteAllText(path, now.ToString("o"));
+            Assert.False(QiraSharedTurn.Elapsed(QiraSharedTurn.ReadUtc(path), now.AddMinutes(-1), TimeSpan.Zero));
+            Assert.True(QiraSharedTurn.Elapsed(QiraSharedTurn.ReadUtc(path), now.AddMinutes(10), TimeSpan.FromMinutes(10)));
+        }
+        finally { File.Delete(path); }
+        Assert.Null(QiraSharedTurn.ReadUtc(path));
     }
 }

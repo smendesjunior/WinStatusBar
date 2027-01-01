@@ -43,9 +43,8 @@ public sealed class RecipeDispatcher
             }
         }
         var report = await runner.RunAsync(r.Observation!, steps, execute, ct);
-        bool uncertain = report.Steps.Any(s => s.State == ReceiptState.Uncertain || s.Result.Outcome() == DesktopStatus.Partial);
         return new(report.HumanText + "\nExecutionId: " + r.Observation,
-            Success: report.Verified, Status: report.Verified ? DesktopStatus.Done : uncertain ? DesktopStatus.Partial : DesktopStatus.Blocked,
+            Success: report.Verified, Status: report.Outcome,
             Method: "deterministic-recipe");
     }
     private static PlanStep[] ExcelFormat(DesktopActionRequest r)

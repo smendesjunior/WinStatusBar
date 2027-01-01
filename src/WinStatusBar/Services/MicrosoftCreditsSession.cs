@@ -19,13 +19,15 @@ internal static class MicrosoftCreditsSession
 
     public sealed record Snapshot(int Remaining, int Total, int? Used, DateTimeOffset Updated, bool SignedIn, string? Plan = null);
 
-    public static Snapshot? Current { get; private set; } = Read();
+    public static Snapshot? Current { get; private set; }
     public static event Action? Changed;
-    private static Snapshot? Read() { try { return JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(CacheFile)); } catch { return null; } }
-    private static void Save(Snapshot s)
+    public static bool Fresh(Snapshot? value)
+        => value is { SignedIn: true, Total: > 0 } && DateTimeOffset.Now >= value.Updated
+            && DateTimeOffset.Now - value.Updated < TimeSpan.FromHours(12);
+
+    private static void Save(Snapshot? s)
     {
         Current = s;
-        try { Directory.CreateDirectory(Folder); File.WriteAllText(CacheFile, JsonSerializer.Serialize(s)); } catch { }
         Changed?.Invoke();
     }
 
@@ -148,6 +150,7 @@ internal static class MicrosoftCreditsSession
             {
                 if (_ui is null) return;
                 if (_interactive) { _window?.Activate(); return; }
+                Save(null);
                 var web = await EnsureAsync(true);
                 web.CoreWebView2.Navigate(UsageUrl);
             });
@@ -185,6 +188,17 @@ internal static class MicrosoftCreditsSession
     /// <summary>Lê a página em segundo plano (sem ativar janelas); não faz nada com a janela de login aberta.</summary>
     public static void Refresh() => _ui?.TryEnqueue(async () => await Browser.RefreshAsync(ReadAsync));
 
+    private sealed record Page(string Url, string Text);
+    private static async Task<string> ReadTextAsync(WebView2 web, CancellationToken ct)
+    {
+        var core = web.CoreWebView2;
+        var raw = await core.ExecuteScriptAsync("location.origin === 'https://account.microsoft.com' ? ({Url:location.href, Text:document.body?.innerText || ''}) : null")
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(8), ct);
+        ct.ThrowIfCancellationRequested();
+        var page = JsonSerializer.Deserialize<Page>(raw);
+        return page is not null && page.Url == core.Source && Core.Ai.MicrosoftCreditsText.IsSource(page.Url) ? page.Text : "";
+    }
+
     private static async Task ReadAsync(CancellationToken ct)
     {
         if (_busy || _interactive || _ui is null) return;
@@ -198,22 +212,19 @@ internal static class MicrosoftCreditsSession
             for (int i = 0; i < 60; i++)
             {
                 await Task.Delay(500, ct);
-                string raw = await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
-                ct.ThrowIfCancellationRequested();
-                text = JsonSerializer.Deserialize<string>(raw) ?? "";
-                if (Regex.IsMatch(text, @"\d+\s*/\s*\d+\s*(créditos|credits)|(Gerenciar|Manage)\s*:", RegexOptions.IgnoreCase)) break;
+                text = await ReadTextAsync(web, ct);
+                if (Core.Ai.MicrosoftCreditsText.Parse(text) is { Total: not null } or { Plan: not null }) break;
                 // Na página de login: o redirecionamento silencioso (conta já conectada no Copilot) pode levar mais de 5 s;
-                // só desiste quando a página pede de fato senha, código ou conta, ou depois de 25 s.
+                // aguarda 25 s sem ler dados de login.
                 if (web.CoreWebView2.Source.Contains("login.", StringComparison.OrdinalIgnoreCase)
-                    && (i > 50 || i > 6 && WinStatusBar.Core.Ai.MicrosoftCreditsText.AsksForSignIn(text))) break;
+                    && i > 50) break;
             }
             // Os créditos ficam na página "Gerenciar" da assinatura, num bloco recolhido: abre a página e expande o bloco.
-            string? plan = WinStatusBar.Core.Ai.MicrosoftCreditsText.Parse(text)?.Plan;
-            if (!Regex.IsMatch(text, @"\d+\s*/\s*\d+\s*(créditos|credits)", RegexOptions.IgnoreCase))
+            if (Parse(text) is null && Core.Ai.MicrosoftCreditsText.IsSource(web.CoreWebView2.Source))
             {
                 // "Gerenciar: Microsoft 365 …" é um botão da página (não um link): clica nele; sem ele, abre os detalhes direto.
                 string clicked = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync(
-                    "(() => { const e = [...document.querySelectorAll('a,button,[role=link],[role=button]')].find(x => /(gerenciar|manage)\\s*:\\s*(microsoft 365|copilot)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.innerText || ''))); if (e) { e.click(); return 'ok'; } return ''; })()")) ?? "";
+                    "(() => { if (location.origin !== 'https://account.microsoft.com' || !location.pathname.startsWith('/services')) return ''; const e = [...document.querySelectorAll('a,button,[role=link],[role=button]')].find(x => /(gerenciar|manage)\\s*:\\s*(microsoft 365|copilot)/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.innerText || ''))); if (e) { e.click(); return 'ok'; } return ''; })()").AsTask().WaitAsync(TimeSpan.FromSeconds(8), ct)) ?? "";
                 ct.ThrowIfCancellationRequested();
                 if (clicked != "ok") web.CoreWebView2.Navigate("https://account.microsoft.com/services/microsoft365/details?lang=pt-BR");
                 {
@@ -221,29 +232,22 @@ internal static class MicrosoftCreditsSession
                     {
                         await Task.Delay(500, ct);
                         await web.CoreWebView2.ExecuteScriptAsync(
-                            "(() => { const e = [...document.querySelectorAll('button,[role=button],[aria-expanded]')].find(x => /(saldo de crédito de ia|ai credit)/i.test(x.innerText || x.getAttribute('aria-label') || '') && x.getAttribute('aria-expanded') !== 'true'); if (e) e.click(); return ''; })()");
+                            "(() => { if (location.origin !== 'https://account.microsoft.com' || !location.pathname.startsWith('/services')) return ''; const e = [...document.querySelectorAll('button,[role=button],[aria-expanded]')].find(x => /(saldo de crédito de ia|ai credit)/i.test(x.innerText || x.getAttribute('aria-label') || '') && x.getAttribute('aria-expanded') !== 'true'); if (e) e.click(); return ''; })()").AsTask().WaitAsync(TimeSpan.FromSeconds(8), ct);
                         ct.ThrowIfCancellationRequested();
-                        text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''")) ?? "";
-                        ct.ThrowIfCancellationRequested();
-                        if (Regex.IsMatch(text, @"\d+\s*/\s*\d+\s*(créditos|credits)", RegexOptions.IgnoreCase)) break;
+                        text = await ReadTextAsync(web, ct);
+                        if (Parse(text) is not null) break;
                     }
                 }
             }
             ct.ThrowIfCancellationRequested();
-            var parsed = Parse(text);
-            if (parsed is not null && parsed.Plan is null && plan is not null) parsed = parsed with { Plan = plan };
-            if (parsed is null)
-            {
-                // Diagnóstico local: endereço e início do texto da página, para ajustar a leitura.
-                try { File.WriteAllText(Path.Combine(Folder, "diagnostico-creditos.txt"), web.CoreWebView2.Source + "\n\n" + (text.Length > 3000 ? text[..3000] : text)); } catch { }
-                App.Log("Créditos do Copilot: página sem os números esperados (" + new Uri(web.CoreWebView2.Source).Host + ").");
-            }
-            if (parsed is not null) Save(parsed);
-            else if (web.CoreWebView2.Source.Contains("login.", StringComparison.OrdinalIgnoreCase))
+            if (Core.Ai.MicrosoftCreditsText.IsSource(web.CoreWebView2.Source) && Parse(text) is { } parsed) Save(parsed);
+            else if (Uri.TryCreate(web.CoreWebView2.Source, UriKind.Absolute, out var uri)
+                && uri.Host is "login.live.com" or "login.microsoftonline.com")
                 Save(new(0, 0, null, DateTimeOffset.Now, false));
+            else Save(null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) { App.Log("Créditos do Copilot: " + ex.Message); }
+        catch (Exception ex) { Save(null); App.Log("Créditos do Copilot: " + ex.GetType().Name); }
         finally { _busy = false; CloseIfIdle(); }
     }
 

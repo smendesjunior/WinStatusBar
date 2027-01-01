@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <!-- Mesma versão do WebView2 da barra (Windows App SDK), por cautela. -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3179.45" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
     <!-- O Codex comprime os pedidos (zstd); o encaminhador precisa ler o modelo pedido. -->
     <PackageReference Include="ZstdSharp.Port" Version="0.8.6" />
   </ItemGroup>

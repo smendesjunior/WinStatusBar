@@ -9,9 +9,10 @@ public sealed class RateHistory
     private double _weighted;
 
     // A coleta é feita por um único produtor. A interface lê apenas segundos completos.
-    public void Add(double rate, long nowMs)
+    public void Add(double? value, long nowMs)
     {
-        if (!double.IsFinite(rate)) rate = 0;
+        // Uma lacuna, mesmo em parte de um segundo, invalida a média daquele segundo.
+        double rate = value is double measured && double.IsFinite(measured) ? measured : double.NaN;
         long? previous = _last;
         _last = nowMs;
         if (previous == nowMs) return;
@@ -21,7 +22,7 @@ public sealed class RateHistory
             _seconds.Clear();
             _elapsed = 0;
             _weighted = 0;
-            _seconds.Add(rate, nowMs);
+            _seconds.AddRate(rate, nowMs);
             return;
         }
         while (delta > 0)
@@ -31,7 +32,7 @@ public sealed class RateHistory
             _elapsed += duration;
             delta -= duration;
             if (_elapsed < 1000) break;
-            _seconds.Add(_weighted / 1000, nowMs);
+            _seconds.AddRate(_weighted / 1000, nowMs);
             _weighted = 0;
             _elapsed = 0;
         }
@@ -39,4 +40,36 @@ public sealed class RateHistory
 
     public double[] Snapshot() => _seconds.Snapshot();
     public ChartHistory ChartSnapshot() => _seconds.ChartSnapshot() with { PerSecond = true };
+}
+
+/// <summary>As taxas, as duas séries e a identificação de origem são lidas juntas.</summary>
+public sealed class NetworkHistory
+{
+    private readonly Lock _gate = new();
+    private RateHistory _up = new(), _down = new();
+    private ulong[] _scope = [];
+    private NetworkSample? _current;
+
+    public void Add(NetworkSample sample, long nowMs)
+    {
+        var scope = sample.Measured.Select(n => n.Luid).Distinct().Order().ToArray();
+        lock (_gate)
+        {
+            // Ausência de leitura não identifica um novo conjunto. A próxima coleta decide.
+            if (scope.Length > 0 && !_scope.SequenceEqual(scope))
+            {
+                _scope = scope;
+                _up = new();
+                _down = new();
+            }
+            _up.Add(sample.UploadBytesPerSec, nowMs);
+            _down.Add(sample.DownloadBytesPerSec, nowMs);
+            _current = sample;
+        }
+    }
+
+    public (NetworkSample? Sample, ChartHistory Download, ChartHistory Upload) Snapshot()
+    {
+        lock (_gate) return (_current, _down.ChartSnapshot(), _up.ChartSnapshot());
+    }
 }

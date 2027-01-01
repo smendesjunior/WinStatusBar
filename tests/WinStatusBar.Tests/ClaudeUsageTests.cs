@@ -297,6 +297,8 @@ public class ClaudeUsageTests
             // Reabrir a barra durante o bloqueio não gera nova consulta
             var client2 = new ClaudeUsageClient(new HttpClient(new Handler(_ => { requests++; return new(HttpStatusCode.OK) { Content = new StringContent(Usage) }; })), path);
             using var reopened = new ClaudeCodeProvider(client2, clock, cache);
+            reopened.Reschedule();
+            await reopened.RefreshUsageAsync(force: true); Assert.Equal(2, requests);
             await reopened.RefreshUsageAsync(); Assert.Equal(2, requests);
             clock.Now += TimeSpan.FromMinutes(1); await reopened.RefreshUsageAsync(); Assert.Equal(3, requests);
         }
@@ -315,7 +317,8 @@ public class ClaudeUsageTests
             using var provider = new ClaudeCodeProvider(client, clock);
             await provider.RefreshUsageAsync(); Assert.Equal(1, requests);
             clock.Now += TimeSpan.FromMinutes(1); await provider.RefreshUsageAsync(force: true); Assert.Equal(1, requests);
-            clock.Now += TimeSpan.FromMinutes(19); await provider.RefreshUsageAsync(); Assert.Equal(2, requests);
+            clock.Now += TimeSpan.FromMinutes(18); await provider.RefreshUsageAsync(true); Assert.Equal(1, requests);
+            clock.Now += TimeSpan.FromMinutes(1); await provider.RefreshUsageAsync(); Assert.Equal(2, requests);
         }
         finally { File.Delete(path); }
     }

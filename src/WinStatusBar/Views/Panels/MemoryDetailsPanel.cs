@@ -38,7 +38,6 @@ internal sealed class MemoryDetailsPanel : IDetailsPanel
     private long _retryPdh, _retrySpecs;
     private int _generation;
     private readonly AppsSection _apps;
-    private int _ticks;
     public FrameworkElement Content { get; }
 
     public MemoryDetailsPanel(MonitoringHub hub, WinStatusBar.Core.Settings.SettingsService settings)
@@ -79,20 +78,15 @@ internal sealed class MemoryDetailsPanel : IDetailsPanel
         _open = true;
         _usedPercent.Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush");
         _hub.CpuSampled += Render;
-        _hub.CpuSampled += TickApps;
         Render();
-        _ticks = 0;
         _apps.Start();
     }
-
-    private void TickApps() { if (_open && !_disposed) _apps.Tick(++_ticks); }
 
     public void Stop()
     {
         if (!_open) return;
         _open = false;
         _hub.CpuSampled -= Render;
-        _hub.CpuSampled -= TickApps;
         _apps.Stop();
     }
 

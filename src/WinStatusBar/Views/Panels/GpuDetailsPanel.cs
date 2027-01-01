@@ -19,6 +19,7 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
     private readonly ComboBox _adapterBox = new() { MinWidth = 150, MaxWidth = 190, FontSize = 12 };
     private readonly Grid _engines = new() { ColumnSpacing = 8, RowSpacing = 8, Margin = new Thickness(0, 10, 0, 0) };
     private readonly List<(string Key, AreaChart Chart, TextBlock Value)> _engineCharts = new();
+    private readonly TextBlock _otherEngine = PanelKit.Caption("", 12);
     private readonly AreaChart _dedicated = new(36, compact: true), _shared = new(36, compact: true);
     private readonly TextBlock _dedicatedValue = AreaChart.Text(secondary: true, size: 12), _sharedValue = AreaChart.Text(secondary: true, size: 12);
     private readonly Dictionary<string, TextBlock> _fields = new();
@@ -40,6 +41,9 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
         ToolTipService.SetToolTip(_adapterBox, global::WinStatusBar.Services.Localization.T("Placa acompanhada na barra"));
 
         body.Children.Add(_engines);
+        _otherEngine.TextWrapping = TextWrapping.Wrap;
+        _otherEngine.Visibility = Visibility.Collapsed;
+        body.Children.Add(_otherEngine);
 
         _dedicated.Root.Margin = new Thickness(0, 8, 0, 0);
         _dedicated.Left.Children.Add(AreaChart.Text(global::WinStatusBar.Services.Localization.T("Memória dedicada"), size: 12)); _dedicated.Right.Children.Add(_dedicatedValue);
@@ -126,6 +130,7 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
             }
             _subtitle.Text = a?.DisplayName(_listedAdapters) ?? global::WinStatusBar.Services.Localization.T("Nenhuma GPU detectada");
             bool currentHistory = a is not null && a.Luid == _hub.GpuHistoryLuid;
+            _otherEngine.Visibility = Visibility.Collapsed;
             _engines.Visibility = currentHistory ? Visibility.Visible : Visibility.Collapsed;
             _shared.Root.Visibility = a is null ? Visibility.Collapsed : Visibility.Visible;
             _dedicated.Root.Visibility = _dedicatedField.Visibility = a is { IsIntegrated: false } ? Visibility.Visible : Visibility.Collapsed;
@@ -135,7 +140,18 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
                 _dedicatedValue.Text = _sharedValue.Text = "—";
                 return;
             }
-            if (currentHistory) RenderEngines();
+            if (currentHistory)
+            {
+                RenderEngines();
+                var prefs = _settings.Current;
+                long maxAge = 2L * (prefs.MetricsIntervalMs + prefs.GpuIntervalMs);
+                if (ReferenceEquals(gpu, _hub.LastGpuHistorySample) &&
+                    gpu.DominantOutside(_engineCharts.Select(c => c.Key), Environment.TickCount64, maxAge) is { } key)
+                {
+                    _otherEngine.Text = Localization.F("Maior uso fora dos gráficos: {0} · {1:0}%", EngineName(key), gpu.UtilizationPercent);
+                    _otherEngine.Visibility = Visibility.Visible;
+                }
+            }
             double dedTotal = a.DedicatedVideoMemory, shTotal = a.SharedSystemMemory;
             double? dedUsed = gpu.DedicatedUsedBytes, shUsed = gpu.SharedUsedBytes;
             string Pair(double? used, double total) => used is double value && total > 0
@@ -195,6 +211,7 @@ internal sealed class GpuDetailsPanel : IDetailsPanel
 
     private static string EngineName(string key)
     {
+        if (string.IsNullOrWhiteSpace(key)) return Localization.T("Outro motor");
         var sb = new System.Text.StringBuilder();
         foreach (char c in key.Replace('_', ' '))
         {

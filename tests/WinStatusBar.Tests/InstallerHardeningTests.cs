@@ -43,9 +43,9 @@ public class InstallerHardeningTests
         string install = Setup("Install");
         int replaced = At(install, "_filesReplaced = true;");
         int uninstaller = At(install, "}, Environment.ProcessPath!);");
-        int emergency = At(install, "if (launch && !started && File.Exists(AppExe))");
+        int emergency = At(install, "if (launch && !started && Receipt.LaunchRequested is null && File.Exists(AppExe))");
         Assert.True(uninstaller < replaced && replaced < emergency, "o desinstalador participa da mesma troca de arquivos");
-        foreach (string step in new[] { "CreateShortcut(", "Registry.CurrentUser.CreateSubKey(UninstallKey)", "StartupService.Set(true, AppExe)" })
+        foreach (string step in new[] { "CreateShortcut(", "Registry.CurrentUser.CreateSubKey(UninstallKey)", "StartupService.Synchronize(true, AppExe" })
             Assert.True(At(install, step) < emergency, step + " dentro do try");
         // Na abertura de emergência, a ligação com o Codex já está gravada (instalação nova = desligada) e o erro segue (código 2).
         string tail = install[emergency..];
@@ -54,17 +54,17 @@ public class InstallerHardeningTests
     }
 
     [Fact]
-    public void BarOpensAfterTheClaudeCodeStepAndBeforeTheWebView2Check()
+    public void PrerequisiteComesBeforeReplacementAndLaunchFollowsIntegration()
     {
         string install = Setup("Install");
         Assert.DoesNotContain("PrepareCodex();", install);
-        int startup = At(install, "StartupService.Set(true, AppExe)");
+        int startup = At(install, "StartupService.Synchronize(true, AppExe");
         int claude = At(install, "ClaudeIntegrationInstaller.Install(CollectorExe)");
         int launch = At(install, "if (launch)\n            {\n                StartApp();".Replace("\n", install.Contains("\r\n") ? "\r\n" : "\n"));
         int webView = At(install, "EnsureWebView2();");
         Assert.True(startup < claude, "inicialização automática antes do Claude Code");
         Assert.True(claude < launch, "o Claude Code é ligado antes de a barra abrir (a barra também grava as configurações dele)");
-        Assert.True(launch < webView, "a barra abre antes da conferência do WebView2, que pode levar minutos");
+        Assert.True(webView < At(install, "InstallationFiles.Replace(") && webView < launch);
         // O assistente conta 6 etapas: nenhuma some nem aparece com a troca de ordem.
         Assert.Equal(6, Regex.Matches(install, @"step\?\.Invoke\(").Count);
     }

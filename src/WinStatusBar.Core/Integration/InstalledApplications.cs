@@ -11,11 +11,24 @@ public sealed record InstalledApplication(string Id, string Name, string Publish
     public string Details => string.Join(" · ", new[] { Publisher, Version }.Where(s => !string.IsNullOrWhiteSpace(s)));
 }
 
+public sealed record ApplicationInventory(IReadOnlyList<InstalledApplication> Apps, int SourcesRead, int SourcesFailed, int EntriesFailed)
+{
+    public bool Partial => SourcesFailed > 0 || EntriesFailed > 0;
+    public bool Unavailable => SourcesRead == 0 && Apps.Count == 0;
+    public string Summary(int shown) => Unavailable ? LocalizedText.T("Lista de aplicativos indisponível. Tente atualizar.")
+        : Partial ? LocalizedText.F("Lista parcial · {0} de {1} conhecidos · fontes lidas {2}/{3} · falhas em itens {4}",
+            shown, Apps.Count, SourcesRead, SourcesRead + SourcesFailed, EntriesFailed)
+        : LocalizedText.F("{0} de {1} aplicativos", shown, Apps.Count);
+}
+
 public static class InstalledApplications
 {
-    public static IReadOnlyList<InstalledApplication> Read()
+    public static IReadOnlyList<InstalledApplication> Read() => ReadInventory().Apps;
+
+    public static ApplicationInventory ReadInventory()
     {
         var apps = new List<InstalledApplication>();
+        int sources = 0, failed = 0, skipped = 0;
         foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
@@ -28,7 +41,8 @@ public static class InstalledApplications
                     try
                     {
                         using var key = uninstall!.OpenSubKey(keyName);
-                        if (key?.GetValue("DisplayName") is not string name || string.IsNullOrWhiteSpace(name)
+                        if (key is null) { skipped++; continue; }
+                        if (key.GetValue("DisplayName") is not string name || string.IsNullOrWhiteSpace(name)
                             || key.GetValue("SystemComponent") is int hidden && hidden == 1
                             || key.GetValue("ParentKeyName") is string) continue;
                         string? command = key.GetValue("UninstallString") is string raw ? Environment.ExpandEnvironmentVariables(raw) : null;
@@ -45,10 +59,11 @@ public static class InstalledApplications
                             key.GetValue("DisplayVersion") as string ?? "", command, null, icon,
                             key.GetValue("NoRemove") is not int noRemove || noRemove != 1));
                     }
-                    catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+                    catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException or ArgumentException) { skipped++; }
                 }
+                sources++;
             }
-            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { }
+            catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException) { failed++; }
         }
         try
         {
@@ -63,13 +78,14 @@ public static class InstalledApplications
                 apps.Add(new(package.Id.FullName, name, package.PublisherDisplayName, $"{v.Major}.{v.Minor}.{v.Build}.{v.Revision}",
                     null, package.Id.FullName, icon, true));
             }
-            catch { } // a package can disappear while another installer is running
+            catch { skipped++; } // a package can disappear while another installer is running
         }
+        sources++;
         }
-        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
-        { System.Diagnostics.Trace.WriteLine("Installed package enumeration: " + ex.Message); }
-        return apps.DistinctBy(x => (x.Name.ToUpperInvariant(), x.Version, x.UninstallCommand, x.PackageName))
-            .OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        catch (Exception ex)
+        { failed++; System.Diagnostics.Trace.WriteLine("Installed package enumeration: " + ex.Message); }
+        return new(apps.DistinctBy(x => (x.Name.ToUpperInvariant(), x.Version, x.UninstallCommand, x.PackageName))
+            .OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase).ToArray(), sources, failed, skipped);
     }
 
     public static (string File, string Arguments)? ParseUninstallCommand(string? command)

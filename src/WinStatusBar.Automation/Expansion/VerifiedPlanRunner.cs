@@ -12,11 +12,16 @@ public enum ReceiptState { Done, Failed, Blocked, Cancelled, Uncertain }
 public sealed record PlanStep(string Id, DesktopActionRequest Request, Effect Effect,
     string[] DependsOn, int TimeoutSeconds = 60, int ReadAttempts = 2);
 public sealed record StepReceipt(string Id, ReceiptState State, DesktopActionResult Result,
-    long DurationMs, int Attempts, string Method, string RequestHash);
+    long DurationMs, int Attempts, string Method, string RequestHash, Effect Effect = Effect.Read);
 public sealed record PlanReport(string ExecutionId, IReadOnlyList<StepReceipt> Steps)
 {
     public bool Verified => Steps.Count > 0 && Steps.All(s => s.State == ReceiptState.Done);
-    public string HumanText => string.Join(Environment.NewLine, Steps.Select(s =>
+    public int ConfirmedChanges => Steps.Count(s => s.Effect == Effect.Mutation && s.State == ReceiptState.Done);
+    public string Outcome => Verified ? DesktopStatus.Done : ConfirmedChanges > 0 ||
+        Steps.Any(s => s.State == ReceiptState.Uncertain || s.Result.Outcome() == DesktopStatus.Partial)
+            ? DesktopStatus.Partial : DesktopStatus.Blocked;
+    public string HumanText => (Outcome == DesktopStatus.Partial
+        ? $"Resultado parcial. Alterações confirmadas: {ConfirmedChanges}. Confira as pendências antes de repetir.\n" : "") + string.Join(Environment.NewLine, Steps.Select(s =>
         $"{s.Id}: {s.State} · {s.DurationMs} ms · {s.Method} · {s.Result.Text}"));
 }
 public sealed class TransientReadException(string message) : IOException(message);
@@ -64,14 +69,14 @@ public sealed class VerifiedPlanRunner
                 {
                     report.Add(Store(key, new(step.Id, ReceiptState.Blocked,
                         new("Não executada: a etapa anterior/dependência não foi confirmada.", Success: false,
-                            Status: DesktopStatus.Blocked), 0, 0, "planner", hash)));
+                            Status: DesktopStatus.Blocked), 0, 0, "planner", hash, step.Effect)));
                     continue;
                 }
                 if (ct.IsCancellationRequested)
                 {
                     report.Add(Store(key, new(step.Id, ReceiptState.Cancelled,
                         new("Cancelada antes de iniciar.", Success: false, Status: DesktopStatus.Cancelled),
-                        0, 0, "planner", hash)));
+                        0, 0, "planner", hash, step.Effect)));
                     stop = true;
                     continue;
                 }
@@ -124,7 +129,7 @@ public sealed class VerifiedPlanRunner
                     }
                 }
                 var receipt = new StepReceipt(step.Id, state, result, clock.ElapsedMilliseconds,
-                    attempts, result.Method ?? "adapter", hash);
+                    attempts, result.Method ?? "adapter", hash, step.Effect);
                 report.Add(Store(key, receipt));
                 // Trace contains metadata only, never paths, data, credentials or model output.
                 try { Trace?.Invoke($"step={step.Id};state={state};ms={receipt.DurationMs};attempts={attempts}"); }

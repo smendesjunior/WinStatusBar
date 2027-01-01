@@ -74,6 +74,64 @@ public sealed class PreferencesIntegrityTests : IDisposable
     }
 
     [Fact]
+    public void RestartAfterTemporaryFailureResumesOnlyAtTheConfirmedDestination()
+    {
+        var first = new SettingsService();
+        first.Load();
+        first.ExpireRestoreWait();
+        first.Save();
+        string other = Path.Combine(_dir, "other.json");
+        File.Copy(Cloud, other);
+        using (File.Open(Cloud, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            first.Current.Scale = 1.3;
+            first.Save();
+            Assert.NotNull(first.CloudBackupIssue);
+        }
+        var restart = new SettingsService();
+        restart.Load();
+        SettingsService.CloudSettingsPathOverride = () => other;
+        restart.Save();
+        Assert.NotNull(restart.CloudBackupIssue);
+        Assert.Equal(File.ReadAllText(Cloud), File.ReadAllText(other));
+        SettingsService.CloudSettingsPathOverride = () => Cloud;
+        restart.Save();
+        Assert.Null(restart.CloudBackupIssue);
+        Assert.Equal(File.ReadAllText(SettingsService.SettingsPath), File.ReadAllText(Cloud));
+    }
+
+    [Fact]
+    public void RestoredMachineSpecificFieldsDoNotInvalidateCloudBaseOnRestart()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Cloud)!);
+        File.WriteAllText(Cloud, """{"GpuAdapter":"GPU A","NetworkInterface":"Ethernet","Scale":1.2}""");
+        var service = new SettingsService();
+        service.Load();
+        Assert.True(service.RestoredFromCloud);
+        var restart = new SettingsService();
+        restart.Load();
+        Assert.Null(restart.Current.GpuAdapter);
+        restart.Current.Scale = 1.4;
+        restart.Save();
+        Assert.Null(restart.CloudBackupIssue);
+        Assert.Equal(File.ReadAllText(SettingsService.SettingsPath), File.ReadAllText(Cloud));
+    }
+
+    [Fact]
+    public void InvalidDurationAffectsOnlyThatFieldAcrossRestarts()
+    {
+        Directory.CreateDirectory(SettingsService.DataDir);
+        File.WriteAllText(SettingsService.SettingsPath, """{"SyncSettings":false,"LocalModelKeepAlive":"256204778h49m","Scale":1.35}""");
+        var prefs = new SettingsService();
+        Assert.Equal("5m", prefs.Load().LocalModelKeepAlive);
+        prefs.Current.LocalModelKeepAlive = new string('9', 400);
+        prefs.Save();
+        var persisted = new SettingsService().Load();
+        Assert.Equal("5m", persisted.LocalModelKeepAlive);
+        Assert.Equal(1.35, persisted.Scale);
+    }
+
+    [Fact]
     public void SavingANotificationKeepsExternalGpuAndQuotaChanges()
     {
         var service = new SettingsService();

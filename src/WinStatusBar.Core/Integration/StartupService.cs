@@ -97,6 +97,8 @@ public static class StartupService
             if (current is Registration.Enabled or Registration.Disabled) RemoveIfOwned(name);
             if (legacy is Registration.Enabled or Registration.Disabled) RemoveIfOwned(LegacyTaskName);
             if (OurRun()) entries.Run = null;
+            if (State(name) == Registration.Disabled || State(LegacyTaskName) == Registration.Disabled)
+                throw new IOException("A tarefa de inicialização desativada não foi removida.");
             return State(name) == Registration.Enabled || State(LegacyTaskName) == Registration.Enabled || OurRun();
         }
 

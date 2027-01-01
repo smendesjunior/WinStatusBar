@@ -70,11 +70,14 @@ internal static class Program
                 {
                     try{await step.CancelAsync().WaitAsync(TimeSpan.FromSeconds(1));}catch{}
                     try{await work.WaitAsync(TimeSpan.FromSeconds(1));}catch{}
-                    if(winner==deadline && !lifetime.IsCancellationRequested && !next.IsCompleted)
+                    bool cancelledByClient = next.IsCompletedSuccessfully && next.Result == "cancel:" + delivery.Id;
+                    if (!lifetime.IsCancellationRequested && (cancelledByClient || winner == deadline && !next.IsCompleted))
                     {
-                        using var replyTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(1));
-                        await writer.WriteLineAsync(Reply(DesktopStatus.Unconfirmed(
-                            $"A operação excedeu {seconds} segundos. Encerrando o auxiliar. Um aplicativo externo pode ter iniciado a ação.")).AsMemory(),replyTimeout.Token);
+                        using var replyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                        var receipt = work.IsCompletedSuccessfully ? work.Result : DesktopStatus.Unconfirmed(
+                            cancelledByClient ? "Operação interrompida sem confirmação final."
+                                : $"A operação excedeu {seconds} segundos. Encerrando o auxiliar. Um aplicativo externo pode ter iniciado a ação.");
+                        await writer.WriteLineAsync(Reply(receipt).AsMemory(),replyTimeout.Token);
                     }
                     break;
                 }

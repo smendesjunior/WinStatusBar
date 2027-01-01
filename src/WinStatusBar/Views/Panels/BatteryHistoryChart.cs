@@ -104,7 +104,13 @@ internal sealed class BatteryHistoryChart
                 if (charging && !previousCharging) cell.Children.Add(new FontIcon { Glyph = "\uE945", FontSize = 10, Foreground = PanelKit.Res("AccentTextFillColorPrimaryBrush"), VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false });
                 previousCharging = charging;
             }
-            else { previousCharging = false; tip += "\n" + Localization.T("Sem registros do Windows neste intervalo"); }
+            else
+            {
+                previousCharging = false;
+                tip += "\n" + (report.Duration(null, from, to) > TimeSpan.Zero
+                    ? Localization.T("Nível da bateria indisponível") : Localization.T("Sem registros do Windows neste intervalo"));
+            }
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(cell, tip);
             var tooltip = new ToolTip { Content = tip, Placement = Microsoft.UI.Xaml.Controls.Primitives.PlacementMode.Top };
             ToolTipService.SetToolTip(cell, tooltip);
             cell.PointerEntered += (_, _) => { tooltip.IsOpen = true; cell.BorderBrush = PanelKit.Res("AccentFillColorDefaultBrush"); cell.BorderThickness = new Thickness(1, 0, 0, 0); };
@@ -122,9 +128,16 @@ internal sealed class BatteryHistoryChart
         static string Duration(TimeSpan value) => $"{(int)value.TotalHours} h {value.Minutes:00} min";
         _totals.Text = Localization.T("Em uso") + "  " + Duration(report.Duration("Active", start, end)) + "   ·   "
             + Localization.T("Repouso") + "  " + Duration(report.Duration("Suspend", start, end) + report.Duration("ConnectedStandby", start, end));
-        if (report.Spans.Any(s => s.State == "ScreenOff")) _totals.Text += "   ·   " + Localization.T("Tela desligada") + "  " + Duration(report.Duration("ScreenOff", start, end));
+        if (report.Activity.Any(s => s.State == "ScreenOff" && s.End > start && s.Start < end))
+            _totals.Text += "   ·   " + Localization.T("Tela desligada") + "  " + Duration(report.Duration("ScreenOff", start, end));
+        var activity = report.Duration(null, start, end);
+        if (activity == TimeSpan.Zero) _totals.Text = Localization.T("Sem registros do Windows neste intervalo");
         ToolTipService.SetToolTip(_totals, Localization.T("Uso ativo não equivale necessariamente a tela ligada. O relatório de bateria não separa esses tempos em todos os PCs."));
         _status.Text = Localization.T("Fonte: Windows") + $" · {end.ToLocalTime():dd/MM HH:mm}";
+        var covered = report.Summarize(start, end).Covered;
+        if (activity < span || covered < activity)
+            _status.Text += "\n" + Localization.T("Cobertura") + $" · {Localization.T("Atividade")} {Duration(activity)} · {Localization.T("Nível")} {Duration(covered)}";
+        _status.TextWrapping = _totals.TextWrapping = TextWrapping.Wrap;
     }
 
     private async Task RefreshAsync()

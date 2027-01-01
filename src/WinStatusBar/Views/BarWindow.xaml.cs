@@ -350,8 +350,6 @@ public sealed partial class BarWindow : Window
         _shortcutOverflow.Clear();
         int split = s.ModuleOrder.IndexOf("task");
         bool IsLeft(string key) => split < 0 ? key != "shortcuts" : s.ModuleOrder.IndexOf(key) <= split;
-        foreach (var (key, module) in _modules) ApplyNativeTextScale(module, 1);
-        // A largura mínima dos textos (StabilizeTextWidths) fica como está: zerá-la aqui, a cada 3 s, desfazia a estabilização.
         double left = 0, right = 0;
         Button[] quotaButtons = [CodexQuotaButton, ClaudeQuotaButton, GeminiQuotaButton, AntigravityQuotaButton, CopilotQuotaButton, QiraQuotaButton];
         // Colunas consecutivas no mesmo lado não têm separador. Afaste só o grupo, independentemente da ordem das IAs.
@@ -385,6 +383,7 @@ public sealed partial class BarWindow : Window
             (6, 6, 8, 34, 1), (5, 5, 6, 30, 1), (4, 4, 5, 26, 1),
             (4, 4, 5, 26, 0.95), (4, 4, 5, 26, 0.90), (4, 4, 5, 26, 0.85), (4, 4, 5, 26, 0.80), (4, 4, 5, 26, 0.75), (4, 4, 5, 26, 0.70),
         ];
+        double appliedRatio = steps[_textStep].Ratio;
         void Apply(int i)
         {
             var (gap, padding, innerGap, shortcutWidth, ratio) = steps[i];
@@ -405,10 +404,12 @@ public sealed partial class BarWindow : Window
             }
             foreach (var button in new[] { ClipboardButton, TaskManagerButton, SettingsShortcutButton, StoreButton,
                 ExplorerShortcutButton, DocumentsShortcutButton, DownloadsShortcutButton, PersonalShortcutButton, MoreButton }) button.Width = shortcutWidth;
-            if (ratio < 1)
+            // Aplicar diretamente o degrau atual, inclusive em textos criados depois da última medida.
+            foreach (var (_, module) in _modules) ApplyNativeTextScale(module, ratio);
+            if (appliedRatio != ratio)
             {
-                foreach (var (_, module) in _modules) ApplyNativeTextScale(module, ratio);
                 foreach (var panel in new[] { NetTextPanel, CpuTextPanel, RamTextPanel, GpuTextPanel, BatteryTextPanel }) panel.MinWidth = 0;
+                appliedRatio = ratio;
             }
             EqualizeQuotaWidths(quotaButtons);
             taskFloor = TaskFloor();
@@ -417,10 +418,11 @@ public sealed partial class BarWindow : Window
         // Pedido de 15/11/2026: tamanho de fonte FIXO, calculado para a tela (largura, escala), o idioma e os blocos
         // visíveis, com 4% de folga para os números variarem. Antes era recalculado a cada 3 s e a letra trocava de tamanho
         // sozinha. Com a mesma tela, o degrau só desce (nunca volta a subir) se algo crescer além da folga: nada é cortado.
-        string layoutKey = string.Join("|", Math.Round(ScaleHost.Width), Math.Round(box), s.Language,
-            string.Join(",", s.ModuleOrder.Where(k => !s.HiddenModules.Contains(k) && (k != "battery" || VM.BatteryAvailable))),
-            string.Join(",", quotaButtons.Where(q => q.Visibility == Visibility.Visible).Select(q => q.Name)),
-            VM.Codex5hVisible, VM.Claude5hVisible);
+        string layoutKey = BarSpace.LayoutKey(ScaleHost.Width, box, s.Language, s.Scale, Root.XamlRoot?.RasterizationScale,
+            ShortcutsModule.Children.OfType<Button>().Where(b => b.Visibility == Visibility.Visible).Select(b => b.Name),
+            s.ModuleOrder.Where(k => !s.HiddenModules.Contains(k) && (k != "battery" || VM.BatteryAvailable)),
+            QuotasModule.Children.OfType<Button>().Where(q => q.Visibility == Visibility.Visible).Select(q => q.Name),
+            VM.Codex5hVisible == Visibility.Visible, VM.Claude5hVisible == Visibility.Visible);
         bool fresh = layoutKey != _textLayoutKey;
         int step = fresh ? 0 : _textStep;
         Apply(step);
@@ -499,8 +501,9 @@ public sealed partial class BarWindow : Window
         {
             if (!_nativeTextSizes.TryGetValue(text, out var original))
                 _nativeTextSizes[text] = original = (text.FontSize, text.LineHeight);
-            text.FontSize = Math.Max(Math.Min(original.Size, 9), original.Size * ratio);
-            if (original.Height > 0) text.LineHeight = Math.Max(text.FontSize + 2, original.Height * ratio);
+            var scaled = BarSpace.TextScale(original.Size, original.Height, ratio);
+            if (Math.Abs(text.FontSize - scaled.Size) > .001) text.FontSize = scaled.Size;
+            if (original.Height > 0 && Math.Abs(text.LineHeight - scaled.Height) > .001) text.LineHeight = scaled.Height;
         }
         int count = VisualTreeHelper.GetChildrenCount(element);
         for (int i = 0; i < count; i++) ApplyNativeTextScale(VisualTreeHelper.GetChild(element, i), ratio);
@@ -822,14 +825,14 @@ public sealed partial class BarWindow : Window
                 {
                     if (g.CurrentPercent is { } cur) host.Children.Add(Row("Uso atual", cur, g.CurrentReset is { } r1 ? "Renova " + r1 : ""));
                     if (g.WeeklyPercent is { } wk) host.Children.Add(Row("Limite semanal", wk, g.WeeklyReset is { } r2 ? "Renova " + r2 : ""));
-                    host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {g.Email ?? "conectada"} · lido às {g.Updated.LocalDateTime:HH:mm} em gemini.google.com/usage. {GoogleUsageSession.IntervalText}", 12));
+                    host.Children.Add(Views.Panels.PanelKit.Caption($"Conta Google: {(g.Email ?? global::WinStatusBar.Core.LocalizedText.T("identidade não confirmada"))} · lido às {g.Updated.LocalDateTime:HH:mm} em gemini.google.com/usage. {GoogleUsageSession.IntervalText}", 12));
                 }
                 else host.Children.Add(Views.Panels.PanelKit.Caption("Entre na conta Google em Configurações › IAs e contas › Gemini para ver as cotas do plano.", 12));
                 // Chave de API (Google AI Studio): pedidos do dia por modelo, com os limites por minuto.
                 if (ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null)
                 {
                     var api = GoogleUsageSession.Api;
-                    host.Children.Add(new TextBlock { Text = "API · chave do AI Studio" + (api?.Tier is { } tier ? " · " + tier : ""), FontSize = 15,
+                    host.Children.Add(new TextBlock { Text = global::WinStatusBar.Core.LocalizedText.T("Projeto no AI Studio") + (api?.Tier is { } tier ? " · " + tier : ""), FontSize = 15,
                         FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
                     var models = GoogleUsageSession.ApiModelsToShow();
                     string Show(long? n) => Core.Ai.AiStudioUsageText.Show(n);
@@ -846,10 +849,10 @@ public sealed partial class BarWindow : Window
                         else host.Children.Add(Views.Panels.PanelKit.Caption(m.Model + (perMinute.Length > 0 ? ": " + perMinute : ": sem limite diário informado"), 12));
                     }
                     host.Children.Add(Views.Panels.PanelKit.Caption(api is not null && models.Count > 0
-                        ? $"Lido às {api.Updated.LocalDateTime:HH:mm} em aistudio.google.com (limites da sua chave)"
+                        ? global::WinStatusBar.Core.LocalizedText.F("Lido às {0} em aistudio.google.com (vínculo com a chave não confirmado)", api.Updated.LocalDateTime.ToString("HH:mm"))
                             + (today ? "." : $"; o AI Studio informa o pico de uso no intervalo de {api.Period ?? "duração desconhecida"}, não o uso de agora.")
                             + " Atualiza a cada minuto com este menu aberto."
-                        : GoogleUsageSession.ApiError ?? "Lendo os limites da chave no Google AI Studio…", 12));
+                        : GoogleUsageSession.ApiError ?? global::WinStatusBar.Core.LocalizedText.T("Lendo os limites do projeto no Google AI Studio…"), 12));
                 }
             }
             else if (id == "antigravity")
@@ -896,14 +899,14 @@ public sealed partial class BarWindow : Window
                 var c = MicrosoftCreditsSession.Current;
                 site = "https://account.microsoft.com/services";
                 host.Children.Add(new TextBlock { Text = "Microsoft Copilot" + (c?.Plan is { } p ? " · " + p : ""), FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-                if (c is { SignedIn: true, Total: > 0 })
+                if (c is not null && MicrosoftCreditsSession.Fresh(c))
                 {
                     host.Children.Add(Row("Créditos de IA", 100.0 * (c.Total - c.Remaining) / c.Total, $"{c.Remaining} de {c.Total} créditos restantes · recarregados no início de cada mês"));
-                    host.Children.Add(Views.Panels.PanelKit.Caption($"Lido às {c.Updated.LocalDateTime:HH:mm} em account.microsoft.com, com o login do Copilot da barra. Atualiza a cada 5 min.", 12));
+                    host.Children.Add(Views.Panels.PanelKit.Caption(global::WinStatusBar.Core.LocalizedText.F("Lido às {0} em account.microsoft.com.", c.Updated.LocalDateTime.ToString("HH:mm")), 12));
                 }
                 else if (c is { SignedIn: false })
                     host.Children.Add(Views.Panels.PanelKit.Caption("A página de créditos da Microsoft pediu para entrar na conta (às vezes com o código do autenticador), mesmo com o Copilot conectado. Clique em Entrar uma vez; depois a leitura volta sozinha.", 12));
-                else host.Children.Add(Views.Panels.PanelKit.Caption("Créditos ainda não lidos. Entre no Copilot em Configurações › IAs e contas › Microsoft Copilot.", 12));
+                else host.Children.Add(Views.Panels.PanelKit.Caption(global::WinStatusBar.Core.LocalizedText.T("Saldo indisponível. Use Atualizar agora ou consulte a página oficial."), 12));
             }
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             var refresh = WinStatusBar.Views.Panels.PanelKit.Small(new Button { Content = "Atualizar agora", FontSize = 12 });
@@ -950,22 +953,27 @@ public sealed partial class BarWindow : Window
             ShouldConstrainToRootBounds = false,
             SystemBackdrop = new DesktopAcrylicBackdrop(),
         };
-        var presenter = new Style(typeof(FlyoutPresenter));
-        presenter.Setters.Add(new Setter(FlyoutPresenter.BackgroundProperty, new SolidColorBrush(Colors.Transparent)));
-        // O cartão do rodapé avança sobre as margens. A rolagem do presenter precisa de espaço além dele.
         const double footerPadding = 14;
-        presenter.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, new Thickness(16, 14, footerPadding + PanelKit.ScrollBarSpace, 14)));
-        presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
-        presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
-        presenter.Setters.Add(new Setter(FlyoutPresenter.MinWidthProperty, 360d));
-        presenter.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, 840d));
-        // Altura até o fim da área de trabalho deste monitor (o padrão do WinUI corta em ~760 pontos e põe barra de rolagem
-        // mesmo com espaço sobrando); só rola se o conteúdo não couber na tela.
-        var screen = CurrentMonitor();
-        double maxHeight = screen is null ? 1000 : (screen.Work.Bottom - screen.Work.Top) * 96.0 / screen.Dpi - 16;
-        presenter.Setters.Add(new Setter(FlyoutPresenter.MaxHeightProperty, Math.Max(0, maxHeight)));
-        presenter.Setters.Add(new Setter(FlyoutPresenter.CornerRadiusProperty, new CornerRadius(8)));
-        flyout.FlyoutPresenterStyle = presenter;
+        const double inset = 16;
+        double SizePresenter()
+        {
+            var space = PanelKit.AvailableSpace(flyout);
+            if (space is null && CurrentMonitor() is { Dpi: > 0 } monitor)
+                space = BarSpace.FlyoutSpace(monitor.Work.Width, monitor.Work.Height, monitor.Dpi / 96d);
+            double width = Math.Min(840, space?.Width ?? 840);
+            var padding = new Thickness(16, 14, footerPadding + PanelKit.ScrollBarSpace, 14);
+            var presenter = new Style(typeof(FlyoutPresenter));
+            presenter.Setters.Add(new Setter(FlyoutPresenter.BackgroundProperty, new SolidColorBrush(Colors.Transparent)));
+            presenter.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, padding));
+            presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollModeProperty, ScrollMode.Disabled));
+            presenter.Setters.Add(new Setter(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled));
+            presenter.Setters.Add(new Setter(FlyoutPresenter.MinWidthProperty, Math.Min(360, width)));
+            presenter.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, width));
+            presenter.Setters.Add(new Setter(FlyoutPresenter.MaxHeightProperty, space?.Height ?? 1000));
+            presenter.Setters.Add(new Setter(FlyoutPresenter.CornerRadiusProperty, new CornerRadius(8)));
+            flyout.FlyoutPresenterStyle = presenter;
+            return Math.Max(1, width - padding.Left - padding.Right - 2);
+        }
         // Conteúdo montado na abertura (dados atuais) e atualizado enquanto o menu estiver aberto.
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(5);
@@ -1027,23 +1035,23 @@ public sealed partial class BarWindow : Window
         flyout.Opening += (_, _) =>
         {
             _hub.PrivacyChanged += flyout.Hide;
-            details = new QuotaDetailsView.Live();
+            bool hasApi = kind == Core.Ai.AgentKind.Codex ? _settings.Current.ApiUsageVisible : ClaudeApiUsageView.Configured(_settings.Current);
+            var layout = BarSpace.QuotaColumns(SizePresenter(), hasApi, QuotaDetailsView.ContentWidth, columnSpacing, inset);
+            details = new QuotaDetailsView.Live(layout.Column);
             details.Refresh(_hub, _settings.Current, kind, Root.RequestedTheme);
             var quota = details.Host;
             resumeState = new();
             ResumeChanged();
-            resumeWidth = 0;
-            var monitor = CurrentMonitor();
-            double width = monitor is null ? 900 : (monitor.Work.Right - monitor.Work.Left) * 96.0 / monitor.Dpi;
+            resumeWidth = layout.Column;
             UIElement body;
             // Coluna da API ao lado das cotas da assinatura: OpenAI API no Codex; Claude API no Claude (2.0.0), só com
             // uma chave da Anthropic configurada no cartão Claude Code.
-            FrameworkElement? apiColumn = kind == Core.Ai.AgentKind.Codex && _settings.Current.ApiUsageVisible ? ApiUsageView.Build()
-                : kind == Core.Ai.AgentKind.Claude && ClaudeApiUsageView.Configured(_settings.Current) ? ClaudeApiUsageView.Build() : null;
+            FrameworkElement? apiColumn = !hasApi ? null : kind == Core.Ai.AgentKind.Codex
+                ? ApiUsageView.Build(layout.Column) : ClaudeApiUsageView.Build(layout.Column);
             string apiName = kind == Core.Ai.AgentKind.Codex ? "OpenAI API" : "Claude API";
             if (apiColumn is { } api)
             {
-                if (width >= 850)
+                if (!layout.Pivot)
                 {
                     var columns = new Grid { ColumnSpacing = columnSpacing, RequestedTheme = Root.RequestedTheme };
                     columns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1056,10 +1064,9 @@ public sealed partial class BarWindow : Window
                 else
                 {
                     // Compact screens switch sections instead of shrinking text or clipping content.
-                    // As margens internas de cada guia comportam a moldura do rodapé e os 380 DIPs de cada coluna.
-                    const double inset = 16;
+                    // As margens internas de cada guia comportam a moldura do rodapé.
                     var itemMargin = new Thickness(inset, 0, inset, 0);
-                    var sections = new Pivot { Width = QuotaDetailsView.ContentWidth + 2 * inset + 2, RequestedTheme = Root.RequestedTheme };
+                    var sections = new Pivot { Width = layout.Column + 2 * inset + 2, RequestedTheme = Root.RequestedTheme };
                     resume = new ContentControl { Content = Resume() };
                     var codexPage = new StackPanel { Spacing = 12 };
                     codexPage.Children.Add(quota); codexPage.Children.Add(resume);

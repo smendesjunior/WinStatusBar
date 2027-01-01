@@ -21,6 +21,7 @@ internal sealed class WebChatProvider : IProvider
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WebHostForm? _form;
     private WebView2? _web;
+    private long _navigation;
     private sealed record ActiveChat(string History, string Address, int Count, string LastReply);
     private ActiveChat? _active;
     private IReadOnlyList<Mode>? _modes;
@@ -78,7 +79,7 @@ internal sealed class WebChatProvider : IProvider
             return Listing.SignIn($"sem login no {_site.Label} (entre na conta pela barra)");
         try
         {
-            var (found, refused, problem, signIn) = await Ui.Run(() => DiscoverModesAsync(ct));
+            var (found, refused, problem, signIn) = await Ui.Run(token => DiscoverModesAsync(token), ct);
             if (signIn) return Listing.SignIn($"sem login no {_site.Label} (entre na conta pela barra)");
             if (problem is not null) return Listing.Fail(problem);
             // Só os modos que a conta pode usar ficam guardados (a barra lê a mesma lista).
@@ -121,8 +122,8 @@ internal sealed class WebChatProvider : IProvider
         form.Show();
         try
         {
-            var env = await CoreWebView2Environment.CreateAsync(null, ProfileFolder, new CoreWebView2EnvironmentOptions(HiddenWebPage.BrowserArguments));
-            await web.EnsureCoreWebView2Async(env);
+            var env = await CoreWebView2Environment.CreateAsync(null, ProfileFolder, new CoreWebView2EnvironmentOptions(HiddenWebPage.BrowserArguments)).WaitAsync(TimeSpan.FromSeconds(30));
+            await web.EnsureCoreWebView2Async(env).WaitAsync(TimeSpan.FromSeconds(30));
         }
         catch (Exception ex)
         {
@@ -136,7 +137,7 @@ internal sealed class WebChatProvider : IProvider
         }
         web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
         web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
-        web.CoreWebView2.NavigationStarting += (_, _) => _active = null;
+        web.CoreWebView2.NavigationStarting += (_, _) => { _active = null; _navigation++; };
         web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
         Log.Write($"{_site.Label}: página oculta aberta com o perfil da barra");
         return web;
@@ -146,15 +147,20 @@ internal sealed class WebChatProvider : IProvider
     {
         if (_gate.CurrentCount == 0 || DateTime.UtcNow - _lastUse < IdleClose || _form is null) return;
         Log.Write($"{_site.Label}: página oculta fechada (sem uso há {IdleClose.TotalSeconds:0} s)");
+        DropPage();
+    }
+
+    private void DropPage()
+    {
         _idle?.Stop();
         var form = _form;
         _form = null; _web = null; _active = null;
-        try { form.Close(); form.Dispose(); } catch { }
+        try { form?.Close(); form?.Dispose(); } catch { }
     }
 
     private static async Task<JsonElement> EvalAsync(WebView2 web, string script)
     {
-        string raw = await web.CoreWebView2.ExecuteScriptAsync(script);
+        string raw = await web.CoreWebView2.ExecuteScriptAsync(script).WaitAsync(TimeSpan.FromSeconds(8));
         using var outer = JsonDocument.Parse(raw);
         string inner = outer.RootElement.ValueKind == JsonValueKind.String ? outer.RootElement.GetString() ?? "null" : raw;
         using var doc = JsonDocument.Parse(inner);
@@ -165,7 +171,7 @@ internal sealed class WebChatProvider : IProvider
     private static async Task CdpAsync(WebView2 web, string method, object parameters)
     {
         string json = JsonSerializer.Serialize(parameters, SkipNulls);
-        try { await web.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json); }
+        try { await web.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json).WaitAsync(TimeSpan.FromSeconds(8)); }
         catch (Exception ex) { throw new InvalidOperationException(method + ": " + ex.Message.Trim(), ex); }
     }
 
@@ -216,8 +222,14 @@ internal sealed class WebChatProvider : IProvider
     }
 
     // ---------------------------------------------------------------- seletor de modo da página (o mesmo da barra)
-    private WebModePicker Picker(WebView2 web) => new(_site.Label, script => web.CoreWebView2.ExecuteScriptAsync(script),
-        (method, json) => web.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json), () => _modes ?? [], Log.Write, _site.Picker, _site.ModeItems);
+    private WebModePicker Picker(WebView2 web)
+    {
+        long generation = _navigation;
+        bool Current() => ReferenceEquals(web, _web) && _navigation == generation && web.CoreWebView2 is not null;
+        return new(_site.Label, script => web.CoreWebView2.ExecuteScriptAsync(script),
+            (method, json) => web.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json), () => _modes ?? [], Log.Write,
+            _site.Picker, _site.ModeItems, Current, () => { if (Current()) DropPage(); });
+    }
 
     /// <summary>
     /// Modos do seletor do site. Cada modo é escolhido uma vez, como no envio: o site mostra modos pagos como os outros e
@@ -238,9 +250,16 @@ internal sealed class WebChatProvider : IProvider
             var (modes, selected) = await picker.ReadMenuAsync(ct);
             if (modes.Count == 0) { Log.Write($"{_site.Label}: seletor de modo não encontrado na página"); return (modes, [], null, false); }
             Log.Write($"{_site.Label}: modos do site: {string.Join(", ", modes.Select(m => m.Id + (m.Disabled ? " (indisponível)" : "")))}");
-            var (checkedModes, refused) = await ProbeModesAsync(modes, (path, token) => picker.TrySelectAsync(path, token), ct);
-            if (selected is not null) await picker.TrySelectAsync(selected, ct);
-            return (checkedModes, refused, null, false);
+            if (selected is null) return (modes, [], "Modo de origem não confirmado. Verificação interrompida.", false);
+            try
+            {
+                var (checkedModes, refused) = await ProbeModesAsync(modes, (path, token) => picker.TrySelectAsync(path, token), ct);
+                return (checkedModes, refused, null, false);
+            }
+            finally
+            {
+                if (!await picker.RestoreAsync(selected)) Log.Write($"{_site.Label}: modo original não confirmado.");
+            }
         }
         finally { _gate.Release(); }
     }
@@ -277,7 +296,7 @@ internal sealed class WebChatProvider : IProvider
 
     // ---------------------------------------------------------------- conversa
     public Task<Answer> RunAsync(AiModel model, string? effort, Conversation conversation, Action<string> onText, CancellationToken ct)
-        => Ui.Run(() => RunOnUiAsync(model, conversation, onText, ct));
+        => Ui.Run(token => RunOnUiAsync(model, conversation, onText, token), ct);
 
     private async Task<Answer> RunOnUiAsync(AiModel model, Conversation conversation, Action<string> onText, CancellationToken ct)
     {
@@ -285,6 +304,7 @@ internal sealed class WebChatProvider : IProvider
         string text = "";
         IReadOnlyList<string>? restore = null;
         WebView2? page = null;
+        WebModePicker? picker = null;
         try
         {
             var web = page = await EnsureAsync();
@@ -304,7 +324,8 @@ internal sealed class WebChatProvider : IProvider
             if (request.Length > 16000) return new("", $"Texto longo demais para o {_site.Label} pela conta. Comece uma conversa nova no Codex ou escolha outra IA.");
 
             if (await WaitReadyAsync(web, ct) is { } problem) return new("", problem);
-            var (modeError, previous) = await Picker(web).SelectAsync(Mode.ParseId(model.Id), ct);
+            picker = Picker(web);
+            var (modeError, previous) = await picker.SelectAsync(Mode.ParseId(model.Id), ct);
             restore = previous;
             if (modeError is not null) return new("", modeError);
 
@@ -384,6 +405,7 @@ internal sealed class WebChatProvider : IProvider
                 string latest = fresh ? NormalizeReply(m.GetProperty("last").GetString() ?? "") : "";
                 // Aviso provisório da página enquanto gera (ex.: Copilot "Alinhando tudo..."): vai como linha de estado,
                 // que o servidor não transmite como texto da resposta.
+                ct.ThrowIfCancellationRequested();
                 if (latest != text) { text = latest; if (text.Length > 0) onText(generating && LooksLikeStatus(text) ? "*" + text.Trim() + "*" : text); }
                 if (state.Observe(text, generating, clock.Elapsed))
                 {
@@ -398,22 +420,16 @@ internal sealed class WebChatProvider : IProvider
         }
         catch (OperationCanceledException)
         {
-            try { if (_web?.CoreWebView2 is { } core) await core.ExecuteScriptAsync(_site.Stop); } catch { }
+            try { if (ReferenceEquals(page, _web) && page?.CoreWebView2 is { } core) await core.ExecuteScriptAsync(_site.Stop).WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+            if (picker?.Uncertain == true) return new(text, "Interrompido. Modo anterior não confirmado.");
             return new(text, "Interrompido");
         }
-        catch (Exception ex) { Log.Write($"{_site.Label}: {ex.Message}"); return new(text, $"Falha no {_site.Label}: {ex.Message}"); }
+        catch (Exception ex) { if (ex is TimeoutException && ReferenceEquals(page, _web)) DropPage(); Log.Write($"{_site.Label}: {ex.Message}"); return new(text, $"Falha no {_site.Label}: {ex.Message}"); }
         finally
         {
             // Devolve o modo que estava no site (o perfil é o mesmo da barra).
-            if (restore is not null && page?.CoreWebView2 is not null)
-            {
-                try
-                {
-                    var (err, _) = await Picker(page).SelectAsync(restore, CancellationToken.None);
-                    if (err is not null) Log.Write($"{_site.Label}: não devolveu o modo anterior ({string.Join(" › ", restore)}): {err}");
-                }
-                catch (Exception ex) { Log.Write($"{_site.Label}: não devolveu o modo anterior: {ex.Message}"); }
-            }
+            if (restore is not null && picker is not null && !await picker.RestoreAsync(restore))
+                Log.Write($"{_site.Label}: modo anterior não confirmado.");
             _lastUse = DateTime.UtcNow;
             _gate.Release();
         }
@@ -452,7 +468,7 @@ internal sealed class WebChatProvider : IProvider
         var form = new WebHostForm($"{site.Label} · entrar na conta (Codex IAs)", hidden: false);
         form.FormClosed += (_, _) => Application.ExitThread();
         form.Show();
-        var env = await CoreWebView2Environment.CreateAsync(null, site.ProfileFolder, new CoreWebView2EnvironmentOptions(HiddenWebPage.BrowserArguments));
+        var env = await CoreWebView2Environment.CreateAsync(null, site.ProfileFolder, new CoreWebView2EnvironmentOptions(HiddenWebPage.BrowserArguments)).WaitAsync(TimeSpan.FromSeconds(30));
         await form.Web.EnsureCoreWebView2Async(env);
         form.Web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
         form.Web.CoreWebView2.Navigate(site.Login);

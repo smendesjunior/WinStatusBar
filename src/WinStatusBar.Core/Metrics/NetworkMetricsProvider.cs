@@ -24,16 +24,20 @@ public sealed class NetworkMetricsProvider : ISystemMetricsProvider<NetworkSampl
 
     internal readonly record struct Row(NetworkInterfaceInfo Info, ulong InOctets, ulong OutOctets, bool ConnectorPresent, bool Filter);
 
-    public NetworkMetricsProvider() { _clock.Start(); Sample(); }
+    public NetworkMetricsProvider() : this(true) { }
+    internal NetworkMetricsProvider(bool prime) { _clock.Start(); if (prime) Sample(); }
 
     public NetworkSample Sample() => Sample(ReadTable(), _clock.Elapsed.TotalSeconds);
+
+    public void ResetBaseline() => _last.Clear();
 
     internal NetworkSample Sample(IReadOnlyList<Row> rows, double now)
     {
         double dt = now - _lastTime;
-        var selected = Select(rows, ManualInterface).ToList();
+        var manual = ManualInterface;
+        var selected = Select(rows, manual).ToList();
 
-        double up = 0, down = 0; bool valid = selected.Count > 0 && selected.Count == _last.Count && dt > 0.05;
+        double up = 0, down = 0; bool valid = selected.Count > 0 && selected.Count == _last.Count && dt is > 0.05 and <= 20;
         var seen = new HashSet<ulong>();
         foreach (var r in selected)
         {
@@ -53,7 +57,11 @@ public sealed class NetworkMetricsProvider : ISystemMetricsProvider<NetworkSampl
             valid ? up / dt : null,
             valid ? down / dt : null,
             selected.Select(r => r.Info.Alias).ToList(),
-            rows.Select(r => r.Info).ToList());
+            rows.Select(r => r.Info).ToList())
+        {
+            RequestedInterface = manual,
+            Measured = selected.Select(r => r.Info).ToList(),
+        };
     }
 
     /// <summary>Diferença tolerante a reinício/estouro de contador (nesse caso a amostra é descartada).</summary>

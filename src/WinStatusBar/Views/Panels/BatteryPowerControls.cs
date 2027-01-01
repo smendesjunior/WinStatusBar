@@ -11,7 +11,7 @@ internal sealed class BatteryPowerControls
     private readonly ComboBox _ac = new(), _dc = new(), _threshold = new();
     private readonly ToggleSwitch _dim = new();
     private readonly TextBlock _feedback = PanelKit.Caption("");
-    private bool _loading;
+    private readonly PowerPreferenceSession _session = new();
     private uint _dimValue = 70;
 
     public BatteryPowerControls()
@@ -44,38 +44,71 @@ internal sealed class BatteryPowerControls
         Content.Children.Add(columns);
         _feedback.Visibility = Visibility.Collapsed;
         Content.Children.Add(_feedback);
-        _ac.SelectionChanged += async (_, _) => { if (!_loading && _ac.SelectedIndex >= 0) await ChangeAsync(() => WindowsPowerPreferences.SetMode(true, _ac.SelectedIndex)); };
-        _dc.SelectionChanged += async (_, _) => { if (!_loading && _dc.SelectedIndex >= 0) await ChangeAsync(() => WindowsPowerPreferences.SetMode(false, _dc.SelectedIndex)); };
+        Disable();
+        _ac.SelectionChanged += async (_, _) => await ChangeModeAsync(_ac, true);
+        _dc.SelectionChanged += async (_, _) => await ChangeModeAsync(_dc, false);
         _threshold.SelectionChanged += async (_, _) =>
         {
-            if (!_loading && _threshold.SelectedItem is ComboBoxItem { Tag: uint value }) await ChangeAsync(() => WindowsPowerPreferences.SetThreshold(value));
+            if (_threshold.IsEnabled && _threshold.SelectedItem is ComboBoxItem { Tag: uint value } &&
+                _session.TakeChange(p => p.Threshold is uint previous && previous != value))
+                await ChangeAsync(() => WindowsPowerPreferences.SetThreshold(value));
         };
-        _dim.Toggled += async (_, _) => { if (!_loading) await ChangeAsync(() => WindowsPowerPreferences.SetDim(_dim.IsOn, _dimValue)); };
+        _dim.Toggled += async (_, _) =>
+        {
+            bool on = _dim.IsOn;
+            if (_dim.IsEnabled && _session.TakeChange(p => p.Brightness is uint b && (b < 100) != on))
+                await ChangeAsync(() => WindowsPowerPreferences.SetDim(on, _dimValue));
+        };
     }
+
+    private Task ChangeModeAsync(ComboBox box, bool ac)
+    {
+        int index = box.SelectedIndex;
+        if (!box.IsEnabled || index < 0 || index >= WindowsPowerPreferences.Modes.Length ||
+            !_session.TakeChange(p => (ac ? p.AcMode : p.DcMode) is Guid previous && previous != WindowsPowerPreferences.Modes[index]))
+            return Task.CompletedTask;
+        return ChangeAsync(() => WindowsPowerPreferences.SetMode(ac, index));
+    }
+
+    private void Disable() => _ac.IsEnabled = _dc.IsEnabled = _threshold.IsEnabled = _dim.IsEnabled = false;
+    public void Stop() { _session.BeginRead(); Disable(); }
 
     public async Task RefreshAsync()
     {
-        _loading = true;
+        long generation = _session.BeginRead();
+        Disable();
         try
         {
-            var p = await Task.Run(WindowsPowerPreferences.Read);
-            _ac.SelectedIndex = p.AcMode is Guid ac ? Array.IndexOf(WindowsPowerPreferences.Modes, ac) : -1;
-            _dc.SelectedIndex = p.DcMode is Guid dc ? Array.IndexOf(WindowsPowerPreferences.Modes, dc) : -1;
-            _ac.IsEnabled = _ac.SelectedIndex >= 0;
-            _dc.IsEnabled = _dc.SelectedIndex >= 0;
-            _threshold.IsEnabled = p.Threshold is not null;
-            if (p.Threshold is uint threshold)
-            {
-                var item = _threshold.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (uint)i.Tag == threshold);
-                if (item is null) { item = new ComboBoxItem { Content = threshold + "%", Tag = threshold }; _threshold.Items.Add(item); }
-                _threshold.SelectedItem = item;
-            }
-            _dim.IsEnabled = p.Brightness is not null;
-            _dim.IsOn = p.Brightness is < 100;
-            if (p.Brightness is > 0 and < 100) _dimValue = p.Brightness.Value;
+            var value = await Task.Run(WindowsPowerPreferences.Read);
+            _session.Publish(generation, value, Apply);
         }
-        catch (Exception ex) { _feedback.Text = Localization.T("Use as configurações do Windows neste computador."); App.Log("Preferências de energia: " + ex.Message); }
-        finally { _loading = false; }
+        catch (Exception ex)
+        {
+            if (!_session.Current(generation)) return;
+            Disable();
+            _feedback.Text = Localization.T("Use as configurações do Windows neste computador.");
+            _feedback.Visibility = Visibility.Visible;
+            App.Log("Preferências de energia: " + ex.Message);
+        }
+    }
+
+    private void Apply(PowerPreferences p)
+    {
+        _ac.SelectedIndex = p.AcMode is Guid ac ? Array.IndexOf(WindowsPowerPreferences.Modes, ac) : -1;
+        _dc.SelectedIndex = p.DcMode is Guid dc ? Array.IndexOf(WindowsPowerPreferences.Modes, dc) : -1;
+        if (p.Threshold is uint threshold)
+        {
+            var item = _threshold.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (uint)i.Tag == threshold);
+            if (item is null) { item = new ComboBoxItem { Content = threshold + "%", Tag = threshold }; _threshold.Items.Add(item); }
+            _threshold.SelectedItem = item;
+        }
+        else _threshold.SelectedIndex = -1;
+        _dim.IsOn = p.Brightness is < 100;
+        if (p.Brightness is > 0 and < 100) _dimValue = p.Brightness.Value;
+        _ac.IsEnabled = _ac.SelectedIndex >= 0;
+        _dc.IsEnabled = _dc.SelectedIndex >= 0;
+        _threshold.IsEnabled = p.Threshold is not null;
+        _dim.IsEnabled = p.Brightness is not null;
     }
 
     private async Task ChangeAsync(Action change)

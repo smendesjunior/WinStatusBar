@@ -24,6 +24,8 @@ public sealed class RingHistory(int capacity = ChartHistory.Window)
 
     internal void Add(double value, long nowMs) => Append(double.IsFinite(value) ? value : 0, nowMs);
 
+    internal void AddRate(double value, long nowMs) => Append(double.IsFinite(value) ? value : double.NaN, nowMs);
+
     /// <summary>Uma observação por segundo. NaN representa falta de amostra, nunca uma leitura zero.</summary>
     public void AddInstant(double? value, long nowMs)
     {

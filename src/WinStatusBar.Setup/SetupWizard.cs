@@ -12,15 +12,18 @@ namespace WinStatusBar.Setup;
 /// </summary>
 internal sealed class SetupWizard : Form
 {
-    private const int StepCount = 6, ContentWidth = 496;
+    private const int StepCount = 6;
     private readonly string _version;
     private readonly string? _installedVersion;
-    private readonly Action<Action<string>> _install;
+    private readonly Func<Action<string>, bool> _install;
     private readonly string _logPath;
     private readonly bool _dark = IsDarkTheme();
     private readonly Color _back, _footer, _text, _secondary, _accent, _accentText, _buttonBack, _buttonBorder;
     private readonly string _family;
     private readonly Label _title = new();
+    private readonly PictureBox _icon = new() { SizeMode = PictureBoxSizeMode.Zoom };
+    private readonly Panel _footerPanel = new() { Dock = DockStyle.Bottom };
+    private readonly Panel _scroll = new() { Dock = DockStyle.Fill, AutoScroll = true, TabStop = true };
     private readonly FlowLayoutPanel _content = new();
     private readonly FlowLayoutPanel _buttons = new();
     private bool _installing;
@@ -28,7 +31,7 @@ internal sealed class SetupWizard : Form
 
     public bool LaunchRequested { get; private set; }
 
-    public SetupWizard(string version, string? installedVersion, Action<Action<string>> install, string logPath)
+    public SetupWizard(string version, string? installedVersion, Func<Action<string>, bool> install, string logPath)
     {
         _version = version;
         _installedVersion = installedVersion;
@@ -51,24 +54,67 @@ internal sealed class SetupWizard : Form
         Font = new Font(_family, 10f);
         try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch { }
 
-        var icon = new PictureBox { Location = new Point(S(32), S(28)), Size = new Size(S(48), S(48)), SizeMode = PictureBoxSizeMode.Zoom };
-        try { icon.Image = Icon?.ToBitmap(); } catch { }
-        _title.Location = new Point(S(96), S(36));
+        try { _icon.Image = Icon?.ToBitmap(); } catch { }
         _title.AutoSize = true;
         _title.Font = new Font(FontFamily.Families.Any(f => f.Name == "Segoe UI Semibold") ? "Segoe UI Semibold" : _family, 16f);
-        _content.Location = new Point(S(32), S(96));
-        _content.Size = new Size(S(ContentWidth), S(260));
+        _content.AutoSize = true;
+        _content.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         _content.FlowDirection = FlowDirection.TopDown;
         _content.WrapContents = false;
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = S(64), BackColor = _footer };
-        _buttons.Dock = DockStyle.Right;
-        _buttons.Width = S(400);
+        _footerPanel.BackColor = _footer;
+        _buttons.Dock = DockStyle.Fill;
         _buttons.FlowDirection = FlowDirection.RightToLeft;
-        _buttons.Padding = new Padding(0, S(14), S(24), 0);
-        footer.Controls.Add(_buttons);
-        Controls.AddRange([icon, _title, _content, footer]);
+        _footerPanel.Controls.Add(_buttons);
+        _scroll.Controls.AddRange([_icon, _title, _content]);
+        Controls.AddRange([_scroll, _footerPanel]);
+        Shown += (_, _) => FitScreen(center: true);
+        DpiChanged += (_, _) => BeginInvoke(() => FitScreen(center: false));
         FormClosing += (_, e) => { if (_installing) e.Cancel = true; };
         ShowAbout();
+    }
+
+    private void FitScreen(bool center)
+    {
+        var work = Screen.FromControl(this).WorkingArea;
+        Bounds = FitBounds(work, Size - ClientSize, DeviceDpi, center ? null : Location);
+        Reflow();
+    }
+
+    internal static Rectangle FitBounds(Rectangle work, Size frame, int dpi, Point? origin)
+    {
+        int width = Math.Min((int)Math.Round(560 * dpi / 96d) + frame.Width, work.Width);
+        int height = Math.Min((int)Math.Round(440 * dpi / 96d) + frame.Height, work.Height);
+        return new Rectangle(origin is { } p ? Math.Clamp(p.X, work.Left, work.Right - width) : work.Left + (work.Width - width) / 2,
+            origin is { } q ? Math.Clamp(q.Y, work.Top, work.Bottom - height) : work.Top + (work.Height - height) / 2, width, height);
+    }
+
+    private void Reflow()
+    {
+        _scroll.AutoScrollPosition = Point.Empty;
+        int pad = ClientSize.Width < S(380) ? S(12) : S(32);
+        int width = Math.Max(1, ClientSize.Width - 2 * pad - S(20));
+        bool showIcon = width >= S(360);
+        _icon.Visible = showIcon;
+        _icon.Bounds = new Rectangle(pad, S(24), S(48), S(48));
+        int offset = showIcon ? S(64) : 0;
+        _title.Location = new Point(pad + offset, S(28));
+        _title.MaximumSize = new Size(width - offset, 0);
+        _content.Location = new Point(pad, Math.Max(S(76), _title.Bottom) + S(12));
+        _content.MaximumSize = new Size(width, 0);
+        foreach (Control control in _content.Controls)
+        {
+            control.MaximumSize = new Size(width, 0);
+            if (control is ProgressBar) control.Size = new Size(width, S(8));
+        }
+        int count = Math.Max(1, _buttons.Controls.Count);
+        bool stacked = count * S(128) + S(16) > ClientSize.Width;
+        _buttons.Padding = new Padding(0, S(8), S(8), 0);
+        foreach (Control button in _buttons.Controls)
+        {
+            button.Margin = new Padding(S(8), 0, 0, S(6));
+            button.Size = new Size(stacked ? Math.Max(1, ClientSize.Width - S(16)) : S(120), S(36));
+        }
+        _footerPanel.Height = _installing ? 0 : S(12) + (stacked ? count : 1) * S(42);
     }
 
     // ---------------------------------------------------------------- etapas
@@ -94,36 +140,38 @@ internal sealed class SetupWizard : Form
         _title.Text = "Instalando…";
         Clear();
         var step = AddText("Preparando…", _text, bottom: 12);
-        var bar = new ProgressBar { Width = S(ContentWidth), Height = S(8), Maximum = StepCount, Style = ProgressBarStyle.Continuous };
+        var bar = new ProgressBar { Maximum = StepCount, Style = ProgressBarStyle.Continuous };
         _content.Controls.Add(bar);
         SetButtons();
         int done = 0;
         var worker = new Thread(() =>
         {
             Exception? error = null;
+            bool partial = false;
             try
             {
-                _install(text => BeginInvoke((MethodInvoker)(() =>
+                partial = _install(text => BeginInvoke((MethodInvoker)(() =>
                 {
                     step.Text = text;
                     bar.Value = Math.Min(StepCount, ++done);
                 })));
             }
             catch (Exception ex) { error = ex; }
-            BeginInvoke((MethodInvoker)(() => ShowFinished(error)));
+            BeginInvoke((MethodInvoker)(() => ShowFinished(error, partial)));
         }) { IsBackground = true, Name = "Instalação" };
         worker.SetApartmentState(ApartmentState.STA); // o atalho do menu Iniciar usa COM
         worker.Start();
     }
 
-    private void ShowFinished(Exception? error)
+    private void ShowFinished(Exception? error, bool partial)
     {
         _installing = false;
         Clear();
         if (error is null)
         {
-            _title.Text = "Pronto";
-            AddText("O WinStatusBar foi instalado.", _text, bottom: 14);
+            _title.Text = partial ? "Instalado com pendências" : "Pronto";
+            AddText(partial ? "Arquivos e WebView2 confirmados. Confira as integrações em Sobre e suporte → Última instalação ou execute o instalador de novo."
+                            : "O WinStatusBar foi instalado.", _text, bottom: 14);
             _launch = new CheckBox { Text = "Abrir o WinStatusBar agora", Checked = true, AutoSize = true, ForeColor = _text };
             _content.Controls.Add(_launch);
             SetButtons(("Concluir", true, () => { LaunchRequested = _launch.Checked; Close(); }));
@@ -150,7 +198,7 @@ internal sealed class SetupWizard : Form
 
     private Label AddText(string text, Color color, int bottom = 4)
     {
-        var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size(S(ContentWidth), 0), ForeColor = color, Margin = new Padding(0, 0, 0, S(bottom)) };
+        var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size(S(496), 0), ForeColor = color, Margin = new Padding(0, 0, 0, S(bottom)) };
         _content.Controls.Add(label);
         return label;
     }
@@ -172,6 +220,7 @@ internal sealed class SetupWizard : Form
             _buttons.Controls.Add(button);
             if (primary) { AcceptButton = button; ActiveControl = button; }
         }
+        Reflow();
     }
 
     // ---------------------------------------------------------------- tema

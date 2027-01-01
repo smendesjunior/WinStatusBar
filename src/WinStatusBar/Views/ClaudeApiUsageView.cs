@@ -60,19 +60,19 @@ internal static class ClaudeApiUsageView
         return cached.Days is { Count: > 0 } days ? "API usado US$ " + days.Sum(d => d.Cost).ToString("N2", pt) + (days.Any(d => !d.HasCosts) ? " (parcial)" : "") : cached.Error is null ? "API: lendo gastos…" : "API: gastos indisponíveis";
     }
 
-    public static FrameworkElement Build()
+    public static FrameworkElement Build(double width)
     {
         var settings = ((App)Application.Current).Settings.Current;
-        var root = new StackPanel { Width = 380, Spacing = 6 };
+        var root = new StackPanel { Width = width, Spacing = 6 };
         root.Children.Add(new TextBlock { Text = "Claude API", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        var total = new TextBlock { FontSize = 20 };
+        var total = new TextBlock { FontSize = 20, TextWrapping = TextWrapping.Wrap };
         root.Children.Add(total);
         var charts = new Grid { RowSpacing = 6 };
         charts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); charts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var tokenChart = new ApiTokenChart(); var costChart = new ApiTokenChart("Costs");
         TextBlock Card(string name, ApiTokenChart chart, int row, bool visible)
         {
-            var title = new TextBlock { Text = name, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+            var title = new TextBlock { Text = name, FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
             var content = new StackPanel { Spacing = 4 }; content.Children.Add(title); content.Children.Add(chart);
             var card = new Border { Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(8), Background = PanelKit.Res("CardBackgroundFillColorDefaultBrush"), Child = content };
             Grid.SetRow(card, row); card.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -85,7 +85,7 @@ internal static class ClaudeApiUsageView
         var status = PanelKit.Caption("", 11); status.TextWrapping = TextWrapping.Wrap; root.Children.Add(status);
         var refresh = PanelKit.Small(new Button { Content = "Atualizar" });
         var console = PanelKit.Small(new HyperlinkButton { Content = "Console da Anthropic", NavigateUri = new Uri("https://console.anthropic.com/usage") });
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var actions = new StackPanel { Orientation = width < 270 ? Orientation.Vertical : Orientation.Horizontal, Spacing = 6 };
         actions.Children.Add(refresh); actions.Children.Add(console);
         root.Children.Add(actions);
 
@@ -98,6 +98,7 @@ internal static class ClaudeApiUsageView
             var cached = Cache.Current;
             var days = cached.Days;
             charts.Visibility = days is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+            if (days is not { Count: > 0 }) { tokenChart.Update([]); costChart.Update([]); }
             if (!admin)
             {
                 total.Text = "Uso e gastos não configurados";

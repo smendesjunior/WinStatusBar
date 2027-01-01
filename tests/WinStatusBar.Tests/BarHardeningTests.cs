@@ -221,13 +221,15 @@ public class BarHardeningTests
     [Fact]
     public void TrayTooltipIsSentOnlyWhenItChanges()
     {
-        string tray = Src("Services", "TrayIconService.cs");
-        string set = Body(tray, "public void SetTooltip(string text)");
-        Assert.Contains("if (tip == _shownTip) return;", set);
-        Assert.Contains("_shownTip = Shell_NotifyIconW(NIM_MODIFY, ref d) ? tip : null;", set);
-        // Ícone registrado de novo (Explorer reiniciado) ou recarregado: volta a dica padrão, então a próxima é enviada.
-        Assert.Contains("_shownTip = null;", Body(tray, "private void Add()"));
-        Assert.Contains("if (_added) { var d = Data(); _shownTip = null; Shell_NotifyIconW(NIM_MODIFY, ref d); }", tray);
+        using var tray = new Core.TrayRegistration(_ => { });
+        var sent = new List<(string, bool)>();
+        bool Send(nint icon, string tip, bool add) { sent.Add((tip, add)); return true; }
+        tray.Publish(1, "A", false, Send);
+        tray.Publish(0, "A", false, Send);
+        tray.Publish(0, "B", false, Send);
+        tray.Publish(0, "B", true, Send);
+        tray.Publish(2, "B", false, Send);
+        Assert.Equal(new[] { ("A", true), ("B", false), ("B", true), ("B", false) }, sent);
     }
 
     // ---------------------------------------------------------------- inicialização automática

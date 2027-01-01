@@ -15,25 +15,29 @@ internal static class ApiUsageView
         ApiKeyStore.Changed += resource => { if (resource == Vault) Cache.Select(null); };
     }
 
-    public static FrameworkElement Build()
+    public static FrameworkElement Build(double width = QuotaDetailsView.ContentWidth)
     {
         var settings = ((App)Application.Current).Settings.Current;
         Cache.Select(ApiKeyStore.Get(Vault));
-        var root = new StackPanel { Width = 380, Spacing = 6 };
+        var root = new StackPanel { Width = width, Spacing = 6 };
         root.Children.Add(new TextBlock { Text = "OpenAI API", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         var balance = new TextBlock { FontSize = 20, TextWrapping = TextWrapping.Wrap };
         var validity = PanelKit.Caption("", 11);
         root.Children.Add(balance); root.Children.Add(validity);
         var charts = new Grid { RowSpacing = 6, ColumnSpacing = 6 };
-        charts.ColumnDefinitions.Add(new ColumnDefinition()); charts.ColumnDefinitions.Add(new ColumnDefinition());
+        bool narrow = width < QuotaDetailsView.ContentWidth;
+        charts.ColumnDefinitions.Add(new ColumnDefinition());
+        if (narrow) charts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        else charts.ColumnDefinitions.Add(new ColumnDefinition());
         charts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); charts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var tokenChart = new ApiTokenChart(); var costChart = new ApiTokenChart("Costs"); var requestsChart = new ApiTokenChart("Requests");
         TextBlock Card(string name, ApiTokenChart chart)
         {
-            var title = new TextBlock { Text = Localization.T(name), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+            var title = new TextBlock { Text = Localization.T(name), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
             var content = new StackPanel { Spacing = 4 }; content.Children.Add(title); content.Children.Add(chart);
             var card = new Border { Padding = new Thickness(10, 8, 10, 8), CornerRadius = new CornerRadius(8), Background = PanelKit.Res("CardBackgroundFillColorDefaultBrush"), Child = content };
-            if (name == "Tokens") { Grid.SetRow(card, 0); Grid.SetColumnSpan(card, 2); }
+            if (narrow) Grid.SetRow(card, name == "Tokens" ? 0 : name == "Gastos" ? 1 : 2);
+            else if (name == "Tokens") { Grid.SetRow(card, 0); Grid.SetColumnSpan(card, 2); }
             else { Grid.SetRow(card, 1); Grid.SetColumn(card, name == "Gastos" ? 0 : 1); }
             card.Visibility = (name == "Tokens" ? settings.ApiShowTokens : name == "Gastos" ? settings.ApiShowCosts : settings.ApiShowRequests) ? Visibility.Visible : Visibility.Collapsed;
             charts.Children.Add(card);
@@ -67,6 +71,7 @@ internal static class ApiUsageView
         };
         ToolTipService.SetToolTip(configure, Localization.T("Configurar consulta direta por chave administrativa"));
         var row = actions.Children.OfType<StackPanel>().First(p => Equals(p.Tag, "actions"));
+        if (narrow) row.Orientation = Orientation.Vertical;
         row.Children.Insert(row.Children.Count - 1, configure); // antes de "Sair…"
         root.Children.Add(configCard);
         bool directCharts = false;
@@ -81,7 +86,11 @@ internal static class ApiUsageView
             validity.Visibility = validity.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             charts.Visibility = days is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
             status.Visibility = days is { Count: > 0 } || cached.Error is not null ? Visibility.Visible : Visibility.Collapsed;
-            if (days is not { Count: > 0 }) { status.Text = cached.Error ?? ""; return; }
+            if (days is not { Count: > 0 })
+            {
+                tokenChart.Update([]); costChart.Update([]); requestsChart.Update([]);
+                status.Text = cached.Error ?? ""; return;
+            }
             costsTitle.Text = Localization.T("Gastos") + $" · US$ {days.Sum(d => d.Cost):N2}";
             tokensTitle.Text = Localization.T("Tokens") + $" · {days.Sum(d => d.Input + d.Output):N0}";
             requestsTitle.Text = days.Any(d => d.HasRequests) ? Localization.T("Requisições") + $" · {days.Sum(d => d.Requests):N0}" : Localization.T("Requisições") + " · —";

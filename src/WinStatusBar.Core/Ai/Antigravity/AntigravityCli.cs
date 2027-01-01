@@ -184,14 +184,18 @@ public static class AntigravityCli
         Process? proc = null;
         try
         {
+            ct.ThrowIfCancellationRequested();
+            if (CliExchange.HasPending) return new("", null, CliExchange.Pending);
             proc = Process.Start(StartInfo(exe, args, workDir));
             if (proc is null) return new("", null, "Não foi possível iniciar o Antigravity (agy).");
             onStart?.Invoke(proc);
             using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { } });
             var stderrTask = proc.StandardError.ReadToEndAsync(ct);
-            await proc.StandardInput.WriteLineAsync(InputLine(prompt).AsMemory(), ct);
-            proc.StandardInput.Close();
-            while (await proc.StandardOutput.ReadLineAsync(ct) is { } line)
+            await CliExchange.PumpAsync(async () =>
+            {
+                await proc.StandardInput.WriteLineAsync(InputLine(prompt).AsMemory(), ct);
+                proc.StandardInput.Close();
+            }, proc.StandardOutput, line =>
             {
                 var ev = ParseEvent(line);
                 if (conversation == null && ev.Conversation is { Length: > 0 } id)
@@ -201,7 +205,7 @@ public static class AntigravityCli
                 }
                 if (ev.Delta is { } delta) { text.Append(delta); onText(text.ToString()); }
                 if (ev.Done) { final = ev.Final; error = ev.Error; }
-            }
+            }, ct);
             await proc.WaitForExitAsync(ct);
             string stderr = (await stderrTask).Trim();
             if (text.Length == 0 && final is { Length: > 0 }) { text.Append(final); onText(final); }
@@ -210,13 +214,13 @@ public static class AntigravityCli
                     .Where(l => !l.StartsWith("warning:", StringComparison.OrdinalIgnoreCase)).LastOrDefault() ?? "O Antigravity terminou sem resposta.";
             return new(text.ToString().Trim(), conversation, Friendly(error));
         }
-        catch (OperationCanceledException) { return new(text.ToString().Trim(), conversation, "Interrompido"); }
-        catch (Exception ex) { return new(text.ToString().Trim(), conversation, ex.Message); }
-        finally
+        catch (Exception ex)
         {
-            try { if (proc is { HasExited: false }) proc.Kill(entireProcessTree: true); } catch { }
-            proc?.Dispose();
+            bool exited = await CliExchange.FinishAsync(proc);
+            proc = null;
+            return new(text.ToString().Trim(), conversation, !exited ? CliExchange.Pending : ex is OperationCanceledException ? "Interrompido" : ex.Message);
         }
+        finally { proc?.Dispose(); }
     }
 
     /// <summary>Padrão quando nada foi escolhido: o primeiro da lista do agy (hoje Gemini 3.8 Flash High).</summary>

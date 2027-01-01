@@ -123,6 +123,6 @@ internal sealed class BatteryDetailsPanel : IDetailsPanel
         if (CanRead) _history.Render();
     }
 
-    public void Stop() { if (!_open) return; _open = false; _hub.BatterySampled -= Render; }
+    public void Stop() { _power.Stop(); if (!_open) return; _open = false; _hub.BatterySampled -= Render; }
     public void Dispose() { Stop(); _disposed = true; }
 }

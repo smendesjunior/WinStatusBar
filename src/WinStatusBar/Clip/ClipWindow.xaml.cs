@@ -1080,6 +1080,7 @@ public sealed partial class ClipWindow : Window
         }
         store.Sort();
         vm.RaisePin();
+        ClipHost.NotifyUsageChanged();
         RefreshClip(false);
         FocusAfterRemoval(index);
     }
@@ -1096,6 +1097,7 @@ public sealed partial class ClipWindow : Window
             FocusAfterRemoval(index);
         }
         var result = await deletion;
+        ClipHost.NotifyUsageChanged();
         if (panelVisible && presentation == session && !suppressHide && result is ClipDeletion.Failed or ClipDeletion.Pending)
             await ReportDeletion(result == ClipDeletion.Pending ? 1 : 0, result == ClipDeletion.Failed ? 1 : 0);
     }

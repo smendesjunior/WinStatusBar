@@ -11,15 +11,16 @@
   <Style x:Key="SettingsGroup" TargetType="Border"><Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" /><Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="8" /></Style>
   <Style x:Key="SettingChoice" TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}"><Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Stretch" /></Style>
  </Grid.Resources>
- <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
- <Grid Margin="0,0,148,0">
-  <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+ <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="148" x:Name="CaptionSpace"/></Grid.ColumnDefinitions>
   <Grid x:Name="TitleBarArea" Padding="16,0,8,0" ColumnSpacing="10" Background="Transparent">
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
    <Image x:Name="TitleIcon" Width="18" Height="18" />
    <TextBlock Grid.Column="1" x:Uid="U94a606517530b5" Text="WinStatusBar · Configurações" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
   </Grid>
-  <AutoSuggestBox x:Name="SettingsSearch" Grid.Column="1" Width="384" VerticalAlignment="Center" QueryIcon="Find"
+  <AutoSuggestBox x:Name="SettingsSearch" Grid.Column="1" MinWidth="0" Width="384" VerticalAlignment="Center" QueryIcon="Find"
                   MaxSuggestionListHeight="392" TextMemberPath="Label" TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted">
    <AutoSuggestBox.ItemTemplate>
     <DataTemplate>
@@ -79,7 +80,7 @@
 
    <!-- ===== Barra e aparência ===== -->
    <StackPanel x:Name="AppearancePage" Spacing="12" Visibility="Collapsed"><StackPanel Spacing="4"><TextBlock x:Uid="Ued4f4a4ccdfc67" Text="Barra e aparência" Style="{StaticResource PageTitle}"  /><TextBlock x:Uid="Uffd7f06a380e46" Text="Ajuste a leitura, as cores e as informações que ficam à vista." Style="{StaticResource SettingHelp}"  /></StackPanel>
-    <TextBlock x:Name="BarItemsStart" x:Uid="Uacafb033d2b3d8" Text="Itens da barra" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><StackPanel Padding="16,12" Spacing="10"><TextBlock x:Uid="U67774a617568c7" Text="Marque o que deseja ver. Segure a alça ≡ à esquerda e arraste o item até a posição desejada." Style="{StaticResource SettingHelp}"  /><ListView x:Name="ModulesList" CanReorderItems="False" AllowDrop="True" CanDragItems="False" SelectionMode="None" IsItemClickEnabled="False" IsSwipeEnabled="False" DragItemsCompleted="OnModulesReordered" Padding="0"><ListView.ItemTemplate><DataTemplate x:DataType="vm:ModuleOption">
+    <TextBlock x:Name="BarItemsStart" x:Uid="Uacafb033d2b3d8" Text="Itens da barra" Style="{StaticResource GroupTitle}"  /><Border Style="{StaticResource SettingsGroup}"><StackPanel><StackPanel Padding="16,12" Spacing="10"><TextBlock x:Uid="U67774a617568c7" Text="Marque o que deseja ver. Segure a alça ≡ à esquerda e arraste o item até a posição desejada." Style="{StaticResource SettingHelp}"  /><ListView x:Name="ModulesList" CanReorderItems="False" AllowDrop="True" CanDragItems="False" SelectionMode="None" IsItemClickEnabled="False" IsSwipeEnabled="False" Padding="0"><ListView.ItemTemplate><DataTemplate x:DataType="vm:ModuleOption">
 <Grid Background="Transparent" Tag="{x:Bind Key, Mode=OneTime}" AllowDrop="True" DragOver="OnModuleDragOver" DragLeave="OnModuleDragLeave" Drop="OnModuleDrop">
     <Grid Padding="4,2" ColumnSpacing="12"><Grid.ColumnDefinitions><ColumnDefinition Width="28" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
         <Border x:Uid="Ud473ebcacd9f11" Background="Transparent" CanDrag="True" Tag="{x:Bind Key, Mode=OneTime}" DragStarting="OnModuleDragStarting" DropCompleted="OnModuleDragCompleted" ToolTipService.ToolTip="Segure e arraste para reorganizar" AutomationProperties.Name="Arrastar módulo">

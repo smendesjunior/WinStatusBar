@@ -36,8 +36,9 @@ public static class QuotaDetailsView
     }
 
     /// <summary>Uma instância por abertura. Alterar leituras não recria os botões nem o contêiner rolável.</summary>
-    internal sealed class Live
+    internal sealed class Live(double width)
     {
+        internal double Width { get; } = width;
         internal readonly Core.RenderState Layout = new();
         internal readonly List<Action<QuotaWindow, DateTimeOffset, bool>> Rows = [];
         internal TextBlock? Footer;
@@ -86,7 +87,7 @@ public static class QuotaDetailsView
         live.Footer = Caption(footer);
 
         // Largura fixa: o menu é dimensionado na abertura e atualizado a cada 5 s; conteúdo de largura variável ficaria cortado.
-        var root = new StackPanel { Spacing = 12, RequestedTheme = theme, Width = ContentWidth };
+        var root = new StackPanel { Spacing = 12, RequestedTheme = theme, Width = live.Width };
         _accent = AccentBrush(theme != ElementTheme.Light);
 
         // Cabeçalho
@@ -178,7 +179,7 @@ public static class QuotaDetailsView
                     // Confirmação no próprio cartão (uma janela de diálogo da barra ficaria invisível e travaria os cliques).
                     bool yes = await InlinePrompt.AskAsync(reset, global::WinStatusBar.Services.Localization.T("Usar este reset do Codex?"),
                         (string.IsNullOrWhiteSpace(credit.Description) ? "" : credit.Description + "\n\n") + global::WinStatusBar.Services.Localization.T("Será consumido somente este crédito. Não adiciona saldo de API."),
-                        global::WinStatusBar.Services.Localization.T("Usar este reset"), maxWidth: ContentWidth);
+                        global::WinStatusBar.Services.Localization.T("Usar este reset"), maxWidth: live.Width);
                     if (!yes || _resetPending) return;
                     _resetPending = true; reset.IsEnabled = false;
                     if (!ResetAttempts.TryGetValue(id, out var attempt)) ResetAttempts[id] = attempt = Guid.NewGuid().ToString();
@@ -234,7 +235,7 @@ public static class QuotaDetailsView
     {
         var panel = new StackPanel { Spacing = 2 };
         foreach (var (line, style) in new[] { (banner.Headline, "BodyStrongTextBlockStyle"), (banner.Detail, "BodyTextBlockStyle") })
-            panel.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap, MaxWidth = width - 24, Style = (Style)Application.Current.Resources[style] });
+            panel.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap, MaxWidth = Math.Max(1, width - 24), Style = (Style)Application.Current.Resources[style] });
         return new Border
         {
             Width = width,
@@ -248,7 +249,7 @@ public static class QuotaDetailsView
     private static UIElement WindowBlock(Live live, QuotaWindow initial, DateTimeOffset at, bool blocked, bool extra = false)
     {
         var panel = new StackPanel { Spacing = 4 };
-        var top = new Grid { Width = ContentWidth, ColumnSpacing = 12 };
+        var top = new Grid { ColumnSpacing = 12 };
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var title = Text("", "BodyTextBlockStyle");
@@ -257,7 +258,7 @@ public static class QuotaDetailsView
         Grid.SetColumn(value, 1);
         top.Children.Add(value);
         panel.Children.Add(top);
-        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 4, Width = ContentWidth };
+        var bar = new ProgressBar { Minimum = 0, Maximum = 100, Height = 4 };
         if (_accent is not null) bar.Foreground = _accent;
         panel.Children.Add(bar);
         var usage = Caption("");
@@ -288,8 +289,8 @@ public static class QuotaDetailsView
     /// <summary>Linha "Produto ▬▬▬▬ 87%": nome, barra fina na cor de destaque e percentual.</summary>
     private static UIElement ShareRow(string name, double percent)
     {
-        var row = new Grid { Width = ContentWidth, ColumnSpacing = 12 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        var row = new Grid { ColumnSpacing = 12 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 110 });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
         var label = Text(name, "BodyTextBlockStyle");

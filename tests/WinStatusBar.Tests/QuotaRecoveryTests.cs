@@ -12,13 +12,13 @@ public class QuotaRecoveryTests
     [InlineData(2, 0, 10)]
     [InlineData(3, 0, 15)]
     [InlineData(6, 0, 15)]   // antes: 60 min
-    [InlineData(1, 120, 15)] // Retry-After longo também fica em 15 min
+    [InlineData(1, 120, 120)]
     [InlineData(1, 7, 7)]
-    public void ClaudeRateLimitWaitNeverExceeds15Minutes(int limits, int retryAfterMin, int expectedMin)
+    public void ClaudeOnlyCapsLocalBackoff(int limits, int retryAfterMin, int expectedMin)
         => Assert.Equal(TimeSpan.FromMinutes(expectedMin), ClaudeCodeProvider.RateLimitWait(limits, TimeSpan.FromMinutes(retryAfterMin)));
 
     [Fact]
-    public void ClaudeOldLongWaitIsTrimmedOnReopen()
+    public void ClaudeOldLongWaitSurvivesReopen()
     {
         string cache = Path.Combine(Path.GetTempPath(), "wsb-claude-" + Guid.NewGuid().ToString("N") + ".json");
         try
@@ -26,7 +26,7 @@ public class QuotaRecoveryTests
             var now = DateTimeOffset.UtcNow;
             File.WriteAllText(cache + ".next", now.AddMinutes(55).ToUnixTimeSeconds().ToString());
             var provider = new ClaudeCodeProvider(cache);
-            Assert.True(provider.NextQuotaQuery <= now.AddMinutes(15).AddSeconds(5));
+            Assert.Equal(now.AddMinutes(55).ToUnixTimeSeconds(), provider.NextQuotaQuery.ToUnixTimeSeconds());
         }
         finally { File.Delete(cache + ".next"); File.Delete(cache); }
     }

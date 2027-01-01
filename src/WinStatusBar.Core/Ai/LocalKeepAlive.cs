@@ -18,7 +18,7 @@ public static class LocalKeepAlive
     /// <summary>Opções oferecidas nas configurações (valores no formato do Ollama).</summary>
     public static readonly IReadOnlyList<string> Choices = ["0", "1m", "5m", "15m", "30m", "1h", "-1"];
 
-    private static readonly Regex Part = new(@"(\d+(?:\.\d+)?)(ms|s|m|h)", RegexOptions.CultureInvariant);
+    private static readonly Regex Part = new(@"\G([0-9]+(?:\.[0-9]+)?)(ms|s|m|h)", RegexOptions.CultureInvariant);
 
     /// <summary>Converte no formato do Ollama. null = manter carregado; valor inválido = padrão (5 min).</summary>
     public static TimeSpan? Parse(string? value) => TryParse(value, out var result) ? result : Default;
@@ -33,20 +33,34 @@ public static class LocalKeepAlive
         if (text.Length == 0) return false;
         bool negative = text.StartsWith('-');
         string body = negative ? text[1..] : text;
-        TimeSpan span;
-        if (double.TryParse(body, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double seconds)) span = TimeSpan.FromSeconds(seconds);
+        long ticks = 0;
+        bool Append(decimal value, long unit)
+        {
+            if (value < 0 || value > (long.MaxValue - ticks) / (decimal)unit) return false;
+            ticks += (long)(value * unit);
+            return true;
+        }
+        if (decimal.TryParse(body, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal seconds))
+        {
+            if (!Append(seconds, TimeSpan.TicksPerSecond)) return false;
+        }
         else
         {
-            var parts = Part.Matches(body);
-            if (parts.Count == 0 || string.Concat(parts.Select(m => m.Value)) != body) return false;
-            span = TimeSpan.Zero;
-            foreach (Match m in parts)
+            int end = 0;
+            foreach (Match m in Part.Matches(body))
             {
-                double n = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-                span += m.Groups[2].Value switch { "ms" => TimeSpan.FromMilliseconds(n), "s" => TimeSpan.FromSeconds(n), "m" => TimeSpan.FromMinutes(n), _ => TimeSpan.FromHours(n) };
+                long unit = m.Groups[2].Value switch
+                {
+                    "ms" => TimeSpan.TicksPerMillisecond, "s" => TimeSpan.TicksPerSecond,
+                    "m" => TimeSpan.TicksPerMinute, _ => TimeSpan.TicksPerHour
+                };
+                if (!decimal.TryParse(m.Groups[1].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
+                    || !Append(n, unit)) return false;
+                end += m.Length;
             }
+            if (end == 0 || end != body.Length) return false;
         }
-        result = negative && span > TimeSpan.Zero ? null : span;
+        result = negative && ticks > 0 ? null : TimeSpan.FromTicks(ticks);
         return true;
     }
 

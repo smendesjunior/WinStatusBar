@@ -24,14 +24,21 @@ public sealed class CpuCoreHistory : IDisposable
     public double[] TotalSnapshot() => _total.Snapshot();
     public ChartHistory TotalChartSnapshot() => _total.ChartSnapshot();
 
-    public double? ProcessCount { get; private set; }
-    public double? ThreadCount { get; private set; }
-    public double? HandleCount { get; private set; }
+    public sealed record SystemCounts(uint Processes, uint Threads, uint Handles);
+    private volatile SystemCounts? _counts;
+    public SystemCounts? Counts => _counts;
+    public double? ProcessCount => Counts?.Processes;
+    public double? ThreadCount => Counts?.Threads;
+    public double? HandleCount => Counts?.Handles;
+    private readonly Func<SystemCounts?> _readCounts;
 
     public CpuCoreHistory() : this(true) { }
 
-    public CpuCoreHistory(bool includeCores)
+    public CpuCoreHistory(bool includeCores) : this(includeCores, ReadCounts) { }
+
+    internal CpuCoreHistory(bool includeCores, Func<SystemCounts?> readCounts)
     {
+        _readCounts = readCounts;
         if (!includeCores) return;
         _pdh = new();
         _pdh.AddCounter(Cores);
@@ -50,11 +57,15 @@ public sealed class CpuCoreHistory : IDisposable
 
     private void UpdateCounts()
     {
+        try { _counts = _readCounts(); }
+        catch (Exception) { _counts = null; }
+    }
+
+    private static SystemCounts? ReadCounts()
+    {
         var info = new NativeMethods.PERFORMANCE_INFORMATION { cb = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.PERFORMANCE_INFORMATION>() };
-        if (NativeMethods.GetPerformanceInfo(ref info, info.cb))
-        {
-            ProcessCount = info.ProcessCount; ThreadCount = info.ThreadCount; HandleCount = info.HandleCount;
-        }
+        return NativeMethods.GetPerformanceInfo(ref info, info.cb)
+            ? new(info.ProcessCount, info.ThreadCount, info.HandleCount) : null;
     }
 
     public void Sample()

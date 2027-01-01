@@ -13,8 +13,10 @@ public sealed class HotkeyRouter
     private sealed record Recording(nint Owner, long Deadline, Action<string?> Done);
     private volatile Shortcut? _command;
     private Recording? _recording;
-    private enum State : byte { Released, Passed, Owned }
+    private enum State : byte { Released, Passed, Owned, Uncertain }
     private readonly State[] _keys = new State[256];
+    private readonly long[] _lastDown = new long[256];
+    private const long RepeatGraceMs = 1250;
 
     public void Set(string? shortcut) => _command = Parse(shortcut);
     public bool IsRecording => Volatile.Read(ref _recording) is not null;
@@ -26,19 +28,43 @@ public sealed class HotkeyRouter
 
     public static bool IsModifier(int vk) => vk is 0x10 or 0x11 or 0x12 or 0x5B or 0x5C or >= 0xA0 and <= 0xA5;
 
+    /// <summary>Somente na thread do gancho, ao retomar. Uma tecla já abaixada não é uma nova ação.</summary>
+    public void Reconcile(Func<int, bool?> held, nint foreground, long now)
+    {
+        if (Volatile.Read(ref _recording) is { } recording &&
+            (foreground != recording.Owner || foreground == 0 || now >= recording.Deadline))
+            Interlocked.CompareExchange(ref _recording, null, recording);
+        int command = _command?.Key ?? 0;
+        for (int vk = 1; vk < _keys.Length; vk++)
+        {
+            if (_keys[vk] == State.Released && vk != command && vk is not (0x56 or 0xBE or 0xBA or 0xBF)) continue;
+            if (held(vk) is not bool pressed) continue;
+            // O Windows pode não refletir a tecla consumida no estado assíncrono. Se o gancho
+            // acabou de ver uma repetição, um zero isolado ainda não comprova a soltura.
+            if (!pressed) _keys[vk] = _keys[vk] is State.Owned or State.Uncertain && _lastDown[vk] != 0 &&
+                now - _lastDown[vk] < RepeatGraceMs ? State.Uncertain : State.Released;
+            else if (_keys[vk] == State.Released) _keys[vk] = State.Passed;
+            else if (_keys[vk] == State.Uncertain) _keys[vk] = State.Owned;
+        }
+    }
+
     public HotkeyAction Handle(int vk, bool down, HotkeyModifiers mods, bool clipboard, bool emoji,
-        nint foreground = 0, long now = 0)
+        nint foreground = 0, long now = 0, bool previouslyDown = false)
     {
         if (vk is <= 0 or >= 256 || IsModifier(vk)) return HotkeyAction.Pass;
         // A decisão da primeira borda vale para todas as repetições e o key-up desta tecla,
         // mesmo após soltar Win/Alt ou alterar o atalho nas configurações.
         var state = _keys[vk];
+        if (state == State.Uncertain && down && !previouslyDown && now - _lastDown[vk] >= RepeatGraceMs)
+            state = State.Released;
+        if (down) _lastDown[vk] = now;
         if (!down || state != State.Released)
         {
             if (!down) _keys[vk] = State.Released;
-            return state == State.Owned ? HotkeyAction.Swallow : HotkeyAction.Pass;
+            return state is State.Owned or State.Uncertain ? HotkeyAction.Swallow : HotkeyAction.Pass;
         }
         _keys[vk] = State.Passed;
+        if (previouslyDown) return HotkeyAction.Pass;
         if (Volatile.Read(ref _recording) is { } request &&
             ReferenceEquals(Interlocked.CompareExchange(ref _recording, null, request), request))
         {

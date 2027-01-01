@@ -153,6 +153,14 @@ internal static class PanelKit
         FitToSummary(host); // já na tela (especificações atualizadas): ajusta agora; senão, no Loaded
     }
 
+    internal static (double Width, double Height)? AvailableSpace(Flyout flyout)
+    {
+        if (flyout.Target?.XamlRoot is not { ContentIslandEnvironment: { } island } root || root.RasterizationScale <= 0)
+            return null;
+        var display = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(island.AppWindowId, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
+        return display is null ? null : Core.Settings.BarSpace.FlyoutSpace(display.WorkArea.Width, display.WorkArea.Height, root.RasterizationScale);
+    }
+
     /// <summary>Flyout padrão dos painéis e menus da barra, com Desktop Acrylic.</summary>
     public static Flyout CreateFlyout(FrameworkElement content, Action? onOpening = null, Action? onClosed = null)
     {
@@ -190,15 +198,10 @@ internal static class PanelKit
         {
             // Em escala alta os 760 DIPs podem passar da área útil. Limitar o próprio ScrollViewer
             // mantém o trilho dentro da tela e deixa os grids internos recalcularem as colunas.
-            if (panel && flyout.Target?.XamlRoot is { ContentIslandEnvironment: { } island } root)
+            if (panel && AvailableSpace(flyout) is { } space)
             {
-                var display = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(island.AppWindowId, Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
-                if (display is not null)
-                {
-                    const double gap = 16;
-                    content.MaxWidth = Math.Max(1, display.WorkArea.Width / root.RasterizationScale - padding.Left - 2 * border - gap);
-                    content.MaxHeight = Math.Max(1, Math.Min(naturalHeight, display.WorkArea.Height / root.RasterizationScale - padding.Top - padding.Bottom - 2 * border - gap));
-                }
+                content.MaxWidth = Math.Max(1, space.Width - padding.Left - 2 * border);
+                content.MaxHeight = Math.Max(1, Math.Min(naturalHeight, space.Height - padding.Top - padding.Bottom - 2 * border));
             }
             content.RequestedTheme = App.IsDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
             onOpening?.Invoke();

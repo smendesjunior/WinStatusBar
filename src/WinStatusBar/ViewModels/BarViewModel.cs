@@ -392,7 +392,7 @@ public sealed class BarViewModel : ObservableObject
     {
         NetUp = Formatters.Speed(s.UploadBytesPerSec);
         NetDown = Formatters.Speed(s.DownloadBytesPerSec);
-        var active = s.AllInterfaces.Where(n => s.ActiveInterfaces.Contains(n.Alias)).ToList();
+        var active = s.Measured;
         string kind;
         // Wi-Fi (IEEE 802.11 = 71) tem prioridade visual quando ativo; depois cabo (6); depois banda larga móvel (243/244).
         if (active.Any(n => n.Type == 71)) { NetGlyph = ""; kind = "Wi-Fi"; }
@@ -400,7 +400,11 @@ public sealed class BarViewModel : ObservableObject
         else if (active.Any(n => n.Type is 243 or 244)) { NetGlyph = "\uEC05"; kind = global::WinStatusBar.Services.Localization.T("Banda larga móvel"); }
         else if (active.Count > 0) { NetGlyph = ""; kind = global::WinStatusBar.Services.Localization.T("Rede"); }
         else { NetGlyph = "\uE968"; kind = global::WinStatusBar.Services.Localization.T("Sem conexão"); }
-        NetTooltip = $"{kind}\nUpload: {NetUp}\nDownload: {NetDown}\nInterfaces: " + (s.ActiveInterfaces.Count == 0 ? "nenhuma ativa" : string.Join(", ", s.ActiveInterfaces));
+        string scope = s.Manual ? s.ActiveInterfaces[0] : global::WinStatusBar.Services.Localization.T("Todos os adaptadores");
+        if (s.Fallback) scope += " · " + global::WinStatusBar.Services.Localization.F("{0} indisponível · automático", s.RequestedInterface!);
+        NetTooltip = $"{scope}\nUpload: {NetUp}\nDownload: {NetDown}\n" +
+            global::WinStatusBar.Services.Localization.F("Interfaces: {0}", s.ActiveInterfaces.Count == 0 ? "—" : string.Join(", ", s.ActiveInterfaces))
+            + "\n" + global::WinStatusBar.Services.Localization.F("Link em destaque: {0}", kind);
     }
 
     public void UpdateQuotas(QuotaSnapshot? codex, QuotaSnapshot? claude, AppSettings settings, string? codexError, string? claudeError = null)

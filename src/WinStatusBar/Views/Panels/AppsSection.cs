@@ -28,6 +28,8 @@ internal sealed class AppsSection
         FontSize = 12, Margin = new Thickness(0, 6, 0, 2), MinHeight = 0,
     };
     private int _searchVersion;
+    private bool _debouncing;
+    private readonly PanelRefresh _timer;
     private string Query => _search.Text.Trim();
     private readonly CpuTracker _cpu = new();
     private readonly AppListState _state = new();
@@ -43,11 +45,22 @@ internal sealed class AppsSection
     public AppsSection(WinStatusBar.Core.Settings.SettingsService settings)
     {
         _settings = settings;
+        _timer = new(5, () =>
+        {
+            if (_open && Enabled && !_loadingApps && !_debouncing) _ = RefreshAppsAsync();
+        });
         _settings.Changed += SettingsChanged;
         _appsSection = Section(_appsTitle);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_search, _search.PlaceholderText);
         ((StackPanel)_appsSection).Children.Add(_search);
-        _search.TextChanged += (_, _) => { InvalidateList(); _ = SearchSoonAsync(++_searchVersion); };
+        _search.TextChanged += (_, _) =>
+        {
+            InvalidateList();
+            _debouncing = true;
+            _refreshRequested = false;
+            ShowStatus(Localization.T("Pesquisando…"));
+            _ = SearchSoonAsync(++_searchVersion);
+        };
         _search.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape && _search.Text.Length > 0) { _search.Text = ""; e.Handled = true; } };
         Root.Children.Add(_appsSection);
         Root.Children.Add(_apps);
@@ -57,14 +70,28 @@ internal sealed class AppsSection
     {
         _open = true;
         Root.Visibility = Enabled ? Visibility.Visible : Visibility.Collapsed;
-        if (Enabled) { _ = RefreshAppsAsync(); _ = SecondReadAsync(); }
+        _timer.Start();
+        if (Enabled)
+        {
+            ShowStatus(Localization.T("Lendo…"));
+            _ = RefreshAppsAsync();
+            _ = SecondReadAsync(_searchVersion);
+        }
+    }
+
+    private void ShowStatus(string text)
+    {
+        _appsTitle.Text = Localization.T("Aplicativos");
+        ToolTipService.SetToolTip(_appsTitle, null);
+        _apps.Children.Clear();
+        _apps.Children.Add(Caption(text, 12));
     }
 
     /// <summary>O uso da CPU precisa de duas leituras: a segunda vem logo, sem esperar os 5 s.</summary>
-    private async Task SecondReadAsync()
+    private async Task SecondReadAsync(int version)
     {
         await Task.Delay(1500);
-        if (_open && !_disposed && Enabled) await RefreshAppsAsync();
+        if (_open && !_disposed && Enabled && version == _searchVersion && !Core.Presence.Away) await RefreshAppsAsync();
     }
 
     private void InvalidateList()
@@ -90,15 +117,14 @@ internal sealed class AppsSection
     public void Stop()
     {
         _open = false;
+        _timer.Stop();
+        _debouncing = _refreshRequested = false;
         _searchVersion++;
         InvalidateList();
     }
 
     /// <summary>Painel fechado: uma leitura dos processos guarda a base da CPU, então a 1ª lista ao abrir já traz o uso.</summary>
     public void Prewarm() { if (Enabled && !_open) _ = RefreshAppsAsync(); }
-
-    /// <summary>Chamado a cada amostra (1 s): a lista se refaz a cada 5.</summary>
-    public void Tick(int ticks) { if (_open && Enabled && ticks % 5 == 0) _ = RefreshAppsAsync(); }
 
     public void Dispose()
     {
@@ -110,14 +136,16 @@ internal sealed class AppsSection
     private async Task SearchSoonAsync(int version)
     {
         await Task.Delay(250);
-        if (version != _searchVersion || _disposed || !_open) return;
+        if (version != _searchVersion || _disposed) return;
+        _debouncing = false;
+        if (!_open) return;
         await RefreshAppsAsync();
     }
 
     private async Task RefreshAppsAsync()
     {
         int generation = _state.Generation;
-        if (_disposed || !Enabled || !_state.CanRender(generation)) return;
+        if (_disposed || !Enabled || _debouncing || !_state.CanRender(generation)) return;
         if (_loadingApps) { _refreshRequested = true; return; }
         _loadingApps = true;
         string query = Query;
@@ -164,7 +192,11 @@ internal sealed class AppsSection
                 if (focused is not null && focused == app.Root.Identity) toggle.Focus(FocusState.Keyboard);
             }
         }
-        catch (Exception ex) { App.Log(global::WinStatusBar.Services.Localization.T("Painel CPU (aplicativos): ") + ex.Message); }
+        catch (Exception ex)
+        {
+            if (Current()) ShowStatus(Localization.T("Não foi possível consultar os aplicativos. Tentando novamente…"));
+            App.Log(global::WinStatusBar.Services.Localization.T("Painel CPU (aplicativos): ") + ex.Message);
+        }
         finally
         {
             _loadingApps = false;

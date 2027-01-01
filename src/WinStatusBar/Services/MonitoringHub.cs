@@ -70,8 +70,8 @@ public sealed class MonitoringHub : IDisposable
     public event Action? CpuSampled;
     /// <summary>Históricos de 60 amostras para os painéis de memória, rede e GPU (contínuos, já preenchidos ao abrir).</summary>
     public RingHistory RamUsedHistory { get; } = new();
-    public RateHistory NetUpHistory { get; } = new();
-    public RateHistory NetDownHistory { get; } = new();
+    public NetworkHistory NetworkHistory { get; } = new();
+    public ConnectionHistory Connections { get; } = new(Path.Combine(SettingsService.DataDir, "connection-events.json"), DateTimeOffset.UtcNow);
     public RingHistory GpuDedicatedHistory { get; } = new();
     public RingHistory GpuSharedHistory { get; } = new();
     /// <summary>Utilização por tipo de motor (3D, Copy, VideoDecode…) do adaptador exibido na barra.</summary>
@@ -79,6 +79,7 @@ public sealed class MonitoringHub : IDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, RingHistory> _gpuEngines = new(StringComparer.OrdinalIgnoreCase);
     private long? _historyLuid;
     public long? GpuHistoryLuid => _historyLuid;
+    public GpuSample? LastGpuHistorySample { get; private set; }
     public RamSample? LastRam { get; private set; }
     public GpuSample? LastGpu { get; private set; }
     public NetworkSample? LastNetwork { get; private set; }
@@ -274,7 +275,7 @@ public sealed class MonitoringHub : IDisposable
         var antigravityClock = Stopwatch.StartNew();
         bool firstAntigravity = true;
         var gemLatchClock = Stopwatch.StartNew();
-        bool firstGpu = true;
+        bool firstGpu = true, resumed = false;
         while (!ct.IsCancellationRequested)
         {
             if (WinStatusBar.Core.Presence.Away)
@@ -284,6 +285,8 @@ public sealed class MonitoringHub : IDisposable
                 try { await WinStatusBar.Core.Presence.WhenVisibleAsync(ct); } catch (OperationCanceledException) { return; }
                 Interlocked.Increment(ref _temperatureVersion);
                 firstGpu = firstBattery = firstTemperature = true;
+                Network.ResetBaseline();
+                resumed = true;
             }
             if (ct.IsCancellationRequested) return;
             int metricsVersion = _metrics.Version, gpuVersion = _gpuUpdates.Version;
@@ -345,6 +348,8 @@ public sealed class MonitoringHub : IDisposable
                     }
                     if (gpu is not null) PublishGpu(gpuVersion, gpu);
                 }
+                Connections.Observe(net, DateTimeOffset.UtcNow, resumed);
+                resumed = false;
                 _metrics.Post(metricsVersion, () =>
                 {
                     ViewModel.UpdateCpu(cpu);
@@ -728,7 +733,7 @@ public sealed class MonitoringHub : IDisposable
                 ? "Google Antigravity: entre em Configurações › IAs e contas › Google Antigravity."
                 : "Google Antigravity: aguardando leitura da cota.";
         var mc = MicrosoftCreditsSession.Current;
-        bool mcFresh = mc is { SignedIn: true, Total: > 0 } && DateTimeOffset.Now - mc.Updated < TimeSpan.FromHours(12);
+        bool mcFresh = MicrosoftCreditsSession.Fresh(mc);
         vm.CopilotCredits = mcFresh ? $"{(gRemaining ? mc!.Remaining : mc!.Total - mc.Remaining)}/{mc.Total}" : "—";
         vm.CopilotCreditsPercent = mcFresh ? $"{Math.Round(100.0 * (gRemaining ? mc!.Remaining : mc!.Total - mc.Remaining) / mc.Total):0} %" : "—";
         vm.CopilotQuotaVisible = CopilotWebSession.SignedIn ? Visibility.Visible : Visibility.Collapsed;
@@ -970,8 +975,8 @@ public sealed class MonitoringHub : IDisposable
                 var api = GoogleUsageSession.Api;
                 var busiest = api is not null && DateTimeOffset.Now - api.Updated < TimeSpan.FromHours(6) ? GoogleUsageSession.ApiModelsToShow().FirstOrDefault() : null;
                 meta.Add(busiest is { RpdLimit: not null }
-                    ? $"API: {(api!.Daily ? "" : "pico ")}{Core.Ai.AiStudioUsageText.Show(busiest.RpdUsed)}/{Core.Ai.AiStudioUsageText.Show(busiest.RpdLimit)} pedidos {(api.Daily ? "hoje" : "por dia")}"
-                    : "API " + (api?.Tier is { } tier ? tier : "nível gratuito"));
+                    ? $"AI Studio: {(api!.Daily ? "" : "pico ")}{Core.Ai.AiStudioUsageText.Show(busiest.RpdUsed)}/{Core.Ai.AiStudioUsageText.Show(busiest.RpdLimit)} pedidos {(api.Daily ? "hoje" : "por dia")}"
+                    : "AI Studio · " + (api?.Tier ?? "indisponível"));
             }
             if (!fresh) ringNote = "Cotas: entre no Google";
         }
@@ -995,14 +1000,14 @@ public sealed class MonitoringHub : IDisposable
         {
             // Créditos de IA da assinatura Microsoft (account.microsoft.com), mesmo login do Copilot da barra.
             var c = MicrosoftCreditsSession.Current;
-            if (c is { SignedIn: true, Total: > 0 } && DateTimeOffset.Now - c.Updated < TimeSpan.FromHours(12))
+            if (c is not null && MicrosoftCreditsSession.Fresh(c))
             {
                 r2 = MakeRing("Créditos", 100.0 * (c.Total - c.Remaining) / c.Total, remaining, $"{c.Remaining} de {c.Total}");
                 if (c.Remaining <= 0) exhausted = "Créditos esgotados";
                 if (c.Plan is { } mp) meta.Add(mp);
-                meta.Add("recarga mensal");
+                meta.Add($"lido às {c.Updated.LocalDateTime:HH:mm}");
             }
-            else ringNote = "Créditos: aguardando leitura";
+            else ringNote = global::WinStatusBar.Core.LocalizedText.T("Créditos indisponíveis");
         }
         else if (id == "deepseek") { ringNote = DeepSeekBalance().Replace("Saldo · ", "Saldo "); }
         else ringNote = "Cota não informada";
@@ -1157,22 +1162,28 @@ public sealed class MonitoringHub : IDisposable
     {
         long nowMs = Environment.TickCount64;
         RamUsedHistory.AddInstant(ram.IsValid && !ram.IsStale ? ram.UsedBytes : null, nowMs);
-        NetUpHistory.Add(net.UploadBytesPerSec ?? 0, nowMs);
-        NetDownHistory.Add(net.DownloadBytesPerSec ?? 0, nowMs);
+        NetworkHistory.Add(net, nowMs);
         if (gpu is null) return; // Não houve coleta da GPU neste ciclo.
+        LastGpuHistorySample = null;
         if (gpu.Adapter?.Luid != _historyLuid)
         {
             GpuDedicatedHistory.Clear(); GpuSharedHistory.Clear(); _gpuEngines.Clear();
             _historyLuid = gpu.Adapter?.Luid;
         }
-        if (gpu.Adapter is not { } adapter) return;
+        if (gpu.Adapter is null) return;
         GpuDedicatedHistory.AddInstant(gpu.DedicatedUsedBytes, nowMs);
         GpuSharedHistory.AddInstant(gpu.SharedUsedBytes, nowMs);
-        var byType = GpuMetricsProvider.EngineTypeUtilization(Gpu.LastEngineValues ?? [], adapter.LuidKey);
+        var byType = gpu.Engines;
+        if (byType is null)
+        {
+            foreach (var history in _gpuEngines.Values) history.AddInstant(null, nowMs);
+            return;
+        }
         foreach (var (type, value) in byType)
             _gpuEngines.GetOrAdd(type, _ => new RingHistory()).AddInstant(value, nowMs);
         foreach (var (type, history) in _gpuEngines)
             if (!byType.ContainsKey(type)) history.AddInstant(null, nowMs);
+        LastGpuHistorySample = gpu;
     }
 
     public void Dispose()

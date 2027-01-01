@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 
@@ -7,7 +8,7 @@ namespace WinStatusBar.Core.Ai;
 /// Qira sob demanda (11/11/2026): o Qira inteiro (núcleo, serviço de modelos, conectores e interface) ocupa de 1,8 a
 /// 2,6 GB parado. A barra e as IAs no Codex o abrem no primeiro pedido e o encerram pouco depois da resposta.
 /// - Abrir: o núcleo sobe pelo ProcessHub oficial, sem janela (o mesmo comando que antes rodava no início do Windows).
-/// - Encerrar: só o Qira aberto por nós (ProcessHub registrado com PID e hora de início), com a vez na mão, parado há
+/// - Encerrar: só o Qira aberto por nós (grupo de processos próprio do Windows), com a vez na mão, parado há
 ///   mais que a espera e sem janela do aplicativo Lenovo à vista. Todas as partes juntas, como no reinício completo:
 ///   encerrar uma parte só trava o resto (verificado em 08/11/2026).
 /// O Qira aberto pela própria pessoa (aplicativo Lenovo) nunca é encerrado aqui.
@@ -45,125 +46,172 @@ public static class QiraLifecycle
         try { Directory.CreateDirectory(Folder); File.WriteAllText(LastUseFile, DateTime.UtcNow.ToString("o")); } catch { }
     }
 
-    public static DateTime LastUseUtc()
+    public static DateTime? LastUseUtc() => QiraSharedTurn.ReadUtc(LastUseFile);
+
+    // O grupo é criado exclusivamente para esta abertura. Nomes, PIDs isolados e o carimbo das
+    // versões anteriores não autorizam encerrar processos. O grupo não encerra nada ao fechar.
+    private static SafeFileHandle? _session;
+    private const string Prefix = @"Local\WinStatusBar.Qira.";
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateJobObject(IntPtr security, string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle OpenJobObject(uint access, bool inherit, string name);
+    [DllImport("kernel32.dll")]
+    private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
+    [DllImport("kernel32.dll")]
+    private static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, out bool member);
+
+    internal static string? GroupName(string? persisted)
+        => Guid.TryParseExact(persisted, "N", out var id) && id != Guid.Empty ? Prefix + id.ToString("N") : null;
+
+    private static SafeFileHandle? OpenGroup()
     {
-        try { return DateTime.TryParse(File.ReadAllText(LastUseFile).Trim(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var at) ? at.ToUniversalTime() : DateTime.MinValue; }
-        catch { return DateTime.MinValue; }
-    }
-
-    /// <summary>Texto gravado para reconhecer o ProcessHub aberto por nós: PID e hora de início (um PID reaproveitado não confunde).</summary>
-    internal static string OwnerStamp(int pid, DateTime startUtc) => pid + "|" + startUtc.Ticks;
-
-    internal static bool StampMatches(string? stamp, int pid, DateTime startUtc) => stamp is { Length: > 0 } && stamp.Trim() == OwnerStamp(pid, startUtc);
-
-    private static Process? ProcessHub()
-    {
-        Process? found = null;
-        foreach (var p in Process.GetProcessesByName("ProcessHub"))
+        try
         {
-            if (found is null && QiraSharedTurn.IsQiraProcess(p)) found = p; else p.Dispose();
+            if (GroupName(File.ReadAllText(OwnedFile)) is not { } name) return null;
+            var group = OpenJobObject(0x0001 | 0x0004, false, name); // ASSIGN_PROCESS | QUERY
+            if (!group.IsInvalid) return group;
+            group.Dispose();
         }
-        return found;
+        catch { }
+        return null;
     }
 
-    /// <summary>O Qira em execução foi aberto por nós (e não pela pessoa, pelo aplicativo Lenovo)?</summary>
     public static bool Owned
     {
         get
         {
-            try
-            {
-                if (!File.Exists(OwnedFile)) return false;
-                using var hub = ProcessHub();
-                return hub is not null && StampMatches(File.ReadAllText(OwnedFile), hub.Id, hub.StartTime.ToUniversalTime());
-            }
-            catch { return false; }
+            using var group = OpenGroup();
+            if (group is null) return false;
+            var parts = Parts();
+            try { return parts.Any(p => Member(group, p)); }
+            finally { foreach (var p in parts) p.Dispose(); }
         }
     }
 
-    /// <summary>Registra o ProcessHub atual como aberto por nós. Espera até 8 s ele aparecer (acabou de ser iniciado).</summary>
-    public static async Task<bool> MarkOwnedAsync(CancellationToken ct)
+    private static bool Member(SafeFileHandle group, Process p)
     {
-        var until = DateTime.UtcNow.AddSeconds(8);
-        while (true)
-        {
-            try
-            {
-                using var hub = ProcessHub();
-                if (hub is not null)
-                {
-                    Directory.CreateDirectory(Folder);
-                    File.WriteAllText(OwnedFile, OwnerStamp(hub.Id, hub.StartTime.ToUniversalTime()));
-                    return true;
-                }
-            }
-            catch { }
-            if (DateTime.UtcNow >= until) return false;
-            await Task.Delay(250, ct);
-        }
+        try { return IsProcessInJob(p.SafeHandle, group, out var member) && member && !p.HasExited; }
+        catch { return false; }
     }
 
-    /// <summary>
-    /// Com o Qira todo fechado, sobe o núcleo (ProcessHub -AutoStart: núcleo, serviço de modelos e conectores), sem janela,
-    /// e o registra como aberto por nós. Devolve true quando iniciou. Com qualquer parte do Qira aberta, não faz nada.
-    /// </summary>
+    public static bool IsOwnedPart(Process p)
+    {
+        using var group = OpenGroup();
+        return group is not null && Member(group, p);
+    }
+
+    // Só associa o handle devolvido pela criação. Se um descendente nasceu antes da associação,
+    // a conferência de todos os membros recusa a gestão do conjunto inteiro.
+    public static Process StartPart(ProcessStartInfo psi, Action<string> log, CancellationToken ct, bool newGroup = false)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (newGroup)
+        {
+            if (AnyRunning()) throw new InvalidOperationException("Há outra instância do Qira em execução.");
+            string id = Guid.NewGuid().ToString("N");
+            var session = CreateJobObject(IntPtr.Zero, Prefix + id);
+            if (session.IsInvalid || Marshal.GetLastWin32Error() == 183)
+            {
+                session.Dispose();
+                throw new InvalidOperationException("Não foi possível reservar o grupo do Qira.");
+            }
+            try
+            {
+                Directory.CreateDirectory(Folder);
+                File.WriteAllText(OwnedFile, id);
+                Interlocked.Exchange(ref _session, session)?.Dispose();
+            }
+            catch { session.Dispose(); throw; }
+        }
+        using var group = OpenGroup();
+        ct.ThrowIfCancellationRequested();
+        var process = Process.Start(psi) ?? throw new InvalidOperationException("Não foi possível iniciar o Qira.");
+        if (group is null || !AssignProcessToJobObject(group, process.SafeHandle))
+            log("Qira: processo sem vínculo confirmado. Encerramento automático indisponível.");
+        return process;
+    }
+
     public static async Task<bool> EnsureNucleusAsync(Action<string> log, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (!File.Exists(ProcessHubExe) || AnyRunning()) return false;
-        // O ProcessHub é um programa de console: pelo conhost sem interface ele não abre janela (verificado em 09/11/2026).
         string conhost = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "conhost.exe");
         var psi = new ProcessStartInfo(conhost) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(ProcessHubExe)! };
         psi.ArgumentList.Add("--headless");
         psi.ArgumentList.Add(ProcessHubExe);
         psi.ArgumentList.Add("-AutoStart");
-        using (Process.Start(psi)) { }
+        using var host = StartPart(psi, log, ct, newGroup: true);
         MarkUse();
-        bool owned = await MarkOwnedAsync(ct);
-        // O núcleo aparece em 1 a 2 s; a interface só é aberta depois dele.
-        var until = DateTime.UtcNow.AddSeconds(15);
-        while (DateTime.UtcNow < until)
+        var elapsed = Stopwatch.StartNew();
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(15))
         {
-            var core = Process.GetProcessesByName("LenovoQiraCore");
-            foreach (var p in core) p.Dispose();
-            if (core.Length > 0) break;
+            ct.ThrowIfCancellationRequested();
+            var parts = Parts();
+            try
+            {
+                if (parts.Any(p => p.ProcessName.Equals("LenovoQiraCore", StringComparison.OrdinalIgnoreCase) && IsOwnedPart(p)))
+                {
+                    log("Qira: núcleo iniciado sob demanda");
+                    return true;
+                }
+            }
+            finally { foreach (var p in parts) p.Dispose(); }
             await Task.Delay(300, ct);
         }
-        log("Qira: núcleo iniciado sob demanda" + (owned ? "" : " (ProcessHub não apareceu em 8 s)"));
-        return true;
+        log("Qira: abertura do núcleo não confirmada. Instâncias sem vínculo não serão gerenciadas.");
+        return false;
     }
 
-    /// <summary>
-    /// Encerra o Qira aberto por nós se ele está parado há mais que <paramref name="grace"/>. Não encerra quando: não fomos
-    /// nós que abrimos, alguém está com a vez (barra ou Codex respondendo) ou a janela do aplicativo Lenovo está à vista.
-    /// </summary>
     public static async Task<bool> StopIfIdleAsync(TimeSpan grace, Action<string> log)
     {
-        if (!Owned || DateTime.UtcNow - LastUseUtc() < grace) return false;
-        var turn = await QiraSharedTurn.AcquireAsync(TimeSpan.Zero, CancellationToken.None);
-        if (turn is null) return false;
-        var parts = new List<Process>();
+        if (!QiraSharedTurn.Elapsed(LastUseUtc(), DateTime.UtcNow, grace)) return false;
+        using var turn = await QiraSharedTurn.AcquireAsync(TimeSpan.Zero, CancellationToken.None);
+        if (turn is null || !QiraSharedTurn.Elapsed(LastUseUtc(), DateTime.UtcNow, grace)) return false;
+        return await StopOwnedAsync(log);
+    }
+
+    internal static bool CanManage(IReadOnlyList<bool> verified, bool visible)
+        => !visible && verified.Count > 0 && verified.All(known => known);
+
+    // Sempre com a vez compartilhada. Nunca tenta encerrar os processos que apareceram depois
+    // da conferência. A repetição examina o grupo e as janelas de novo.
+    public static async Task<bool> StopOwnedAsync(Action<string> log)
+    {
+        using var group = OpenGroup();
+        var parts = Parts();
         try
         {
-            if (!Owned || DateTime.UtcNow - LastUseUtc() < grace) return false;
-            parts = Parts();
-            if (parts.Count == 0) return false;
-            if (HasVisibleAppWindow(parts.Where(p => p.ProcessName.Equals("QuantumAI.Hub", StringComparison.OrdinalIgnoreCase)).Select(p => p.Id).ToHashSet()))
+            if (group is null || !CanManage(parts.Select(p => Member(group, p)).ToArray(),
+                    HasVisibleAppWindow(parts.Where(p => p.ProcessName.Equals("QuantumAI.Hub", StringComparison.OrdinalIgnoreCase))
+                        .Select(p => p.Id).ToHashSet())))
             {
-                log("Qira: a janela do aplicativo está aberta; fica ligado enquanto a pessoa o usa");
+                log("Qira: janela em uso ou vínculo de processo não confirmado. Nenhum encerramento solicitado.");
                 return false;
             }
-            long bytes = 0;
-            foreach (var p in parts) { try { bytes += p.WorkingSet64; } catch { } }
-            foreach (var p in parts) { try { p.Kill(); } catch { } }
+            foreach (var p in parts)
+            {
+                try { if (Member(group, p)) p.Kill(); }
+                catch { log($"Qira: encerramento pendente para o processo {p.Id}."); }
+            }
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            var results = await Task.WhenAll(parts.Select(async p =>
+            {
+                try { await p.WaitForExitAsync(deadline.Token); return p.HasExited; }
+                catch { return false; }
+            }));
+            int confirmed = results.Count(done => done);
+            if (confirmed != parts.Count || AnyRunning())
+            {
+                log($"Qira: encerramento parcial ou pendente ({confirmed}/{parts.Count} saídas confirmadas).");
+                return false;
+            }
             try { File.Delete(OwnedFile); } catch { }
-            log($"Qira: encerrado depois do uso ({parts.Count} processos, {bytes / 1048576.0:0} MB liberados)");
+            Interlocked.Exchange(ref _session, null)?.Dispose();
+            log($"Qira: saída confirmada de {confirmed} processos.");
             return true;
         }
-        finally
-        {
-            foreach (var p in parts) p.Dispose();
-            turn.Dispose();
-        }
+        finally { foreach (var p in parts) p.Dispose(); }
     }
 
     /// <summary>Janela principal do aplicativo (grande ou minimizada): as pequenas (barrinha, bolha) a barra já esconde.</summary>
@@ -175,15 +223,16 @@ public static class QiraLifecycle
         bool found = false;
         try
         {
-            EnumWindows((h, _) =>
+            if (!EnumWindows((h, _) =>
             {
                 GetWindowThreadProcessId(h, out uint owner);
-                if (!hubPids.Contains((int)owner) || !IsWindowVisible(h) || !GetWindowRect(h, out var r)) return true;
+                if (!hubPids.Contains((int)owner) || !IsWindowVisible(h)) return true;
+                if (!GetWindowRect(h, out var r)) return false;
                 if (IsAppWindow(r.Right - r.Left, r.Bottom - r.Top, IsIconic(h))) { found = true; return false; }
                 return true;
-            }, IntPtr.Zero);
+            }, IntPtr.Zero)) return true;
         }
-        catch { }
+        catch { return true; }
         return found;
     }
 

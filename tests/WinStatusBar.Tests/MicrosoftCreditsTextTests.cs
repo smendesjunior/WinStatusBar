@@ -24,4 +24,26 @@ public class MicrosoftCreditsTextTests
 
     [Fact]
     public void PageWithoutCreditsIsNull() => Assert.Null(MicrosoftCreditsText.Parse("Entrar\nConta da Microsoft"));
+
+    [Theory]
+    [InlineData("Storage\n25/60 credits")]
+    [InlineData("AI credits\nStorage\n25/60 credits")]
+    [InlineData("AI credit balance\n-2/60 credits")]
+    [InlineData("AI credit balance\n1.5/60 credits")]
+    [InlineData("AI credit balance\n61/60 credits")]
+    [InlineData("AI credit balance\n5/60 credits\n10 used")]
+    [InlineData("AI credit balance\n5/60 credits\n10/60 credits")]
+    [InlineData("AI credit balance\n2/60 credits\nAI credits\n2/60 credits")]
+    [InlineData("AI credit balance\n2147483648/2147483649 credits")]
+    [InlineData("Saldo de crédito de IA\n0/0 créditos")]
+    public void AmbiguousBalanceIsNotPublished(string text) => Assert.Null(MicrosoftCreditsText.Parse(text)?.Remaining);
+
+    [Fact]
+    public void AcceptsEmptyConfirmedBalanceOnlyFromServices()
+    {
+        Assert.Equal(0, MicrosoftCreditsText.Parse("AI credit balance\n0/60 credits\n60 used")?.Remaining);
+        Assert.True(MicrosoftCreditsText.IsSource("https://account.microsoft.com/services/microsoft365/details"));
+        Assert.False(MicrosoftCreditsText.IsSource("https://account.microsoft.com.example.org/services"));
+        Assert.False(MicrosoftCreditsText.IsSource("https://account.microsoft.com/login"));
+    }
 }

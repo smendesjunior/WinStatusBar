@@ -25,6 +25,7 @@ internal static class CopilotWebSession
     private static Window? _window;
     private static WebView2? _web;
     private static bool _interactive;
+    private static long _navigation;
     /// <summary>Sessão da conversa da barra que está na página oculta agora (continuação no mesmo chat).</summary>
     private static string? _activeSession;
 
@@ -83,6 +84,7 @@ internal static class CopilotWebSession
             web.CoreWebView2.Settings.IsPasswordAutosaveEnabled = false;
             web.CoreWebView2.Settings.IsGeneralAutofillEnabled = false;
             web.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var u) && u.Scheme == "https") web.CoreWebView2.Navigate(u.AbsoluteUri); };
+            web.CoreWebView2.NavigationStarting += (_, _) => _navigation++;
             web.CoreWebView2.NavigationCompleted += (_, _) => { if (_interactive) _ = DetectAsync(); };
         }
         if (visible)
@@ -242,9 +244,22 @@ internal static class CopilotWebSession
     }
 
     /// <summary>Seletor de modo do site (o mesmo das IAs no Codex); os modos conhecidos vêm da última verificação.</summary>
-    private static WebModePicker ModePicker(WebView2 web) => new("Microsoft Copilot", async script => await web.CoreWebView2.ExecuteScriptAsync(script),
+    private static WebModePicker ModePicker(WebView2 web)
+    {
+        long generation = _navigation;
+        bool Current() => !_interactive && ReferenceEquals(_web, web) && generation == _navigation;
+        void Abandon()
+        {
+            if (!Current()) return;
+            var window = _window;
+            _window = null; _web = null; _activeSession = null;
+            try { web.Close(); } catch { }
+            try { window?.Close(); } catch { }
+        }
+        return new("Microsoft Copilot", async script => await web.CoreWebView2.ExecuteScriptAsync(script),
         async (method, json) => await web.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json),
-        () => WinStatusBar.Core.Ai.Codex.CodexIntegration.SiteModes("copilot").Select(m => new WebModePicker.Mode(m.Path, m.Description, false)).ToList(), App.Log);
+        () => WinStatusBar.Core.Ai.Codex.CodexIntegration.SiteModes("copilot").Select(m => new WebModePicker.Mode(m.Path, m.Description, false)).ToList(), App.Log, current: Current, abandon: Abandon);
+    }
 
     /// <param name="model">Modo do site escolhido no chat (caminho no menu, ex.: "GPT › GPT-5.6 Sol Think Deeper"); "app" ou vazio: o que estiver no site.</param>
     public static Task<AgentPrompt.Result> RunAsync(string prompt, string? model, AgentPrompt.Options options, Action<string> onText, CancellationToken ct)
@@ -429,7 +444,7 @@ internal static class CopilotWebSession
         }
         catch (OperationCanceledException)
         {
-            try { if (_web?.CoreWebView2 is { } core) await core.ExecuteScriptAsync(StopScript); } catch { }
+            try { if (_web?.CoreWebView2 is { } core) await core.ExecuteScriptAsync(StopScript).AsTask().WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
             return new(text, null, "Interrompido");
         }
         catch (Exception ex) { App.Log("Copilot da barra: " + ex.Message); return new(text, null, "Falha no Copilot da barra: " + ex.Message); }

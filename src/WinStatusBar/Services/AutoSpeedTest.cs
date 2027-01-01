@@ -17,16 +17,14 @@ internal static class AutoSpeedTest
     private static readonly TimeSpan FirstDelay = TimeSpan.FromMinutes(2);
     private static DispatcherQueueTimer? _timer;
     private static SettingsService? _settings;
-    private static CancellationTokenSource? _running;
+    public static SpeedTestCoordinator Coordinator { get; } = new();
     private static DateTimeOffset _next;
 
     public static SpeedTestResult? Last { get; private set; }
     public static DateTimeOffset LastAt { get; private set; }
-    public static bool Running => _running is not null;
+    public static bool Running { get; private set; }
     /// <summary>Motivo do último teste pulado (null quando o último ciclo testou).</summary>
     public static string? Paused { get; private set; }
-    /// <summary>Teste manual em andamento: o automático espera o próximo ciclo.</summary>
-    public static bool ManualRunning { get; set; }
 
     /// <summary>Resultado novo ou mudança de estado, já na thread da interface.</summary>
     public static event Action? Changed;
@@ -35,6 +33,8 @@ internal static class AutoSpeedTest
     {
         if (_timer is not null) return;
         _settings = settings;
+        WinStatusBar.Core.Presence.Changed += away => { if (away) Coordinator.CancelAll(); };
+        settings.Changed += (_, _) => { if (!settings.Current.SpeedTestEnabled) Coordinator.CancelAll(); };
         _next = DateTimeOffset.Now + FirstDelay;
         _timer = dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(30);
@@ -42,36 +42,29 @@ internal static class AutoSpeedTest
         _timer.Start();
     }
 
-    /// <summary>O teste manual tem prioridade: cancela o automático em andamento.</summary>
-    public static void CancelCurrent() => _running?.Cancel();
-
     private static async Task RunAsync()
     {
-        if (_running is not null) return;
         _next = DateTimeOffset.Now + Interval;
-        if (_settings?.Current.SpeedTestEnabled != true || ManualRunning || WinStatusBar.Core.Presence.Away) return;
-        string? limited = await Task.Run(LimitedReason);
-        if (_settings?.Current.SpeedTestEnabled != true || ManualRunning || WinStatusBar.Core.Presence.Away) return;
-        if (limited is not null)
-        {
-            if (Paused != limited) { Paused = limited; Changed?.Invoke(); }
-            return;
-        }
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        _running = cts;
-        Changed?.Invoke();
+        if (_settings?.Current.SpeedTestEnabled != true || WinStatusBar.Core.Presence.Away) return;
+        using var operation = Coordinator.Reserve(manual: false);
+        if (operation is null) return;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
         try
         {
+            string? limited = await Task.Run(LimitedReason).WaitAsync(cts.Token);
+            if (_settings?.Current.SpeedTestEnabled != true || WinStatusBar.Core.Presence.Away || cts.IsCancellationRequested) return;
+            if (limited is not null) { Paused = limited; return; }
+            Running = true;
+            Changed?.Invoke();
             var r = await Task.Run(() => SpeedTest.Light().RunAsync(cts.Token));
-            if (r.DownloadMbps is not null || r.UploadMbps is not null)
-            {
-                Last = r; LastAt = DateTimeOffset.Now; Paused = null;
-                App.Log($"Teste automático de velocidade: D {r.DownloadMbps:0.#} · U {r.UploadMbps:0.#} Mbps · ping {r.LatencyMs:0} ms");
-            }
+            if (cts.IsCancellationRequested || _settings?.Current.SpeedTestEnabled != true || WinStatusBar.Core.Presence.Away) return;
+            Last = r; LastAt = DateTimeOffset.Now; Paused = null;
+            App.Log($"Teste automático de velocidade: {r.Status} · D {r.DownloadMbps:0.#} · U {r.UploadMbps:0.#} Mbps · ping {r.LatencyMs:0} ms");
         }
-        catch (OperationCanceledException) { if (!ManualRunning) _next = DateTimeOffset.Now + TimeSpan.FromMinutes(1); }
+        catch (OperationCanceledException) { if (!operation.Token.IsCancellationRequested) _next = DateTimeOffset.Now + TimeSpan.FromMinutes(1); }
         catch (Exception ex) { App.Log("Teste automático de velocidade: " + ex.Message); }
-        finally { _running = null; Changed?.Invoke(); }
+        finally { Running = false; Changed?.Invoke(); }
     }
 
     /// <summary>Rede em que um teste a cada 10 minutos gastaria o plano de dados (ou sem internet).</summary>

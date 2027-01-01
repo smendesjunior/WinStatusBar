@@ -131,13 +131,12 @@ internal sealed class TintBackdrop : Microsoft.UI.Xaml.Media.SystemBackdrop
 /// <paramref name="FallbackLike"/>: a barra de título está na cor de reserva do material (janela inativa) — material inativo e
 /// cor sólida ficam idênticos, então a barra mantém o modo em que está (sem recriar o fundo).
 /// <paramref name="Luminance"/>: luminância relativa média (0–1) do papel de parede atrás da barra transparente.
-/// <paramref name="Brightness"/>: a mesma luminância por trecho de 64 px (centro em coordenadas de tela): cada parte da barra
-/// escolhe texto e ícones claros ou escuros pelo que está atrás dela.
+/// <paramref name="Wallpaper"/>: cor por trecho de 64 px para medir o contraste com o pincel do tema.
 /// </summary>
 internal sealed record AdaptiveSample(AdaptiveState State, Color? Color, BackdropKind Material, bool Active, bool? WindowDark,
                                       bool Covered, IntPtr Target, RECT Bounds, bool FallbackLike, string Info,
                                       IReadOnlyList<(double Offset, Color Color)>? Stops = null, double? Luminance = null,
-                                      IReadOnlyList<(int X, double Luminance)>? Brightness = null, WindowOwner Owner = default)
+                                      IReadOnlyList<(int X, Color Color)>? Wallpaper = null, WindowOwner Owner = default)
 {
     /// <summary>Descrição para o log (nome do processo): só quando o estado muda, porque custa ~8 ms.</summary>
     public string Describe() => Target == IntPtr.Zero ? "área de trabalho" : TitleBarColorSampler.DescribeWindow(Target, Bounds);
@@ -256,17 +255,18 @@ internal static class TitleBarColorSampler
         var owner = WindowOwner.Read(target);
         int y = target != IntPtr.Zero && tops.Count == 0 ? Math.Max(bounds.Top, work.Top) + 4 : work.Top + 4;
         var row = CaptureRow(work.Left, y, workWidth);
-        if (row is null)
+        if (row is null && (target != IntPtr.Zero || !barTransparent))
             return new(AdaptiveState.Desktop, null, BackdropKind.MicaAlt, false, null, true, IntPtr.Zero, default, false, "captura falhou");
         List<(int Left, int Right)> Skip(int beforeZ) => AdaptiveLogic.CoveredAt(front.Where(f => f.Z < beforeZ).Select(f => (f.R.Left, f.R.Top, f.R.Right, f.R.Bottom)), y);
         // Papel de parede atrás da barra: com a barra transparente, a linha de cima dela (acima das pílulas) é o próprio
         // papel de parede; a linha logo abaixo (sem as janelas da frente) completa onde a de cima não serve.
-        var below = TitleBarColorSampler.BlockMedians(row, workWidth, work.Left, Skip(int.MaxValue));
+        var below = row is null ? [] : TitleBarColorSampler.BlockMedians(row, workWidth, work.Left, Skip(int.MaxValue));
         var behind = barTransparent && CaptureRow(work.Left, monitor.Bounds.Top + 2, workWidth) is { } topRow
             ? TitleBarColorSampler.BlockMedians(topRow, workWidth, work.Left, new()) : new();
-        var brightness = behind.Concat(below).GroupBy(b => b.X)
-            .Select(g => (X: g.Key, Luminance: g.Average(b => AdaptiveLogic.RelativeLuminance(b.Color)))).OrderBy(b => b.X).ToList();
-        double? luminance = brightness.Count > 0 ? brightness.Average(b => b.Luminance) : null;
+        var brightness = AdaptiveLogic.Wallpaper(behind, below);
+        if (row is null && brightness.Count == 0)
+            return new(AdaptiveState.Desktop, null, BackdropKind.MicaAlt, false, null, true, IntPtr.Zero, default, false, "captura falhou");
+        double? luminance = brightness.Count > 0 ? brightness.Average(b => AdaptiveLogic.RelativeLuminance(b.Color)) : null;
 
         // Janela encaixada (Snap) ou duas lado a lado encostadas no topo: a barra não segue nenhuma das barras de título;
         // fica na cor sólida do tema do Windows (pedido de 08/11/2026). Uma janela na metade da tela já basta.
@@ -289,8 +289,8 @@ internal static class TitleBarColorSampler
             topInfo += $" · papel de parede Y={wallY:0.00} ({(barTransparent ? "atrás da barra" : "logo abaixo")})";
         if (target == IntPtr.Zero)
             return windowed == IntPtr.Zero
-                ? new(AdaptiveState.Desktop, null, BackdropKind.MicaAlt, false, null, false, IntPtr.Zero, default, false, topInfo.TrimStart(' ', '·'), Luminance: luminance, Brightness: brightness)
-                : new(AdaptiveState.Windowed, null, BackdropKind.MicaAlt, false, null, false, windowed, windowedBounds, false, topInfo.TrimStart(' ', '·'), Luminance: luminance, Brightness: brightness);
+                ? new(AdaptiveState.Desktop, null, BackdropKind.MicaAlt, false, null, false, IntPtr.Zero, default, false, topInfo.TrimStart(' ', '·'), Luminance: luminance, Wallpaper: brightness)
+                : new(AdaptiveState.Windowed, null, BackdropKind.MicaAlt, false, null, false, windowed, windowedBounds, false, topInfo.TrimStart(' ', '·'), Luminance: luminance, Wallpaper: brightness);
 
         int sliceLeft = Math.Max(bounds.Left, work.Left) + 6, sliceRight = Math.Min(bounds.Right, work.Right) - 6;
         var skip = Skip(targetZ);
@@ -300,7 +300,7 @@ internal static class TitleBarColorSampler
             && mouse.X >= outer.Left + buttons.Left && mouse.X < outer.Left + buttons.Right
             && mouse.Y >= outer.Top + buttons.Top && mouse.Y < outer.Top + buttons.Bottom)
             skip.Add((outer.Left + buttons.Left, outer.Left + buttons.Right));
-        var analysis = Analyze(row, work.Left, sliceLeft, sliceRight, skip);
+        var analysis = Analyze(row!, work.Left, sliceLeft, sliceRight, skip);
         var color = analysis.Color;
         bool covered = analysis.Usable < (sliceRight - sliceLeft) / 3;
         bool active = GetForegroundWindow() == target;

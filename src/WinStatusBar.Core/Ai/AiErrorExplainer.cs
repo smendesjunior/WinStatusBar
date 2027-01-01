@@ -144,6 +144,7 @@ public static class AiErrorExplainer
         "O login do Claude Code não está disponível. Entre novamente na sua conta.",
         "O login do Claude Code expirou. Abra o Claude Code para renovar a sessão.",
         "O Claude limitou as consultas. A próxima tentativa será automática.",
+        "O Claude limitou as consultas. Nova tentativa a partir de {0}.",
         "O Claude não aceitou o login atual. Abra o Claude Code e entre novamente.",
         "O login atual não permite consultar as cotas. Entre pelo Claude Code com sua conta de assinatura.",
         "Consulta de cotas indisponível (HTTP {0}). Nova tentativa automática em 5 minutos.",

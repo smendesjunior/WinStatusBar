@@ -231,7 +231,11 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
         }
         else if (_engine is not null) { _engine.Dispose(); _engine = null; }
 
-        return new GpuSample(adapter, dedicated, shared, util, _adapters);
+        return new GpuSample(adapter, dedicated, shared, util, _adapters)
+        {
+            Engines = EngineTypeUtilization(LastEngineValues ?? [], adapter.LuidKey),
+            ObservedMs = Environment.TickCount64,
+        };
     }
 
     internal static ulong? SumForLuid(List<KeyValuePair<string, double>> values, string luidKey)
@@ -276,10 +280,10 @@ public sealed class GpuMetricsProvider : ISystemMetricsProvider<GpuSample>
             if (l < 0) continue;
             int e = kv.Key.IndexOf("_eng_", l, StringComparison.OrdinalIgnoreCase);
             int t = kv.Key.IndexOf("_engtype_", l, StringComparison.OrdinalIgnoreCase);
-            if (e < 0 || t < 0) continue;
+            if (e < 0) continue;
             int end = kv.Key.IndexOf('_', e + 5);
             string engine = end > 0 ? kv.Key[e..end] : kv.Key[e..];
-            string type = kv.Key[(t + 9)..];
+            string type = t < 0 ? "" : kv.Key[(t + 9)..].Trim();
             var cur = perEngine.GetValueOrDefault(engine, (type, 0));
             perEngine[engine] = (type, cur.Sum + kv.Value);
         }

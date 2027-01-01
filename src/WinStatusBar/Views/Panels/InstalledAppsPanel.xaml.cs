@@ -10,30 +10,43 @@ public sealed partial class InstalledAppsPanel : UserControl
 {
     private InstalledAppRow[] _apps = [];
     private InstalledApplication? _selected;
+    private ApplicationInventory? _inventory;
     private bool _busy;
     public InstalledAppsPanel() => InitializeComponent();
 
-    public async Task RefreshAsync()
+    public async Task RefreshAsync(bool keepOperation = false)
     {
         if (_busy) return;
         _busy = true; RefreshButton.IsEnabled = false;
+        _inventory = null;
+        _selected = null;
+        Confirmation.Visibility = Visibility.Collapsed;
+        if (!keepOperation) Feedback.Text = "";
+        AppsList.ItemsSource = null;
         CountText.Text = "Carregando aplicativos…";
         try
         {
-            _apps = (await Task.Run(InstalledApplications.Read)).Select(a => new InstalledAppRow(a)).ToArray();
+            _inventory = await Task.Run(InstalledApplications.ReadInventory);
+            _apps = _inventory.Apps.Select(a => new InstalledAppRow(a)).ToArray();
             Filter();
         }
-        catch (Exception ex) { Feedback.Text = "Não foi possível carregar os aplicativos."; App.Log(ex.ToString()); }
+        catch (Exception ex)
+        {
+            _inventory = null;
+            _apps = [];
+            CountText.Text = "Não foi possível carregar os aplicativos. Tente atualizar.";
+            App.Log(ex.ToString());
+        }
         finally { _busy = false; RefreshButton.IsEnabled = true; }
     }
     private void Filter()
     {
-        if (Search is null || AppsList is null) return;
+        if (Search is null || AppsList is null || _inventory is null) return;
         string query = Search.Text.Trim();
         var found = _apps.Where(a => a.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase)
             || a.App.Publisher.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
         AppsList.ItemsSource = found;
-        CountText.Text = $"{found.Length} de {_apps.Length} aplicativos";
+        CountText.Text = _inventory.Summary(found.Length);
     }
     // O ListView reutiliza as imagens. Cancela a requisição anterior ao reciclar ou ocultar a linha.
     private void IconLoaded(object sender, RoutedEventArgs e) => _ = LoadIconAsync((Image)sender);
@@ -82,7 +95,7 @@ public sealed partial class InstalledAppsPanel : UserControl
         finally
         {
             _busy = false; AppsList.IsEnabled = true; RefreshButton.IsEnabled = true;
-            await RefreshAsync();
+            await RefreshAsync(keepOperation: true);
         }
     }
 }

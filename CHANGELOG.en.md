@@ -7,6 +7,25 @@ Notable changes in each released version. The format follows [Keep a Changelog](
 
 The build number (UTC date and time) is what the updater compares; the version is for people.
 
+## [2.17.0] - 2027-01-01 · build 20270101190253
+
+### Added
+
+- The Network panel can record up to 100 connection periods over 24 hours. This local history is off by default, excludes network names and addresses, and supports export and deletion.
+- About and support now shows the last installation record, pending steps and a new check of WebView2 availability.
+
+### Fixed
+
+- Qira shutdown checks process ownership, honors cancellation and reports pending exits. File actions preserve completed work in their reports when a selected item disappears or a later check fails.
+- Refreshing the power panel no longer triggers a settings change. Invalid model durations fall back individually. OneDrive backups can resume after temporary failures while protecting newer changes from another computer.
+- Network charts distinguish adapter sets and missing readings. Manual and automatic speed tests coordinate access and count only confirmed uploads. Wi-Fi connection attempts survive reopening the panel.
+- Claude retries respect the service deadline. Gemini and Microsoft credit readings verify their context. CPU, GPU, application, battery and clipboard panels distinguish incomplete readings.
+- Improved tray recovery, shortcuts, contrast, scaling, usage charts and settings search. Setup checks WebView2 before replacing files and verifies removal steps before reporting success.
+
+### Changed
+
+- Updated Windows App SDK to 2.7.2, Win2D to 1.4.0 and the WebView2 SDK to 1.0.4443.33.
+
 ## [2.16.3] - 2026-12-31 · build 20261231122903
 
 ### Fixed

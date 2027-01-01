@@ -16,13 +16,13 @@ internal static class GoogleUsageSession
 {
     private const string UsageUrl = "https://gemini.google.com/usage?hl=pt-BR";
     private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinStatusBar", "GoogleWeb");
-    private static readonly string CacheFile = Path.Combine(Folder, "usage.json");
 
     public sealed record Snapshot(string? Plan, double? CurrentPercent, string? CurrentReset, double? WeeklyPercent, string? WeeklyReset, DateTimeOffset Updated, bool SignedIn, string? Name = null, string? Email = null);
 
-    public static Snapshot? Current { get; private set; } = Read();
+    public static Snapshot? Current { get; private set; }
+    public static event Action? Changed;
 
-    // ---- Chave de API (Google AI Studio): limites por modelo (pedidos por minuto/dia, tokens por minuto), mesma conta Google.
+    // ---- Chave de API (Google AI Studio): limites por modelo (pedidos por minuto/dia, tokens por minuto), projeto exibido pelo AI Studio, sem vínculo presumido com a chave.
     // A página mostra o MÁXIMO de uso por modelo no intervalo escolhido (padrão 28 dias): pede o menor intervalo pela
     // URL e confere qual a página aplicou; se não for de um dia, tenta o próximo endereço na leitura seguinte.
     private static readonly string[] ApiLimitUrls =
@@ -32,14 +32,13 @@ internal static class GoogleUsageSession
         "https://aistudio.google.com/rate-limit?timeRange=last-1-hour",
         "https://aistudio.google.com/rate-limit",
     ];
-    private static readonly string ApiCacheFile = Path.Combine(Folder, "api-usage.json");
     public sealed record ApiSnapshot(string? Tier, List<WinStatusBar.Core.Ai.AiStudioModelLimit> Models, DateTimeOffset Updated, string? Period = null)
     {
         /// <summary>O uso só vale para hoje quando a página indica o dia do calendário.</summary>
         public bool Daily => WinStatusBar.Core.Ai.AiStudioUsage.IsToday(Period);
     }
     /// <summary>Último uso lido da chave de API do Gemini (null enquanto não houver leitura).</summary>
-    public static ApiSnapshot? Api { get; private set; } = ReadApi();
+    public static ApiSnapshot? Api { get; private set; }
     /// <summary>Última tentativa (com ou sem sucesso) e qual endereço da página de limites funcionou.</summary>
     public static DateTimeOffset ApiTried { get; private set; }
     public static string? ApiError { get; private set; }
@@ -70,13 +69,28 @@ internal static class GoogleUsageSession
         }
         catch { return "zera à meia-noite (Pacífico)"; }
     }
-    private static ApiSnapshot? ReadApi() { try { return JsonSerializer.Deserialize<ApiSnapshot>(File.ReadAllText(ApiCacheFile)); } catch { return null; } }
-    public static event Action? Changed;
-    private static Snapshot? Read() { try { return JsonSerializer.Deserialize<Snapshot>(File.ReadAllText(CacheFile)); } catch { return null; } }
+    private static void ClearApi()
+    {
+        Api = null;
+        ApiError = null;
+        _apiUrl = 0;
+    }
+
+    private static void Invalidate()
+    {
+        Current = null;
+        ClearApi();
+        Changed?.Invoke();
+    }
+
     private static void Save(Snapshot s)
     {
+        if (!Core.Ai.GoogleUsageText.SameAccount(Current?.Email, s.Email))
+        {
+            ClearApi();
+            if (s.Email is not null) ApiTried = default;
+        }
         Current = s;
-        try { Directory.CreateDirectory(Folder); File.WriteAllText(CacheFile, JsonSerializer.Serialize(s)); } catch { }
         Changed?.Invoke();
     }
 
@@ -103,7 +117,7 @@ internal static class GoogleUsageSession
         _timer = ui.CreateTimer();
         _timer.Interval = _live > 0 ? TimeSpan.FromSeconds(2) : _interval;
         // Com a tela apagada ou a sessão bloqueada não abre o navegador oculto; ao acender, lê se a última leitura venceu.
-        _timer.Tick += (_, _) => { if (Current?.SignedIn == true && !Core.Presence.Away) Refresh(); };
+        _timer.Tick += (_, _) => { if ((Current?.SignedIn == true || Directory.Exists(Path.Combine(Folder, "Profile"))) && !Core.Presence.Away) Refresh(); };
         Core.Presence.Changed += away =>
         {
             if (!away) _ui?.TryEnqueue(() => { if (Current?.SignedIn == true && DateTimeOffset.Now - Current.Updated >= _interval) Refresh(); });
@@ -200,6 +214,7 @@ internal static class GoogleUsageSession
             {
                 if (_ui is null) return;
                 if (_interactive) { _window?.Activate(); return; }
+                Invalidate();
                 var web = await EnsureAsync(true);
                 web.CoreWebView2.Navigate(UsageUrl);
             });
@@ -226,8 +241,8 @@ internal static class GoogleUsageSession
                 web.CoreWebView2.Stop();
                 web.CoreWebView2.Navigate("about:blank");
                 await web.CoreWebView2.Profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.AllProfile);
-                File.Delete(CacheFile);
-                File.Delete(ApiCacheFile);
+                File.Delete(Path.Combine(Folder, "usage.json"));
+                File.Delete(Path.Combine(Folder, "api-usage.json"));
                 Api = null; ApiError = null; ApiTried = default; _apiUrl = 0;
                 Current = null;
                 Changed?.Invoke();
@@ -239,6 +254,26 @@ internal static class GoogleUsageSession
     /// <summary>Lê a página em segundo plano (sem ativar janelas); não faz nada com a janela de login aberta.</summary>
     public static void Refresh() => _ui?.TryEnqueue(async () => await Browser.RefreshAsync(ReadAsync));
 
+    private sealed record Page(string Url, string Text, string[] Labels);
+
+    // O texto e as identidades visíveis pertencem à mesma execução no mesmo documento.
+    private static async Task<Page?> ReadPageAsync(WebView2 web, CancellationToken ct)
+    {
+        string raw = await web.CoreWebView2.ExecuteScriptAsync("""
+            ['https://gemini.google.com', 'https://aistudio.google.com'].includes(location.origin) ? ({ Url: location.href, Text: document.body?.innerText || '',
+               Labels: [...document.querySelectorAll('a[aria-label],button[aria-label]')]
+                .filter(e => e.getClientRects().length).map(e => e.getAttribute('aria-label'))
+                .filter(s => /^(Conta do Google|Google Account)\s*:/i.test(s.trim())) }) : null
+            """).AsTask().WaitAsync(TimeSpan.FromSeconds(8), ct);
+        ct.ThrowIfCancellationRequested();
+        var page = JsonSerializer.Deserialize<Page>(raw);
+        return page?.Url == web.CoreWebView2.Source ? page : null;
+    }
+
+    private static bool Matches(Page? page, string host, string path)
+        => Uri.TryCreate(page?.Url, UriKind.Absolute, out var u) && u.Scheme == "https" && u.Host == host
+            && u.IsDefaultPort && u.AbsolutePath.TrimEnd('/') == path;
+
     private static async Task ReadAsync(CancellationToken ct)
     {
         if (_busy || _interactive || _ui is null) return;
@@ -248,44 +283,29 @@ internal static class GoogleUsageSession
             var web = await EnsureAsync(false);
             ct.ThrowIfCancellationRequested();
             web.CoreWebView2.Navigate(UsageUrl);
-            string text = "";
+            Snapshot? parsed = null;
             for (int i = 0; i < 60; i++)
             {
                 await Task.Delay(500, ct);
-                string raw = await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''");
-                ct.ThrowIfCancellationRequested();
-                text = JsonSerializer.Deserialize<string>(raw) ?? "";
-                if (Regex.IsMatch(text, @"(Quantidade usada|Amount used)\s*:?\s*\d", RegexOptions.IgnoreCase)) break;
-                if (web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase) && i > 10) break;
+                var page = await ReadPageAsync(web, ct);
+                if (Matches(page, "gemini.google.com", "/usage") && Parse(page!.Text) is { } snapshot)
+                {
+                    var identity = Core.Ai.GoogleUsageText.Identity(page.Labels);
+                    parsed = snapshot with { Email = identity.Email, Name = identity.Name };
+                    break;
+                }
+                if (Uri.TryCreate(web.CoreWebView2.Source, UriKind.Absolute, out var url) && url.Host == "accounts.google.com" && i > 10) break;
             }
             ct.ThrowIfCancellationRequested();
-            var parsed = Parse(text);
-            if (parsed is not null)
-            {
-                // Conta: o botão de perfil do Google traz "Conta do Google: Nome (email)" no rótulo acessível.
-                string label = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync(
-                    "(() => { const e = [...document.querySelectorAll('a[aria-label],button[aria-label]')].find(x => /@/.test(x.getAttribute('aria-label'))); return e ? e.getAttribute('aria-label') : ''; })()")) ?? "";
-                ct.ThrowIfCancellationRequested();
-                var email = Regex.Match(label, @"[\w.+-]+@[\w-]+\.[\w.-]+");
-                var name = Regex.Match(label, @":\s*([^(\r\n]+?)\s*\(");
-                parsed = parsed with { Email = email.Success ? email.Value : Current?.Email, Name = name.Success ? name.Groups[1].Value.Trim() : Current?.Name };
-            }
-            if (parsed is null)
-            {
-                // Diagnóstico local: endereço e início do texto da página, para ajustar a leitura.
-                try { File.WriteAllText(Path.Combine(Folder, "diagnostico-cotas.txt"), web.CoreWebView2.Source + "\n\n" + (text.Length > 3000 ? text[..3000] : text)); } catch { }
-                App.Log("Cotas do Gemini: página sem os números esperados (" + new Uri(web.CoreWebView2.Source).Host + ").");
-            }
-            if (parsed is not null) Save(parsed);
-            else if (web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase))
-                Save(new(null, null, null, null, null, DateTimeOffset.Now, false));
+            if (parsed is null) { Invalidate(); return; }
+            Save(parsed);
             // Limites da chave de API: no máximo 1 leitura por minuto com o menu aberto (que relê o plano a cada 2 s) e
             // 1 a cada 5 min em segundo plano, para a leitura do plano a cada minuto não dobrar as páginas abertas.
             if (parsed is not null && ApiKeyStore.Get(AdditionalAiAccounts.Gemini.Resource) is not null && DateTimeOffset.Now - ApiTried > (_live > 0 ? TimeSpan.FromSeconds(60) : TimeSpan.FromMinutes(5)))
                 await ReadApiAsync(web, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) { App.Log("Cotas do Gemini: " + ex.Message); }
+        catch (Exception ex) { Invalidate(); App.Log("Cotas do Gemini: " + ex.GetType().Name); }
         finally { _busy = false; CloseIfIdle(); }
     }
 
@@ -296,21 +316,27 @@ internal static class GoogleUsageSession
         ApiTried = DateTimeOffset.Now;
         string url = ApiLimitUrls[_apiUrl % ApiLimitUrls.Length];
         web.CoreWebView2.Navigate(url);
-        string text = "";
+        Page? page = null;
         for (int i = 0; i < 50; i++)
         {
             await Task.Delay(500, ct);
-            text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText : ''")) ?? "";
-            ct.ThrowIfCancellationRequested();
-            if (i > 6 && WinStatusBar.Core.Ai.AiStudioUsageText.Parse(text) is { Models.Count: > 0 }) { await Task.Delay(800, ct); text = JsonSerializer.Deserialize<string>(await web.CoreWebView2.ExecuteScriptAsync("document.body.innerText")) ?? text; break; }
-            if (web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase) && i > 10) break;
+            page = await ReadPageAsync(web, ct);
+            if (i > 6 && Matches(page, "aistudio.google.com", "/rate-limit")
+                && Core.Ai.AiStudioUsageText.Parse(page!.Text) is { Models.Count: > 0 })
+            {
+                await Task.Delay(800, ct);
+                page = await ReadPageAsync(web, ct);
+                break;
+            }
         }
         ct.ThrowIfCancellationRequested();
-        // Diagnóstico local (endereço e início do texto), para ajustar a leitura se o Google mudar a página.
-        try { File.WriteAllText(Path.Combine(Folder, "diagnostico-aistudio.txt"), web.CoreWebView2.Source + "\n\n" + (text.Length > 6000 ? text[..6000] : text)); } catch { }
-        var parsed = WinStatusBar.Core.Ai.AiStudioUsageText.Parse(text);
+        var parsed = Matches(page, "aistudio.google.com", "/rate-limit") ? Core.Ai.AiStudioUsageText.Parse(page!.Text) : null;
+        if (page is not null && Core.Ai.GoogleUsageText.Identity(page.Labels).Email is { } email
+            && Current?.Email is { } account && !Core.Ai.GoogleUsageText.SameAccount(account, email))
+            parsed = null;
         if (parsed is null)
         {
+            Api = null;
             _apiUrl++; // tenta o outro endereço da página de limites na próxima leitura
             ApiError = web.CoreWebView2.Source.Contains("accounts.google.com", StringComparison.OrdinalIgnoreCase)
                 ? "O AI Studio pediu login (entre na conta Google em Configurações › IAs e contas › Gemini)." : "Página de limites do AI Studio sem a tabela esperada.";
@@ -323,7 +349,6 @@ internal static class GoogleUsageSession
         // Intervalo não diário: na próxima leitura tenta outro endereço (até achar um que a página aceite como 1 dia).
         if (!WinStatusBar.Core.Ai.AiStudioUsage.IsDaily(Api.Period) && _apiUrl % ApiLimitUrls.Length < ApiLimitUrls.Length - 1) { _apiUrl++; ApiTried = default; }
         App.Log($"Cotas da API do Gemini: {parsed.Models.Count} modelo(s), intervalo {parsed.Period ?? "?"} ({new Uri(web.CoreWebView2.Source).PathAndQuery}).");
-        try { File.WriteAllText(ApiCacheFile, JsonSerializer.Serialize(Api)); } catch { }
         Changed?.Invoke();
     }
 

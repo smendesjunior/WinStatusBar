@@ -320,7 +320,51 @@ public sealed class SettingsService
 
     /// <summary>A gravação local pode ter sucesso mesmo quando a cópia de segurança falhou ou divergiu.</summary>
     public string? CloudBackupIssue { get; private set; }
-    private string? _cloudBase;
+    private string? _cloudBase, _cloudTarget;
+    private static string BaseFile => SettingsPath + ".cloud-base";
+    private static string TargetId(string path) => Digest(Path.GetFullPath(path).ToUpperInvariant());
+
+    // O JSON local pode já conter edições não sincronizadas ou ter perdido campos específicos de outro PC.
+    // Guarda apenas as duas impressões digitais no PC, fora das preferências transferíveis.
+    private void ConfirmCloudBase(string cloud, string json)
+    {
+        _cloudTarget = TargetId(cloud);
+        _cloudBase = Digest(json);
+        string tmp = BaseFile + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(System.Text.Encoding.ASCII.GetBytes(_cloudTarget + ":" + _cloudBase));
+                stream.Flush(flushToDisk: true);
+            }
+            MoveWithRetry(tmp, BaseFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            CloudBackupIssue = "Não foi possível registrar neste PC a última cópia confirmada do OneDrive.";
+        }
+    }
+
+    private void LoadCloudBase(string local)
+    {
+        _cloudTarget = _cloudBase = null;
+        try
+        {
+            if (File.ReadAllText(BaseFile).Split(':') is [{ Length: 64 } target, { Length: 64 } hash])
+                (_cloudTarget, _cloudBase) = (target, hash);
+        }
+        catch (FileNotFoundException)
+        {
+            // Migração de versões antigas: só aceite a base antiga se o arquivo comum ainda for idêntico.
+            if (Current.SyncSettings && CloudSettingsPath is { } cloud)
+                (_cloudTarget, _cloudBase) = (TargetId(cloud), Digest(local));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            CloudBackupIssue = "Não foi possível conferir a última cópia do OneDrive.";
+        }
+    }
     private static string Digest(string json) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json)));
 
@@ -397,7 +441,7 @@ public sealed class SettingsService
         else
         {
             Current = loaded;
-            _cloudBase = Digest(text!);
+            LoadCloudBase(text!);
             _diskGood = true;
             Current.Normalize();
         }
@@ -559,7 +603,7 @@ public sealed class SettingsService
             {
                 restored.NetworkInterface = null;
                 restored.GpuAdapter = null;
-                return SaveCore(restored, late ? WriteMode.LateRestore : WriteMode.Restore, original);
+                return SaveCore(restored, late ? WriteMode.LateRestore : WriteMode.Restore, original, restoredPath: cloud);
             }
         }
         if (late) SaveCore(null, WriteMode.FinishWait, original: original);
@@ -579,7 +623,7 @@ public sealed class SettingsService
         SaveCore(null, WriteMode.Normal, revision: revision, change: change);
 
     private bool SaveCore(AppSettings? settings, WriteMode mode, string? original = null,
-        int? revision = null, Action<AppSettings>? change = null)
+        int? revision = null, Action<AppSettings>? change = null, string? restoredPath = null)
     {
         lock (SaveGate)
         {
@@ -619,8 +663,8 @@ public sealed class SettingsService
             if (fromCloud)
             {
                 RestoredFromCloud = true;
-                _cloudBase = Digest(original!);
                 CloudBackupIssue = null;
+                ConfirmCloudBase(restoredPath!, original!);
                 Interlocked.Increment(ref _restoreRevision);
                 _pendingUntil = null;
                 _recoveredWithDefaults = false;
@@ -706,7 +750,7 @@ public sealed class SettingsService
                 else if (!createOnly && File.Exists(cloud))
                 {
                     string current = File.ReadAllText(cloud);
-                    if (current != json && Digest(current) != _cloudBase)
+                    if (current != json && (TargetId(cloud) != _cloudTarget || Digest(current) != _cloudBase))
                     {
                         CloudBackupIssue = "O arquivo comum do OneDrive mudou. A cópia deste PC foi salva separadamente em WinStatusBar\\Preferencias.";
                         return false;
@@ -716,7 +760,7 @@ public sealed class SettingsService
                 else File.Move(tmp, cloud);
             }
             finally { if (File.Exists(tmp)) File.Delete(tmp); }
-            _cloudBase = Digest(json);
+            ConfirmCloudBase(cloud, json);
             _recoveredWithDefaults = false;
             return true;
         }

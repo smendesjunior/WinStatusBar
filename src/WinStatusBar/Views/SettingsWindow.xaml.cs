@@ -35,6 +35,8 @@ public sealed partial class SettingsWindow : Window
     private IReadOnlyList<NetworkInterfaceInfo> _listedNetworks = [];
     private bool _persistentSensorEnabled;
     private ModuleOption? _draggedModule;
+    private string? _moduleDragId;
+    private UIElement? _moduleHandle;
     private Border? _insertionMarker;
     private const string ModuleDragFormat = "WinStatusBar.ModuleKey";
 
@@ -200,6 +202,7 @@ public sealed partial class SettingsWindow : Window
         Select(BackdropBox, s.Backdrop.ToString());
         TintSlider.Value = s.TintOpacity * 100;
         ScaleSlider.Value = s.Scale * 100;
+        ClearModuleDrag();
         ModulesList.ItemsSource = _modules;
         _modules.Clear();
         foreach (var key in s.ModuleOrder)
@@ -350,8 +353,9 @@ public sealed partial class SettingsWindow : Window
             lines.Add($"Gemini: atual {(g.CurrentPercent is { } c ? $"{Math.Round(100 - c):0} %" : "—")} · semana {(g.WeeklyPercent is { } wk ? $"{Math.Round(100 - wk):0} %" : "—")} · lido às {g.Updated.LocalDateTime:HH:mm}");
         if (AntigravityQuotaSession.Fresh is { } ag)
             lines.Add(Core.Ai.Antigravity.AntigravityQuota.MenuText(ag, remaining: true) + $" · lido às {ag.Updated.LocalDateTime:HH:mm}");
-        if (MicrosoftCreditsSession.Current is { SignedIn: true, Total: > 0 } m)
+        if (MicrosoftCreditsSession.Current is { } m && MicrosoftCreditsSession.Fresh(m))
             lines.Add($"Copilot: {m.Remaining} de {m.Total} créditos · lido às {m.Updated.LocalDateTime:HH:mm}");
+        else if (CopilotWebSession.SignedIn) lines.Add(global::WinStatusBar.Core.LocalizedText.T("Copilot: saldo indisponível."));
         if (WinStatusBar.Core.Ai.QiraBridge.CurrentQuota is { Limit: > 0 } qira)
             lines.Add($"Qira: {qira.Limit - qira.Used} de {qira.Limit} créditos · lido às {qira.Updated.LocalDateTime:HH:mm}");
         lines.Add(minutes <= 0 ? "No modo Tempo real, Codex e Claude atualizam a cada resposta, Antigravity e Gemini a cada minuto e Copilot e Qira a cada 5 min."
@@ -530,22 +534,24 @@ public sealed partial class SettingsWindow : Window
     private void OnChanged(object sender, SelectionChangedEventArgs e) => Save(sender);
     private void OnSliderChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e) => QueueSave(sender);
     private void OnNumberChanged(NumberBox sender, NumberBoxValueChangedEventArgs args) => QueueSave(sender);
-    private void OnModulesReordered(ListViewBase sender, DragItemsCompletedEventArgs args) { Save(ModulesList); }
     private void OnLocalProcessesChanged(object sender, TextChangedEventArgs args) => QueueSave(sender);
 
     private void OnModuleDragStarting(UIElement sender, DragStartingEventArgs e)
     {
+        ClearModuleDrag();
         string? key = (sender as FrameworkElement)?.Tag as string;
         _draggedModule = _modules.FirstOrDefault(m => m.Key == key);
         if (_draggedModule is null) { e.Cancel = true; return; }
-        e.Data.SetData(ModuleDragFormat, _draggedModule.Key);
+        _moduleHandle = sender;
+        _moduleDragId = ModuleDragFormat + "." + Guid.NewGuid().ToString("N");
+        e.Data.SetData(_moduleDragId, _draggedModule.Key);
         e.Data.Properties.Title = _draggedModule.Title;
         e.Data.RequestedOperation = DataPackageOperation.Move;
     }
 
     private void OnModuleDragOver(object sender, DragEventArgs e)
     {
-        if (_draggedModule is null || !e.DataView.Contains(ModuleDragFormat)) return;
+        if (_draggedModule is null || _moduleDragId is null || !e.DataView.Contains(_moduleDragId)) return;
         e.AcceptedOperation = DataPackageOperation.Move;
         e.DragUIOverride.Caption = global::WinStatusBar.Services.Localization.T("Mover para esta posição");
         e.Handled = true;
@@ -559,16 +565,18 @@ public sealed partial class SettingsWindow : Window
 
     private void OnModuleDragLeave(object sender, DragEventArgs e)
     {
+        if (_moduleDragId is null || !e.DataView.Contains(_moduleDragId)) return;
         ((Grid)sender).Children.OfType<Border>().First().Visibility = Visibility.Collapsed;
     }
 
     private void OnModuleDrop(object sender, DragEventArgs e)
     {
-        if (_draggedModule is null || !e.DataView.Contains(ModuleDragFormat)) return;
+        if (_draggedModule is null || _moduleDragId is null || !e.DataView.Contains(_moduleDragId)) return;
         var row = (Grid)sender;
         var target = _modules.FirstOrDefault(m => m.Key == row.Tag as string);
         if (target is null) return;
         int from = _modules.IndexOf(_draggedModule);
+        if (from < 0 || _displayedRevision != _app.Settings.RestoreRevision) { ClearModuleDrag(); return; }
         int destination = _modules.IndexOf(target) + (e.GetPosition(row).Y >= row.ActualHeight / 2 ? 1 : 0);
         if (from < destination) destination--;
         if (from != destination) { _modules.Move(from, destination); Save(ModulesList); }
@@ -582,14 +590,25 @@ public sealed partial class SettingsWindow : Window
         if (_insertionMarker is not null) _insertionMarker.Visibility = Visibility.Collapsed;
         _insertionMarker = null;
         _draggedModule = null;
+        _moduleDragId = null;
+        _moduleHandle = null;
     }
-    private void OnModuleDragCompleted(UIElement sender, DropCompletedEventArgs e) => ClearModuleDrag();
+    private void OnModuleDragCompleted(UIElement sender, DropCompletedEventArgs e)
+    {
+        if (ReferenceEquals(sender, _moduleHandle)) ClearModuleDrag();
+    }
 
     private void OnRootSizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (SettingsSearch is not null)
         {
-            SettingsSearch.Width = Math.Clamp(e.NewSize.Width - 390, 214, 384);
+            var layout = SettingsSearchLayout.Measure(e.NewSize.Width, e.NewSize.Height);
+            CaptionSpace.Width = new GridLength(layout.Caption);
+            Grid.SetRow(SettingsSearch, layout.Below ? 1 : 0);
+            Grid.SetColumn(SettingsSearch, layout.Below ? 0 : 1);
+            Grid.SetColumnSpan(SettingsSearch, layout.Below ? 3 : 1);
+            SettingsSearch.Margin = layout.Below ? new Thickness(8, 0, 8, 6) : new Thickness(0);
+            SettingsSearch.Width = layout.Width;
             SettingsSearch.PlaceholderText = Localization.T("Pesquisar configurações") + (SettingsSearch.Width >= 320 ? "  ·  Ctrl+F" : "");
         }
         if (Nav is null) return;

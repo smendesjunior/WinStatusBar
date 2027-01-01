@@ -49,10 +49,33 @@ public sealed record GpuAdapterInfo(string Name, uint VendorId, long Luid, ulong
 
 public sealed record GpuSample(GpuAdapterInfo? Adapter, ulong? DedicatedUsedBytes, ulong? SharedUsedBytes, double? UtilizationPercent, IReadOnlyList<GpuAdapterInfo> Adapters)
 {
+    public IReadOnlyDictionary<string, double>? Engines { get; init; }
+    public long ObservedMs { get; init; }
+
+    public string? DominantOutside(IEnumerable<string> displayed, long nowMs, long maxAgeMs)
+    {
+        if (Adapter is null || Engines is null || UtilizationPercent is not > 0 ||
+            nowMs < ObservedMs || nowMs - ObservedMs > maxAgeMs ||
+            Engines.Values.Any(value => value > UtilizationPercent)) return null;
+        var dominant = Engines.Where(p => p.Value == UtilizationPercent).Select(p => p.Key)
+            .Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (dominant.Intersect(displayed, StringComparer.OrdinalIgnoreCase).Any()) return null;
+        return dominant.FirstOrDefault();
+    }
+
     public double? DedicatedPercent => Adapter is null || DedicatedUsedBytes is null || Adapter.DedicatedVideoMemory == 0
         ? null : DedicatedUsedBytes.Value * 100.0 / Adapter.DedicatedVideoMemory;
 }
 
 public sealed record NetworkInterfaceInfo(ulong Luid, string Alias, string Description, uint Type, bool IsHardware, bool IsUp, bool IsFilter = false, bool ConnectorPresent = true);
 
-public sealed record NetworkSample(double? UploadBytesPerSec, double? DownloadBytesPerSec, IReadOnlyList<string> ActiveInterfaces, IReadOnlyList<NetworkInterfaceInfo> AllInterfaces);
+public sealed record NetworkSample(double? UploadBytesPerSec, double? DownloadBytesPerSec, IReadOnlyList<string> ActiveInterfaces, IReadOnlyList<NetworkInterfaceInfo> AllInterfaces)
+{
+    public string? RequestedInterface { get; init; }
+    public IReadOnlyList<NetworkInterfaceInfo> Measured { get; init; } = [];
+    public bool Manual => !string.IsNullOrWhiteSpace(RequestedInterface)
+        && ActiveInterfaces.Contains(RequestedInterface, StringComparer.OrdinalIgnoreCase);
+    public bool Fallback => !string.IsNullOrWhiteSpace(RequestedInterface) && !Manual;
+    public NetworkInterfaceInfo? Highlight => Measured.OrderByDescending(n => n.Type == 71)
+        .ThenByDescending(n => n.Type == 6).ThenBy(n => n.Luid).FirstOrDefault();
+}

@@ -392,27 +392,31 @@ public sealed partial class BarWindow
     {
         AgentModule.RequestedTheme = appTheme;
         CommandHost.RequestedTheme = appTheme;
-        if (sample.Brightness is not { Count: > 0 } blocks || Root.XamlRoot is null || !GetWindowRect(_hwnd, out var win)) return;
+        void Fallback()
+        {
+            foreach (var el in ContrastRegions()) if (el.RequestedTheme != ElementTheme.Default) el.RequestedTheme = ElementTheme.Default;
+        }
+        if (sample.Wallpaper is not { Count: > 0 } blocks || Root.XamlRoot is null || !GetWindowRect(_hwnd, out var win)) { Fallback(); return; }
         // Uma cor só para a barra inteira (pedido de 16/11/2026): mede o papel de parede sob cada parte com texto e escolhe
         // branco ou preto pelo maior contraste no PIOR ponto. Folga de 15% para manter a cor atual e não piscar.
         double scale = Root.XamlRoot.RasterizationScale;
         var regions = ContrastRegions().Where(e => e.Visibility == Visibility.Visible && e.ActualWidth > 0).ToList();
-        var under = new List<double>();
+        var under = new HashSet<Color>();
         foreach (var el in regions)
         {
             var t = el.TransformToVisual(Root);
             var a = t.TransformPoint(new Windows.Foundation.Point(0, 0));
             var b = t.TransformPoint(new Windows.Foundation.Point(el.ActualWidth, 0));
             int left = win.Left + (int)(a.X * scale), right = win.Left + (int)(b.X * scale);
-            under.AddRange(blocks.Where(k => k.X >= left - 32 && k.X <= right + 32).Select(k => k.Luminance));
+            foreach (var block in blocks)
+                if (block.X > left - 32 && block.X < right + 32) under.Add(block.Color);
         }
-        if (under.Count == 0) return;
-        double worstForWhite = under.Min(l => 1.05 / (l + .05)), worstForBlack = under.Min(l => (l + .05) / .05);
+        if (under.Count == 0) { Fallback(); return; }
         bool currentDarkText = regions.FirstOrDefault()?.RequestedTheme switch
         { ElementTheme.Light => true, ElementTheme.Dark => false, _ => global == ElementTheme.Light };
-        bool darkText = currentDarkText
-            ? worstForBlack * 1.15 >= worstForWhite
-            : worstForBlack > worstForWhite * 1.15;
+        var dark = (ThemeBrushes.ForTheme("TextFillColorPrimaryBrush", ElementTheme.Light) as SolidColorBrush)?.Color;
+        var light = (ThemeBrushes.ForTheme("TextFillColorPrimaryBrush", ElementTheme.Dark) as SolidColorBrush)?.Color;
+        bool darkText = AdaptiveLogic.UseDarkText(under, dark, light, currentDarkText);
         var theme = darkText ? ElementTheme.Light : ElementTheme.Dark;
         foreach (var el in regions) if (el.RequestedTheme != theme) el.RequestedTheme = theme;
     }

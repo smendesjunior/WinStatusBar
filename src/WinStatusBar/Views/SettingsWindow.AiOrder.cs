@@ -62,6 +62,23 @@ public sealed partial class SettingsWindow
     /// </summary>
     private void BuildAiOrder(StackPanel host)
     {
+        // O ListView pode completar o reordenamento nativo depois da restauração.
+        // A coleção antiga fica ligada somente ao controle antigo.
+        var section = new StackPanel();
+        host.Children.Add(section);
+        int generation = 0;
+        void Reload()
+        {
+            int version = ++generation;
+            section.Children.Clear();
+            RenderAiOrder(section, () => version == generation && _displayedRevision == _app.Settings.RestoreRevision);
+        }
+        Reload();
+        _restoreControls.Add(Reload);
+    }
+
+    private void RenderAiOrder(StackPanel host, Func<bool> current)
+    {
         var names = new Dictionary<string, (string Name, string Logo, string Detail)>
         {
             ["codex"] = ("Codex", "chatgpt-estatico.svg", "Cotas da assinatura conforme o plano"),
@@ -82,7 +99,7 @@ public sealed partial class SettingsWindow
             if (key == "claude") _ = SetClaudeIconAsync(item);
             item.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName != nameof(AiOrderItem.QuotaOn)) return;
+                if (!current() || e.PropertyName != nameof(AiOrderItem.QuotaOn)) return;
                 Commit(s =>
                 {
                     s.BarQuotaServices.Remove(item.Key);
@@ -91,19 +108,6 @@ public sealed partial class SettingsWindow
             };
             items.Add(item);
         }
-        _restoreControls.Add(() =>
-        {
-            var rows = items.ToDictionary(item => item.Key);
-            int index = 0;
-            foreach (var key in S.AiOrder)
-            {
-                if (!rows.TryGetValue(key, out var item)) continue;
-                item.QuotaOn = S.BarQuotaServices.Contains(key);
-                int before = items.IndexOf(item);
-                if (before != index) items.Move(before, index);
-                index++;
-            }
-        });
         // Legendas padrão nos interruptores ("Ativado"/"Desativado"), com o cabeçalho "Cota na barra" acima da coluna.
         string template = AiOrderTemplate
             .Replace("{on}", System.Security.SecurityElement.Escape(Localization.T("Ativado")))
@@ -123,18 +127,23 @@ public sealed partial class SettingsWindow
         };
         void SaveOrder()
         {
+            if (!current()) return;
             var order = items.Select(i => i.Key).Concat(AppSettings.DefaultAiOrder).Distinct().ToList();
             if (!S.AiOrder.SequenceEqual(order)) Commit(s => s.AiOrder = order);
             for (int i = 0; i < items.Count; i++)
                 if (list.ContainerFromIndex(i) is ListViewItem row) AutomationProperties.SetPositionInSet(row, i + 1);
         }
         AiOrderItem[]? beforeDrag = null;
-        list.DragItemsStarting += (_, _) => beforeDrag = items.ToArray();
+        list.DragItemsStarting += (_, e) =>
+        {
+            if (beforeDrag is not null || !current()) { e.Cancel = true; return; }
+            beforeDrag = items.ToArray();
+        };
         list.DragItemsCompleted += (_, e) =>
         {
             var before = beforeDrag;
             beforeDrag = null;
-            if (before is null || before.SequenceEqual(items)) return;
+            if (!current() || before is null || before.SequenceEqual(items)) return;
             if (e.DropResult == DataPackageOperation.Move) { SaveOrder(); return; }
             // Cancelar um arraste não persiste uma ordem provisória.
             for (int i = 0; i < before.Length; i++)
@@ -146,7 +155,7 @@ public sealed partial class SettingsWindow
         void Move(AiOrderItem item, int delta)
         {
             int from = items.IndexOf(item), to = from + delta;
-            if (beforeDrag is not null || from < 0 || to < 0 || to >= items.Count) return;
+            if (!current() || beforeDrag is not null || from < 0 || to < 0 || to >= items.Count) return;
             items.Move(from, to);
             SaveOrder();
             list.ScrollIntoView(item);

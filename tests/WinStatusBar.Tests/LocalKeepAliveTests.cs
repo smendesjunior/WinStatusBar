@@ -7,6 +7,20 @@ namespace WinStatusBar.Tests;
 public class LocalKeepAliveTests
 {
     [Theory]
+    [InlineData("NaN")]
+    [InlineData("-Infinity")]
+    [InlineData("922337203686")]
+    [InlineData("256204778h49m")]
+    [InlineData("-9999999999999999ms")]
+    [InlineData("123456789012345678901234567890s")]
+    [InlineData("9999999999999999999999999999x")]
+    public void RejectsInvalidOrOverflowingDurations(string text)
+    {
+        Assert.Equal(LocalKeepAlive.Default, LocalKeepAlive.Parse(text));
+        Assert.Equal("5m", LocalKeepAlive.Normalize(text));
+    }
+
+    [Theory]
     [InlineData("5m", 300.0)]
     [InlineData("30s", 30.0)]
     [InlineData("1h", 3600.0)]

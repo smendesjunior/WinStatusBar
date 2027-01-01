@@ -21,6 +21,7 @@ internal static class Program
     private const string AppName = "WinStatusBar";
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\WinStatusBar";
     private static readonly StringBuilder Log = new();
+    private static readonly SetupReceipt Receipt = new() { Version = typeof(Program).Assembly.GetName().Version!.ToString(3) };
     /// <summary>Os arquivos novos já substituíram os antigos (uma falha depois disso não deixa "nada alterado").</summary>
     private static bool _filesReplaced;
 
@@ -49,20 +50,6 @@ internal static class Program
         {
             if (uninstall)
             {
-                // O desinstalador fica dentro da pasta de instalação: copia-se para %TEMP% para poder apagá-la.
-                string self = Environment.ProcessPath!;
-                if (string.Equals(Path.GetDirectoryName(self), InstallDir, StringComparison.OrdinalIgnoreCase) && !args.Contains("/fromtemp"))
-                {
-                    string temp = Path.Combine(Path.GetTempPath(), $"WinStatusBar.Uninstall.{Guid.NewGuid():N}.exe");
-                    File.Copy(self, temp, true);
-                    var psi = new ProcessStartInfo(temp) { UseShellExecute = false };
-                    foreach (var a in args) psi.ArgumentList.Add(a);
-                    psi.ArgumentList.Add("/fromtemp");
-                    setupMutex.ReleaseMutex();
-                    ownsMutex = false;
-                    Process.Start(psi);
-                    return 0;
-                }
                 if (!quiet && !Confirm("Remover o WinStatusBar?\n\nA barra será fechada, a área da tela será liberada e as integrações adicionadas ao Claude Code serão removidas (as configurações originais do Codex e do Claude são preservadas).")) return 1;
                 Uninstall(keepData);
                 if (!quiet) Info("WinStatusBar removido.\n\n" + Log);
@@ -78,6 +65,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
+            Receipt.Failed = true;
             Log.AppendLine("ERRO: " + ex.Message);
             if (!quiet) Error("Falha: " + ex.Message + "\n\n" + Log);
             code = 2;
@@ -98,9 +86,10 @@ internal static class Program
         int result = 1;
         using var wizard = new SetupWizard(version, installed, step =>
         {
-            try { Install(updateOnly: false, launch: false, step); result = 0; }
+            try { Install(updateOnly: false, launch: false, step); result = 0; return Receipt.Partial; }
             catch (Exception ex)
             {
+                Receipt.Failed = true;
                 // O registro guarda o erro técnico; a etapa 3 mostra o motivo em português simples.
                 Log.AppendLine("ERRO: " + ex.GetType().Name + ": " + ex.Message);
                 result = 2;
@@ -110,7 +99,16 @@ internal static class Program
         }, Path.Combine(DataDir, "setup.log"));
         System.Windows.Forms.Application.Run(wizard);
         if (result == 0 && wizard.LaunchRequested)
-            try { Process.Start(new ProcessStartInfo(AppExe) { UseShellExecute = true, WorkingDirectory = InstallDir }); } catch { }
+        {
+            try { StartApp(); }
+            catch (Exception ex)
+            {
+                Log.AppendLine("Falha ao solicitar abertura: " + ex.Message);
+                Error("Instalação concluída. Não foi possível abrir a barra. Tente pelo menu Iniciar.");
+                result = 2;
+            }
+            finally { WriteLog("install"); }
+        }
         return result;
     }
 
@@ -130,6 +128,10 @@ internal static class Program
     {
         using var payload = typeof(Program).Assembly.GetManifestResourceStream("payload.zip")
                            ?? throw new InvalidOperationException("Pacote do aplicativo ausente no instalador.");
+        // Se o requisito não puder ser confirmado, mantenha a versão que já está rodando.
+        step?.Invoke("Conferindo o Microsoft Edge WebView2…");
+        EnsureWebView2();
+        Receipt.Runtime = true;
         step?.Invoke("Copiando os arquivos…");
         // Só reabre a barra numa falha se ela chegou a ser fechada: com o pacote inválido a barra continua aberta, e uma
         // segunda instância faria a que está aberta mostrar a janela de Configurações no meio de uma atualização silenciosa.
@@ -146,6 +148,7 @@ internal static class Program
                 StopRunningApp();
             }, Environment.ProcessPath!);
             _filesReplaced = true;
+            Receipt.Files = true;
         }
         catch
         {
@@ -182,11 +185,18 @@ internal static class Program
                 key.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
             }
             Log.AppendLine("Registrado em Aplicativos instalados.");
+            Receipt.Registered = true;
 
             // Toda instalação/atualização migra para a tarefa de logon (sem o atraso do Run; sem administrador).
             if (ReadStartWithWindows())
             {
-                try { StartupService.Set(true, AppExe); Log.AppendLine("Inicialização automática: " + StartupService.LastMethod + "."); }
+                Receipt.Startup = false;
+                try
+                {
+                    Receipt.Startup = StartupService.Synchronize(true, AppExe, explicitChange: false);
+                    if (StartupService.LastMethod == "desativada no Windows") Receipt.Startup = null;
+                    Log.AppendLine("Inicialização automática: " + StartupService.LastMethod + ".");
+                }
                 catch (Exception ex) { Log.AppendLine("Inicialização automática não confirmada: " + ex.Message); }
             }
 
@@ -195,8 +205,12 @@ internal static class Program
             try
             {
                 if (!updateOnly && (Directory.Exists(ClaudeIntegrationInstaller.ClaudeConfigDir()) || File.Exists(ClaudeIntegrationInstaller.SettingsFile)))
+                {
+                    Receipt.Claude = false;
                     Log.AppendLine("Claude Code: " + ClaudeIntegrationInstaller.Install(CollectorExe));
-                else Log.AppendLine("Claude Code não encontrado: integração não instalada.");
+                    Receipt.Claude = true;
+                }
+                else Log.AppendLine("Claude Code: integração não solicitada nesta etapa.");
             }
             catch (Exception ex) { Log.AppendLine("Claude Code: integração não aplicada (" + ex.Message + ")"); }
 
@@ -205,46 +219,30 @@ internal static class Program
             {
                 StartApp();
                 started = true;
-                Log.AppendLine("WinStatusBar iniciado.");
             }
         }
         catch
         {
             // Os arquivos já foram trocados e a barra está fechada: uma falha nas etapas finais (atalho,
             // registro, inicialização automática) não pode deixar a atualização silenciosa sem a barra. O erro segue (código 2).
-            if (launch && !started && File.Exists(AppExe))
+            if (launch && !started && Receipt.LaunchRequested is null && File.Exists(AppExe))
             {
-                try { StartApp(); Log.AppendLine("WinStatusBar iniciado, apesar da falha nas etapas finais da instalação."); } catch { }
+                try { StartApp(); } catch { }
             }
             throw;
         }
 
-        // Dependências em toda instalação e atualização (decisão de 07/11/2026: os PCs da rede recebem pelo fluxo
-        // automático). Só o WebView2 oficial da Microsoft, por usuário, sem administrador; presente = só consulta ao registro.
-        // Depois de abrir a barra: sem o componente, o download e a instalação dele podem levar vários minutos.
-        step?.Invoke("Conferindo o Microsoft Edge WebView2…");
-        EnsureWebView2();
     }
 
-    private static void StartApp() =>
-        Process.Start(new ProcessStartInfo(AppExe) { UseShellExecute = true, WorkingDirectory = InstallDir })?.Dispose();
-
-    // ------------------------------------------------------------------ dependências
-    private const string WebView2Client = @"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
-
-    /// <summary>Microsoft Edge WebView2 Runtime instalado (por máquina ou por usuário).</summary>
-    private static bool WebView2Installed()
+    private static void StartApp()
     {
-        foreach (var (hive, path) in new[] { (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\" + WebView2Client), (Registry.LocalMachine, @"SOFTWARE\" + WebView2Client), (Registry.CurrentUser, @"Software\" + WebView2Client) })
-        {
-            try
-            {
-                using var key = hive.OpenSubKey(path);
-                if (key?.GetValue("pv") is string pv && pv.Length > 0 && pv != "0.0.0.0") return true;
-            }
-            catch { }
-        }
-        return false;
+        Receipt.LaunchRequested = false;
+        using var app = Process.Start(new ProcessStartInfo(AppExe) { UseShellExecute = false, WorkingDirectory = InstallDir })
+            ?? throw new InvalidOperationException("A abertura da barra não foi confirmada.");
+        if (app.WaitForExit(500) && !InstalledProcesses.Running(AppExe))
+            throw new InvalidOperationException("A barra fechou logo após abrir. Confira o registro do aplicativo.");
+        Receipt.LaunchRequested = true;
+        Log.AppendLine("Abertura do WinStatusBar solicitada.");
     }
 
     /// <summary>
@@ -253,24 +251,34 @@ internal static class Program
     /// </summary>
     private static void EnsureWebView2()
     {
-        if (WebView2Installed()) { Log.AppendLine("Microsoft Edge WebView2 Runtime: presente."); return; }
+        try
+        {
+            bool installed = SetupChecks.RequireRuntime(SetupChecks.RuntimePresent, InstallRuntime);
+            Log.AppendLine(installed ? "WebView2 instalado e confirmado." : "WebView2 presente.");
+        }
+        catch (Exception ex)
+        {
+            Log.AppendLine("WebView2: " + ex.Message);
+            throw new InvalidOperationException("O Microsoft Edge WebView2 não foi confirmado. Confira a conexão, aguarde o fim da instalação do componente e abra este instalador novamente.", ex);
+        }
+    }
+
+    private static int InstallRuntime()
+    {
         const string Bootstrapper = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
-        string file = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
+        string file = Path.Combine(Path.GetTempPath(), $"MicrosoftEdgeWebview2Setup-{Guid.NewGuid():N}.exe");
         try
         {
             // Proxy corporativo com login do Windows (NTLM/Kerberos): sem as credenciais padrão, o download falharia com 407.
             using (var http = new System.Net.Http.HttpClient(new System.Net.Http.HttpClientHandler { DefaultProxyCredentials = System.Net.CredentialCache.DefaultCredentials }) { Timeout = TimeSpan.FromMinutes(2) })
-            using (var source = http.GetStreamAsync(Bootstrapper).GetAwaiter().GetResult())
-            using (var target = File.Create(file))
-                source.CopyTo(target);
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+            using (var source = http.GetStreamAsync(Bootstrapper, timeout.Token).GetAwaiter().GetResult())
+            using (var target = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                source.CopyToAsync(target, timeout.Token).GetAwaiter().GetResult();
             using var process = Process.Start(new ProcessStartInfo(file, "/silent /install") { UseShellExecute = false, CreateNoWindow = true })
                                 ?? throw new InvalidOperationException("instalador não iniciou");
             if (!process.WaitForExit(TimeSpan.FromMinutes(10))) throw new TimeoutException("tempo esgotado");
-            Log.AppendLine(WebView2Installed() ? "Microsoft Edge WebView2 Runtime: instalado." : "Microsoft Edge WebView2 Runtime: instalação não confirmada (código " + process.ExitCode + ").");
-        }
-        catch (Exception ex)
-        {
-            Log.AppendLine("Microsoft Edge WebView2 Runtime ausente e não instalado (" + ex.Message + "). Copilot, conta Google do Gemini e cotas por site precisam dele: " + Bootstrapper);
+            return process.ExitCode;
         }
         finally { TryDelete(file); }
     }
@@ -306,23 +314,60 @@ internal static class Program
         Log.AppendLine("Codex: desligamento conferido.");
         StopRunningApp();
         Log.AppendLine("Barra encerrada (registro da AppBar removido).");
-        try { Log.AppendLine("Claude Code: " + ClaudeIntegrationInstaller.Uninstall()); }
-        catch (Exception ex) { Log.AppendLine("Claude Code: " + ex.Message); }
-        try { StartupService.Set(false, AppExe); Log.AppendLine("Inicialização automática removida."); } catch { }
-        TryDelete(ShortcutPath);
-        Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
-        for (int i = 0; i < 10 && Directory.Exists(InstallDir); i++)
+        if (SetupChecks.EntryRemains(ClaudeIntegrationInstaller.SettingsFile))
         {
-            try { Directory.Delete(InstallDir, true); } catch { Thread.Sleep(500); }
+            Log.AppendLine("Claude Code: " + ClaudeIntegrationInstaller.Uninstall());
+            SetupChecks.RequireRemoval("a integração com o Claude Code",
+                () => ClaudeIntegrationInstaller.Status() != ClaudeIntegrationInstaller.IntegrationStatus.Missing);
         }
-        if (Directory.Exists(InstallDir))
-            throw new InvalidOperationException($"A remoção ficou incompleta. Os dados foram mantidos. Confira {InstallDir}.");
-        Log.AppendLine("Arquivos do programa removidos.");
-        if (!keepData)
+        SetupChecks.RequireRemoval("a inicialização automática",
+            () => StartupService.Synchronize(false, AppExe, explicitChange: false));
+        Log.AppendLine("Inicialização automática removida.");
+        File.Delete(ShortcutPath);
+        SetupChecks.RequireRemoval("o atalho no menu Iniciar", () => SetupChecks.EntryRemains(ShortcutPath));
+
+        // A imagem em execução não pode ser apagada. Renomeie-a no mesmo volume, sem
+        // entregar o resultado a um processo secundário nem soltar o mutex antes da hora.
+        string self = Environment.ProcessPath!;
+        string? moved = null;
+        string temp = Path.Combine(LocalAppData, "Temp");
+        Directory.CreateDirectory(temp);
+        Directory.SetCurrentDirectory(temp);
+        if (string.Equals(Path.GetDirectoryName(self), InstallDir, StringComparison.OrdinalIgnoreCase))
         {
-            if (Directory.Exists(DataDir)) Directory.Delete(DataDir, true);
-            Log.AppendLine("Configurações do WinStatusBar removidas.");
+            moved = Path.Combine(temp, $"WinStatusBar.Uninstall.{Guid.NewGuid():N}.exe");
+            File.Move(self, moved);
         }
+        try
+        {
+            for (int i = 0; i < 10 && SetupChecks.EntryRemains(InstallDir); i++)
+            {
+                try { Directory.Delete(InstallDir, true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Thread.Sleep(500); }
+            }
+            SetupChecks.RequireRemoval($"a pasta {InstallDir}. Os dados foram mantidos", () => SetupChecks.EntryRemains(InstallDir));
+            Log.AppendLine("Arquivos do programa removidos.");
+            if (!keepData)
+            {
+                if (SetupChecks.EntryRemains(DataDir)) Directory.Delete(DataDir, true);
+                SetupChecks.RequireRemoval("a pasta de dados", () => SetupChecks.EntryRemains(DataDir));
+                Log.AppendLine("Configurações do WinStatusBar removidas.");
+            }
+            else Log.AppendLine("Configurações preservadas a pedido.");
+            Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false);
+            using var registration = Registry.CurrentUser.OpenSubKey(UninstallKey);
+            SetupChecks.RequireRemoval("o registro de desinstalação", () => registration is not null);
+        }
+        catch
+        {
+            if (moved is not null)
+            {
+                Directory.CreateDirectory(InstallDir);
+                File.Move(moved, self);
+            }
+            throw;
+        }
+        if (moved is not null) Log.AppendLine("O desinstalador em uso fica na pasta temporária do Windows.");
     }
 
     private static void StopRunningApp()
@@ -357,7 +402,14 @@ internal static class Program
         {
             Directory.CreateDirectory(Path.GetTempPath());
             File.WriteAllText(Path.Combine(Path.GetTempPath(), $"WinStatusBar.{kind}.log"), $"{DateTime.Now:s}\n{Log}");
-            if (kind == "install") { Directory.CreateDirectory(DataDir); File.WriteAllText(Path.Combine(DataDir, "setup.log"), $"{DateTime.Now:s}\n{Log}"); }
+            if (kind == "install")
+            {
+                Directory.CreateDirectory(DataDir);
+                File.WriteAllText(Path.Combine(DataDir, "setup.log"), $"{DateTime.Now:s}\n{Log}");
+                string status = Path.Combine(DataDir, SetupReceipt.FileName);
+                File.WriteAllText(status + ".tmp", System.Text.Json.JsonSerializer.Serialize(Receipt));
+                File.Move(status + ".tmp", status, true);
+            }
         }
         catch { }
     }

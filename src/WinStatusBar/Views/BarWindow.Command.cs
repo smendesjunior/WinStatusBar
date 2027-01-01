@@ -2098,7 +2098,7 @@ public sealed partial class BarWindow
         if (activityRun is not null && result.Text.Length > 0) _hub.ApiActivity.ObserveResponse(conv.Id, activityRun, result.Text);
         if (activityRun is not null) _hub.ApiActivity.End(conv.Id, activityRun, cts.IsCancellationRequested || AiErrorExplainer.IsInterrupted(result.Error), explained?.Message);
         if (_closing || _conv != conv || _commandCts != cts) return;
-        if (ct.IsCancellationRequested && !AiErrorExplainer.IsInterrupted(result.Error))
+        if (ct.IsCancellationRequested && result.DesktopOutcome is null && result.Error != CliExchange.Pending && !AiErrorExplainer.IsInterrupted(result.Error))
         {
             result = result with { Error = L.T("Interrompido") };
             explained = AiErrorExplainer.Explain(target, result.Error, model);
@@ -2133,7 +2133,7 @@ public sealed partial class BarWindow
             answer.Done(DateTime.Now - started, stopped ? L.T("interrompido") : explained!.Short);
             App.Log($"Comando da IA ({DestinationName(AgentPrompt.Key(target))}) falhou · {explained!.Short}");
         }
-        else answer.Done(DateTime.Now - started, null);
+        else answer.Done(DateTime.Now - started, result.DesktopOutcome is null or DesktopStatus.Done ? null : result.DesktopOutcome);
         // Na própria resposta (a nota do rodapé some quando o painel reabre).
         if (result.Notice is { } notice) { answer.ShowNotice(notice); App.Log("Chat: aviso de envio de anexos."); }
         // Tempo de resposta por IA (sem conteúdo): primeiro texto na tela e resposta completa.

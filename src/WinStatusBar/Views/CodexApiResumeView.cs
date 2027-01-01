@@ -24,7 +24,7 @@ internal static class CodexApiResumeView
         if (!ApiResumeText.ShowSection(svc.Enabled && svc.CodexBlocked, svc.Supervisor.HasUnfinished, visible.Count > 0)) return null;
         if (svc.Enabled && svc.CodexBlocked) svc.SectionShown();
         bool wide = columnsWidth > Width;
-        var root = new StackPanel { Spacing = 8, Width = wide ? columnsWidth : Width };
+        var root = new StackPanel { Spacing = 8, Width = columnsWidth > 0 ? columnsWidth : Width };
         if (divider)
             root.Children.Add(new Border
             {
@@ -68,7 +68,7 @@ internal static class CodexApiResumeView
                 {
                     int i = inline is null ? -1 : panel.Children.IndexOf(inline);
                     if (i >= 0) panel.Children[i] = choose;
-                });
+                }, panel.Width);
                 panel.Children[at] = inline;
             };
             choose.Children.Add(button);
@@ -76,11 +76,11 @@ internal static class CodexApiResumeView
             if (svc.IsStoreBuild) choose.Children.Add(Caption(ApiResumeText.StoreHint));
             panel.Children.Add(choose);
         }
-        foreach (var job in visible) jobs.Children.Add(JobCard(job, svc));
+        foreach (var job in visible) jobs.Children.Add(JobCard(job, svc, jobs.Width));
         return root;
     }
 
-    public static FrameworkElement JobCard(ApiResumeJob job, CodexApiResumeService svc)
+    public static FrameworkElement JobCard(ApiResumeJob job, CodexApiResumeService svc, double width = Width)
     {
         job = Core.Ai.ActivityPrivacy.Job(job, App.Current.Settings.Current.PrivacyMode);
         var now = DateTimeOffset.Now;
@@ -111,7 +111,7 @@ internal static class CodexApiResumeView
         else if (job is { State: ApiResumeState.Stopping, ForceOffered: true, Error: { } stopError })
             card.Children.Add(Caption(stopError.Message));
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var buttons = new StackPanel { Orientation = width < Width ? Orientation.Vertical : Orientation.Horizontal, Spacing = 6 };
         var actions = ApiResumeText.Actions(job, svc.CodexBlocked);
         if (job.State == ApiResumeState.Stopping && !job.ForceOffered)
             buttons.Children.Add(new Button { Content = ApiResumeText.Stopping, IsEnabled = false });

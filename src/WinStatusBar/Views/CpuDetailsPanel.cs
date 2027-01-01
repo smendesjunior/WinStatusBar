@@ -106,9 +106,10 @@ internal sealed class CpuDetailsPanel : IDetailsPanel
             ToolTipService.SetToolTip(_idleValue, "GetSystemTimes");
             var up = TimeSpan.FromMilliseconds(Environment.TickCount64);
             _fields[global::WinStatusBar.Services.Localization.T("Tempo de atividade")].Text = $"{up.Days}:{up.Hours:00}:{up.Minutes:00}:{up.Seconds:00}";
-            _fields[global::WinStatusBar.Services.Localization.T("Processos")].Text = Count(history.ProcessCount);
-            _fields[global::WinStatusBar.Services.Localization.T("Threads")].Text = Count(history.ThreadCount);
-            _fields[global::WinStatusBar.Services.Localization.T("Identificadores")].Text = Count(history.HandleCount);
+            var counts = history.Counts;
+            _fields[global::WinStatusBar.Services.Localization.T("Processos")].Text = Count(counts?.Processes);
+            _fields[global::WinStatusBar.Services.Localization.T("Threads")].Text = Count(counts?.Threads);
+            _fields[global::WinStatusBar.Services.Localization.T("Identificadores")].Text = Count(counts?.Handles);
             var total = history.TotalChartSnapshot();
             if (cpu?.UsagePercent is double now)
             {

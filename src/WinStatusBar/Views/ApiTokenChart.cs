@@ -1,10 +1,11 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
-﻿using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
 using WinStatusBar.Core.Ai;
+using WinStatusBar.Services;
 using WinStatusBar.Views.Panels;
 namespace WinStatusBar.Views;
 
@@ -15,6 +16,9 @@ internal sealed class ApiTokenChart : StackPanel
     private readonly TextBlock _scale = PanelKit.Caption("", 11);
     private readonly TextBlock _dates = PanelKit.Caption("", 11);
     private readonly ToolTip _tip = new();
+    private readonly TextBlock _expired = PanelKit.Caption(Localization.T("O dia escolhido saiu do período. Exibindo o dia mais recente."), 11);
+    private DateOnly? _chosen;
+    private bool _updating;
     private IReadOnlyList<ApiUsageDay> _days = [];
     private readonly Brush _input = PanelKit.Res("TextFillColorPrimaryBrush");
     private readonly Brush _output = PanelKit.Res("AccentTextFillColorPrimaryBrush");
@@ -31,6 +35,16 @@ internal sealed class ApiTokenChart : StackPanel
         if (kind == "Tokens") Children.Add(legend);
         AutomationProperties.SetName(_details, kind switch { "Tokens" => "Tokens por dia", "Costs" => "Gastos por dia", _ => "Requisições por dia" });
         Children.Add(_details);
+        _expired.Visibility = Visibility.Collapsed;
+        _expired.TextWrapping = TextWrapping.Wrap;
+        Children.Add(_expired);
+        _details.SelectionChanged += (_, _) =>
+        {
+            if (_updating) return;
+            int index = _details.SelectedIndex - 1;
+            _chosen = index >= 0 && index < _days.Count ? DateOnly.FromDateTime(_days[index].Date.UtcDateTime) : null;
+            _expired.Visibility = Visibility.Collapsed;
+        };
         ToolTipService.SetToolTip(_plot, _tip);
         _plot.SizeChanged += (_, _) => Draw();
         _plot.PointerMoved += (_, e) =>
@@ -52,26 +66,36 @@ internal sealed class ApiTokenChart : StackPanel
             "Requests" when day.HasRequests => $"{day.Requests:N0} requisições",
             _ => "Sem leitura"
         };
-        return $"{day.Date:dd/MM} UTC · {value}";
+        return $"{day.Date.UtcDateTime:dd/MM} UTC · {value}";
     }
 
     public void Update(IReadOnlyList<ApiUsageDay> days)
     {
-        if (ReferenceEquals(_days, days)) return;
-        _days = days;
-        int selected = _details.SelectedIndex;
-        _details.ItemsSource = days.Select(Describe).ToArray();
-        if (days.Count > 0) _details.SelectedIndex = selected < 0 ? days.Count - 1 : Math.Min(selected, days.Count - 1);
+        if (_days.SequenceEqual(days)) return;
+        _tip.IsOpen = false;
+        _tip.Content = null;
+        _days = days.ToArray();
+        var selection = UsageChartGeometry.Selection(_days, _chosen);
+        if (selection.Index <= 0) _chosen = null;
+        _updating = true;
+        try
+        {
+            _details.ItemsSource = days.Count == 0 ? Array.Empty<string>() :
+                _days.Select(Describe).Prepend(Localization.T("Mais recente") + " · " + Describe(_days[^1])).ToArray();
+            _details.SelectedIndex = selection.Index;
+            _expired.Visibility = selection.Expired ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally { _updating = false; }
         Draw();
     }
     private void Draw()
     {
         _plot.Children.Clear();
-        if (_days.Count == 0) return;
+        if (_days.Count == 0) { _scale.Text = _dates.Text = ""; return; }
         double width = _plot.ActualWidth;
         double max = Math.Max(_kind == "Costs" ? 0.01 : 1, _days.Max(d => _kind == "Costs" ? (double)d.Cost : _kind == "Requests" ? d.Requests : Math.Max(d.Input, d.Output)));
         _scale.Text = _kind == "Costs" ? $"US$ {max:N2}/dia" : $"{max:N0} " + (_kind == "Requests" ? "requisições/dia" : "tokens/dia");
-        _dates.Text = $"{_days[0].Date:dd/MM} — {_days[^1].Date:dd/MM}";
+        _dates.Text = $"{_days[0].Date.UtcDateTime:dd/MM} — {_days[^1].Date.UtcDateTime:dd/MM}";
         if (width <= 0) return;
         double bottom = _plot.Height - 5;
         foreach (double y in new[] { 5d, bottom / 2, bottom })

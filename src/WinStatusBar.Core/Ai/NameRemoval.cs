@@ -50,17 +50,22 @@ internal sealed record NameRemoval(string Literal, bool PicturesOnly, bool Selec
         int renamed = 0, index = 0;
         foreach (var (source, target) in plan)
         {
-            ct.ThrowIfCancellationRequested();
+            if (ct.IsCancellationRequested) break;
             onText($"Renomeando {++index} de {plan.Count}…");
-            var result = await execute(new("file", Op: "rename", Path: source, To: target, Cwd: folder), ct);
+            DesktopActionResult result;
+            try { result = await execute(new("file", Op: "rename", Path: source, To: target, Cwd: folder), ct); }
+            catch (OperationCanceledException) { result = DesktopStatus.Unconfirmed("Renomeação interrompida."); }
             if (result.Success && result.Outcome() == DesktopStatus.Done) renamed++;
             else skipped.Add(Path.GetFileName(source) + " — " + result.Text);
+            if (result.Outcome() == DesktopStatus.Partial) break;
         }
         DesktopAgentLoop.Trace?.Invoke($"Executor: file/rename · confirmados {renamed} · pendências {skipped.Count}");
         string summary = renamed == 0 ? "Nenhum arquivo renomeado." : $"Renomeei e conferi {renamed} arquivo(s) na mesma pasta.";
         if (renamed == 0 && skipped.Count == 0) summary += $" Não encontrei nomes correspondentes a “{Literal}” nesse conjunto.";
         if (skipped.Count > 0) summary += $"\nPendências ({skipped.Count})\n• " + string.Join("\n• ", skipped.Take(5));
-        return Reply(summary);
+        if (index < plan.Count) summary += $"\nAinda não processados: {plan.Count - index}. Confira a pasta antes de repetir.";
+        return Reply(summary) with { DesktopOutcome = skipped.Count == 0 && index == plan.Count
+            ? DesktopStatus.Done : renamed > 0 || index > 0 ? DesktopStatus.Partial : DesktopStatus.Blocked };
     }
 
     internal List<(string Source, string Target)> Plan(string folder, List<string> selected, List<string> skipped, CancellationToken ct)
@@ -69,9 +74,11 @@ internal sealed record NameRemoval(string Literal, bool PicturesOnly, bool Selec
         if (!root.Exists || root.Parent is null || root.LinkTarget is not null) throw new IOException("Escolha uma pasta de arquivos.");
         var names = selected.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidates = new List<(string Source, string Target)>();
+        var missing = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         foreach (var file in root.EnumerateFiles())
         {
             ct.ThrowIfCancellationRequested();
+            missing.Remove(file.Name);
             if (names.Count > 0 && !names.Contains(file.Name) || PicturesOnly && !Pictures.Contains(file.Extension) ||
                 file.Name.StartsWith("~$") || (file.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0 || file.LinkTarget is not null) continue;
             string stem = Path.GetFileNameWithoutExtension(file.Name);
@@ -83,6 +90,7 @@ internal sealed record NameRemoval(string Literal, bool PicturesOnly, bool Selec
             try { candidates.Add((file.FullName, RenameDestination.Resolve(file.FullName, next + file.Extension))); }
             catch (IOException ex) { skipped.Add(file.Name + " — " + ex.Message); }
         }
+        foreach (string name in missing) skipped.Add(name + " — seleção ausente na pasta");
         // Se dois itens produzirem o mesmo nome, preserve ambos, independentemente da ordem do Explorer.
         var duplicates = candidates.GroupBy(p => p.Target, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)
             .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);

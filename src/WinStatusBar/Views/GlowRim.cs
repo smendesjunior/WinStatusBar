@@ -6,6 +6,16 @@ internal static class GlowRim
     // A pílula de 36 DIPs tem 6 DIPs livres acima e abaixo na barra de 48.
     public const float Pad = 6;
 
+    // O halo é desenhado fora do ScrollViewer. Recortar em coordenadas locais da máscara.
+    public static (float Left, float Top, float Right, float Bottom)? Clip(
+        double x, double y, double width, double height, double left, double top, double right, double bottom)
+    {
+        if (!(right > left && bottom > top && x < right && y < bottom && x + width > left && y + height > top))
+            return null;
+        return ((float)Math.Max(0, left - x + Pad), (float)Math.Max(0, top - y + Pad),
+            (float)Math.Max(0, x + width + Pad - right), (float)Math.Max(0, y + height + Pad - bottom));
+    }
+
     // No Mica escuro (nível 34), 10% de cor sobre o fundo chega a 56 no canal
     // mais forte. No preto a mesma mistura chega a apenas 26. Resolve a mistura
     // para manter o pico próximo ao do Mica, sem aumentar a extensão do halo.
@@ -46,4 +56,14 @@ internal static class GlowRim
         }
         return pixels;
     }
+}
+
+/// <summary>Até três novas tentativas nos quadros já agendados, sem temporizador adicional.</summary>
+internal sealed class GlowMaskRetry
+{
+    private int _failures;
+    private long _next;
+    public bool Ready(long now) => _failures <= 3 && now >= _next;
+    public void Failed(long now) => _next = now + (250L << _failures++);
+    public void Reset() { _failures = 0; _next = 0; }
 }

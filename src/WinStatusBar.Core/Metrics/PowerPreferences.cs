@@ -5,6 +5,35 @@ namespace WinStatusBar.Core.Metrics;
 
 public sealed record PowerPreferences(Guid? AcMode, Guid? DcMode, uint? Threshold, uint? Brightness);
 
+/// <summary>Serializa a intenção de edição no thread da interface. Nenhuma leitura habilita a geração seguinte.</summary>
+public sealed class PowerPreferenceSession
+{
+    private long _generation;
+    private PowerPreferences? _shown;
+
+    public long BeginRead()
+    {
+        _shown = null;
+        return ++_generation;
+    }
+
+    public bool Current(long generation) => generation == _generation;
+
+    public void Publish(long generation, PowerPreferences value, Action<PowerPreferences> apply)
+    {
+        if (!Current(generation)) return;
+        apply(value); // eventos síncronos dos controles ainda estão bloqueados
+        if (Current(generation)) _shown = value;
+    }
+
+    public bool TakeChange(Func<PowerPreferences, bool> changed)
+    {
+        if (_shown is not { } shown || !changed(shown)) return false;
+        _shown = null;
+        return true;
+    }
+}
+
 public sealed class PartialPowerChangeException(Exception error) : InvalidOperationException(
     "A preferência foi gravada, mas não foi possível confirmar sua aplicação no plano ativo. Confira as configurações de energia.", error);
 

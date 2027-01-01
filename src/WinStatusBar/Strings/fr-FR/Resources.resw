@@ -5280,4 +5280,241 @@ Source : {0} · {1:HH:mm}</value>
   <data name="S17BF6859DF2B9066" xml:space="preserve">
     <value>Réponse incomplète. Le fournisseur a envoyé des données non valides.</value>
   </data>
+  <data name="SC627F8BA2BB8CDE7" xml:space="preserve">
+    <value>Le jour sélectionné est hors période. Le jour le plus récent est affiché.</value>
+  </data>
+  <data name="SE952C99D0E5E4EEF" xml:space="preserve">
+    <value>Le plus récent</value>
+  </data>
+  <data name="S71B02B4C727490CB" xml:space="preserve">
+    <value>Niveau de batterie indisponible</value>
+  </data>
+  <data name="S93D536A329AF3DA7" xml:space="preserve">
+    <value>Couverture</value>
+  </data>
+  <data name="SA5121730503F1EA7" xml:space="preserve">
+    <value>Activité</value>
+  </data>
+  <data name="SDB7352A181832CCA" xml:space="preserve">
+    <value>Niveau</value>
+  </data>
+  <data name="SF0EFFD16B9AA89E7" xml:space="preserve">
+    <value>Claude a limité les requêtes. Prochaine tentative à partir de {0}.</value>
+  </data>
+  <data name="S06D7BF80BCA79421" xml:space="preserve">
+    <value>La page a changé. Le choix du mode n’a pas pu être confirmé.</value>
+  </data>
+  <data name="S4D147F3A4AFCE9E9" xml:space="preserve">
+    <value>Le sélecteur n’a pas répondu. Mode non confirmé. Une nouvelle page sera utilisée au prochain essai.</value>
+  </data>
+  <data name="S219140EF937993BE" xml:space="preserve">
+    <value>Crédits indisponibles</value>
+  </data>
+  <data name="S43340DA4FF0662D6" xml:space="preserve">
+    <value>identité non confirmée</value>
+  </data>
+  <data name="SEA4844F752D181F5" xml:space="preserve">
+    <value>Projet AI Studio</value>
+  </data>
+  <data name="S58070D263303B9B3" xml:space="preserve">
+    <value>Relevé à {0} sur aistudio.google.com (lien avec la clé non confirmé)</value>
+  </data>
+  <data name="SF5D4DF6ED9B4D23F" xml:space="preserve">
+    <value>Lecture des limites du projet dans Google AI Studio…</value>
+  </data>
+  <data name="S6A8E6094962AB9B2" xml:space="preserve">
+    <value>Relevé à {0} sur account.microsoft.com.</value>
+  </data>
+  <data name="S07B340F6FF0B21D1" xml:space="preserve">
+    <value>Solde indisponible. Sélectionnez Actualiser maintenant ou consultez la page officielle.</value>
+  </data>
+  <data name="SEC80C470BEE5E4FC" xml:space="preserve">
+    <value>Copilot : solde indisponible.</value>
+  </data>
+  <data name="SEC0628F83302D1C0" xml:space="preserve">
+    <value>L’agent n’a pas encore confirmé son arrêt. Patientez avant de lancer une autre requête.</value>
+  </data>
+  <data name="SB2EF666F61DAD295" xml:space="preserve">
+    <value>Limite des médias non épinglés</value>
+  </data>
+  <data name="SF79EB070F360B7E3" xml:space="preserve">
+    <value>Images et copies de fichiers non épinglées. Au-delà de la limite, les plus anciennes sont supprimées en premier.</value>
+  </data>
+  <data name="SB050400951CF582A" xml:space="preserve">
+    <value>Impossible de démarrer l’historique.</value>
+  </data>
+  <data name="SD46368852FEA26BA" xml:space="preserve">
+    <value>Échec de la lecture. En attente du prochain essai.</value>
+  </data>
+  <data name="S4F1DF07DFBD9757B" xml:space="preserve">
+    <value>{0:N0} éléments · {1:N0} épinglés · taille estimée {2}</value>
+  </data>
+  <data name="SCCD4AF36AB2636F4" xml:space="preserve">
+    <value>Médias non épinglés soumis à la limite</value>
+  </data>
+  <data name="SC99302C861D202F5" xml:space="preserve">
+    <value>Capture suspendue</value>
+  </data>
+  <data name="SAB27DAB3A0041009" xml:space="preserve">
+    <value>Dernière installation</value>
+  </data>
+  <data name="S7C7FD3846053F9BE" xml:space="preserve">
+    <value>Aucun relevé local pour cette installation.</value>
+  </data>
+  <data name="S07D6FCBA2E1BE627" xml:space="preserve">
+    <value>Impossible de lire le relevé local. Réessayez.</value>
+  </data>
+  <data name="SEBB01C5471B980F0" xml:space="preserve">
+    <value>Vérifier à nouveau</value>
+  </data>
+  <data name="S3B8A89C4C7AA94CB" xml:space="preserve">
+    <value>confirmé</value>
+  </data>
+  <data name="S913D38B99BED0A3C" xml:space="preserve">
+    <value>non confirmé</value>
+  </data>
+  <data name="S07ADC85579777AED" xml:space="preserve">
+    <value>non demandé</value>
+  </data>
+  <data name="SB02B6687F852633E" xml:space="preserve">
+    <value>Échec</value>
+  </data>
+  <data name="S154B61B1E9DAD2A8" xml:space="preserve">
+    <value>Partiel</value>
+  </data>
+  <data name="S671B10D63268C0E9" xml:space="preserve">
+    <value>Étapes confirmées</value>
+  </data>
+  <data name="S019F16C93F6E6935" xml:space="preserve">
+    <value>Dernière tentative le {0:g} · version {1} · {2}</value>
+  </data>
+  <data name="SF9D802036AAA345A" xml:space="preserve">
+    <value>Fichiers de l’application</value>
+  </data>
+  <data name="S8B940FDABDBCBB03" xml:space="preserve">
+    <value>Enregistrement de l’application</value>
+  </data>
+  <data name="S9B3A1C7DB1B770FB" xml:space="preserve">
+    <value>WebView2 à l’installation</value>
+  </data>
+  <data name="S6899BF01FA7342F1" xml:space="preserve">
+    <value>Intégration à Claude Code</value>
+  </data>
+  <data name="SE11377BCA62D37AB" xml:space="preserve">
+    <value>Démarrage avec Windows</value>
+  </data>
+  <data name="S99DBB95ED4F664A3" xml:space="preserve">
+    <value>Demande de lancement</value>
+  </data>
+  <data name="SE261E3369FC84A4E" xml:space="preserve">
+    <value>Actuellement · version {0} · WebView2 {1}</value>
+  </data>
+  <data name="S82C944AE02638996" xml:space="preserve">
+    <value>Rouvrez le programme d’installation pour vérifier le prérequis.</value>
+  </data>
+  <data name="S61FB900C3228C508" xml:space="preserve">
+    <value>Liste des applications indisponible. Essayez de l’actualiser.</value>
+  </data>
+  <data name="S2F88801D71B98669" xml:space="preserve">
+    <value>Liste partielle · {0} sur {1} connues · sources lues {2}/{3} · {4} erreurs</value>
+  </data>
+  <data name="S86B388A8BC61AFC7" xml:space="preserve">
+    <value>{0} applications sur {1}</value>
+  </data>
+  <data name="SC5D8032FCC48467B" xml:space="preserve">
+    <value>Enregistrer sur cet ordinateur</value>
+  </data>
+  <data name="SB4899B0108C14E9B" xml:space="preserve">
+    <value>Exporter…</value>
+  </data>
+  <data name="S1A283380B8CCB90B" xml:space="preserve">
+    <value>Effacer les événements</value>
+  </data>
+  <data name="S45F7288798A0336B" xml:space="preserve">
+    <value>Événements de connexion</value>
+  </data>
+  <data name="SAF8713742C07F725" xml:space="preserve">
+    <value>Jusqu’à 100 périodes sur les dernières 24 h. Enregistre les types de liaison actifs sans noms ni adresses. Ne vérifie pas l’accès à Internet.</value>
+  </data>
+  <data name="S65C42CCAF093E59B" xml:space="preserve">
+    <value>Aucune période enregistrée.</value>
+  </data>
+  <data name="S847674BA9C0086B7" xml:space="preserve">
+    <value>Impossible de lire ou d’enregistrer l’historique local.</value>
+  </data>
+  <data name="SFA3AD2E4D38C4BEC" xml:space="preserve">
+    <value>Aucune mesure</value>
+  </data>
+  <data name="SFE38060BA4F38C0A" xml:space="preserve">
+    <value>Autre liaison</value>
+  </data>
+  <data name="S1FD846A7C6DB26F4" xml:space="preserve">
+    <value>Impossible d’exporter les événements.</value>
+  </data>
+  <data name="S1FB11CB3A588481B" xml:space="preserve">
+    <value>Toutes les cartes réseau</value>
+  </data>
+  <data name="S90F0B4EC7E9C6566" xml:space="preserve">
+    <value>{0} indisponible · automatique</value>
+  </data>
+  <data name="SE6AA1E92BE0FE4F0" xml:space="preserve">
+    <value>Liaison affichée : {0}</value>
+  </data>
+  <data name="S2213F02939D1E57E" xml:space="preserve">
+    <value>Liaison affichée</value>
+  </data>
+  <data name="S46332F9D834EF8DD" xml:space="preserve">
+    <value>Description</value>
+  </data>
+  <data name="S1B62EA6DAFB52E11" xml:space="preserve">
+    <value>Délai dépassé</value>
+  </data>
+  <data name="SEAC52BEC13A7230D" xml:space="preserve">
+    <value>Test désactivé</value>
+  </data>
+  <data name="S2492B1A3A1953659" xml:space="preserve">
+    <value>Un autre test est en cours</value>
+  </data>
+  <data name="S5DFE08BBA4F2760B" xml:space="preserve">
+    <value>Partiel · délai dépassé</value>
+  </data>
+  <data name="S8102AE46A898E342" xml:space="preserve">
+    <value>Résultat partiel</value>
+  </data>
+  <data name="S3C1C4B579B828D43" xml:space="preserve">
+    <value>Test indisponible</value>
+  </data>
+  <data name="S189C43C0535ECDB6" xml:space="preserve">
+    <value>— indique une étape sans mesure confirmée.</value>
+  </data>
+  <data name="SADCE47729E5861F9" xml:space="preserve">
+    <value>Utilisation maximale hors graphiques : {0} · {1:0}%</value>
+  </data>
+  <data name="SB12A6B26926AFD50" xml:space="preserve">
+    <value>Autre moteur</value>
+  </data>
+  <data name="S2C8D8A86963BE0D1" xml:space="preserve">
+    <value>Recherche…</value>
+  </data>
+  <data name="S0282279AF9655D71" xml:space="preserve">
+    <value>Impossible de consulter les applications. Nouvelle tentative…</value>
+  </data>
+  <data name="S083913DA93DABD15" xml:space="preserve">
+    <value>Connexion… Fermer le panneau n’annule pas la demande.</value>
+  </data>
+  <data name="SEE77508767CC86DF" xml:space="preserve">
+    <value>En attente de confirmation de Windows…</value>
+  </data>
+  <data name="S5223FE875B928642" xml:space="preserve">
+    <value>Connexion confirmée</value>
+  </data>
+  <data name="S1FBB0A4548082967" xml:space="preserve">
+    <value>Résultat inconnu. Vérifiez la connexion actuelle avant de réessayer.</value>
+  </data>
+  <data name="S293F7FD315741690" xml:space="preserve">
+    <value>Connexion impossible</value>
+  </data>
+  <data name="S37C3A27F1CABF180" xml:space="preserve">
+    <value>Interfaces : {0}</value>
+  </data>
 </root>

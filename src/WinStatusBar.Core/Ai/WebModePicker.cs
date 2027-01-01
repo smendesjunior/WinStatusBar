@@ -49,20 +49,51 @@ public sealed class WebModePicker
     private readonly Func<string, string, Task> _cdp;
     private readonly Func<IReadOnlyList<Mode>> _known;
     private readonly Action<string> _log;
+    private readonly Func<bool> _current;
+    private readonly Action? _abandon;
+    private CancellationToken _token;
+    private bool _abandoned;
+    private IReadOnlyList<string>? _previous, _target;
+    public bool Uncertain { get; private set; }
+
+    private void CheckContext()
+    {
+        _token.ThrowIfCancellationRequested();
+        if (_abandoned || !_current()) throw new InvalidOperationException(LocalizedText.T("A página mudou. Seleção de modo não confirmada."));
+    }
+
+    private async Task WaitAsync(Task call)
+    {
+        try { await call.WaitAsync(TimeSpan.FromSeconds(5), _token); }
+        catch (Exception ex) when ((ex is TimeoutException or OperationCanceledException) && !call.IsCompleted)
+        {
+            _abandoned = Uncertain = true;
+            _ = call.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _abandon?.Invoke();
+            if (ex is OperationCanceledException) throw;
+            throw new TimeoutException(LocalizedText.T("O seletor não respondeu. Modo não confirmado. A próxima tentativa usará outra página."));
+        }
+        CheckContext();
+    }
 
     /// <param name="label">Nome do site nas mensagens ("Microsoft Copilot").</param>
     /// <param name="execute">CoreWebView2.ExecuteScriptAsync da página.</param>
     /// <param name="cdp">CoreWebView2.CallDevToolsProtocolMethodAsync da página (método, parâmetros em JSON).</param>
     /// <param name="known">Modos já conhecidos (para reconhecer o submenu renomeado com o modelo escolhido).</param>
     public WebModePicker(string label, Func<string, Task<string>> execute, Func<string, string, Task> cdp, Func<IReadOnlyList<Mode>> known,
-        Action<string> log, string picker = LabeledPicker, string items = GenericItems)
+        Action<string> log, string picker = LabeledPicker, string items = GenericItems,
+        Func<bool>? current = null, Action? abandon = null)
     {
+        _current = current ?? (() => true); _abandon = abandon;
         _label = label; _execute = execute; _cdp = cdp; _known = known; _log = log; _picker = picker.Trim(); _items = items.Trim();
     }
 
     private async Task<JsonElement> EvalAsync(string script)
     {
-        string raw = await _execute(script);
+        CheckContext();
+        var call = _execute(script);
+        await WaitAsync(call);
+        string raw = await call;
         // ExecuteScriptAsync devolve JSON; os scripts devolvem uma string JSON, então há dupla codificação.
         using var outer = JsonDocument.Parse(raw);
         string inner = outer.RootElement.ValueKind == JsonValueKind.String ? outer.RootElement.GetString() ?? "null" : raw;
@@ -74,7 +105,9 @@ public sealed class WebModePicker
     private async Task CdpAsync(string method, object parameters)
     {
         string json = JsonSerializer.Serialize(parameters, SkipNulls);
-        try { await _cdp(method, json); }
+        CheckContext();
+        try { await WaitAsync(_cdp(method, json)); }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex) { throw new InvalidOperationException(method + ": " + ex.Message.Trim(), ex); }
     }
 
@@ -146,7 +179,7 @@ public sealed class WebModePicker
                 foreach (var type in new[] { "rawKeyDown", "keyUp" })
                     await CdpAsync("Input.dispatchKeyEvent", new { type, key = "Escape", code = "Escape", windowsVirtualKeyCode = 27, modifiers = 0 });
             else await ClickAsync(_picker);
-            await Task.Delay(350);
+            await Task.Delay(350, _token);
         }
     }
 
@@ -169,7 +202,7 @@ public sealed class WebModePicker
         if (!await ClickAsync(UpsellClose))
             foreach (var type in new[] { "rawKeyDown", "keyUp" })
                 await CdpAsync("Input.dispatchKeyEvent", new { type, key = "Escape", code = "Escape", windowsVirtualKeyCode = 27, modifiers = 0 });
-        await Task.Delay(400);
+        await Task.Delay(400, _token);
         _log($"{_label}: oferta de assinatura do site fechada com \"Agora não\"");
         return true;
     }
@@ -222,6 +255,7 @@ public sealed class WebModePicker
     /// <summary>Lê o menu inteiro: os modos de primeiro nível e os de cada submenu (ex.: "GPT"). Itens que só abrem ofertas ficam de fora.</summary>
     public async Task<(List<Mode> Modes, IReadOnlyList<string>? Selected)> ReadMenuAsync(CancellationToken ct)
     {
+        _token = ct;
         var modes = new List<Mode>();
         IReadOnlyList<string>? selected = null;
         if (!await OpenAsync(ct)) return (modes, null);
@@ -264,6 +298,51 @@ public sealed class WebModePicker
     /// <summary>Como <see cref="SelectAsync"/>, dizendo também por que não deu (para a verificação tirar modos pagos).</summary>
     public async Task<(Outcome Outcome, string? Error, IReadOnlyList<string>? Previous)> TrySelectAsync(IReadOnlyList<string> path, CancellationToken ct)
     {
+        _token = ct;
+        _previous = _target = null;
+        Uncertain = _abandoned;
+        try { return await SelectCoreAsync(path, ct); }
+        catch
+        {
+            if (!_abandoned && _current())
+            {
+                if (_target is not null) await RestoreAsync(_previous);
+                else
+                {
+                    using var close = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    _token = close.Token;
+                    try { await CloseAsync(); } catch { Uncertain = true; }
+                }
+            }
+            else Uncertain = true;
+            if (Uncertain) _log($"{_label}: estado do seletor não confirmado.");
+            throw;
+        }
+    }
+
+    public async Task<bool> RestoreAsync(IReadOnlyList<string>? previous)
+    {
+        using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        _token = cleanup.Token;
+        try
+        {
+            if (_abandoned || !_current() || previous is null) { Uncertain = true; return false; }
+            var (_, selected) = await ReadMenuAsync(_token);
+            if (selected is not null && selected.SequenceEqual(previous, StringComparer.OrdinalIgnoreCase)) return true;
+            // Outra ação trocou o modo ou a seleção ficou ambígua. Nunca desfazer uma escolha de terceiro.
+            if (selected is null || _target is null || !selected.SequenceEqual(_target, StringComparer.OrdinalIgnoreCase))
+            { Uncertain = true; return false; }
+            var result = await SelectCoreAsync(previous, _token);
+            if (result.Outcome == Outcome.Ok) return true;
+        }
+        catch (Exception ex) { _log($"{_label}: não foi possível confirmar a restauração ({ex.GetType().Name})."); }
+        Uncertain = true;
+        return false;
+    }
+
+    private async Task<(Outcome Outcome, string? Error, IReadOnlyList<string>? Previous)> SelectCoreAsync(IReadOnlyList<string> path, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         if (path.Count == 0) return (Outcome.Ok, null, null);
         if (!await OpenAsync(ct)) return (Outcome.NoPicker, $"Seletor de modo do {_label} não encontrado na página.", null);
         var top = await ItemsAsync();
@@ -292,6 +371,8 @@ public sealed class WebModePicker
         // Os modelos de um submenu vêm depois do menu principal: procura de trás para frente.
         var visible = await ItemsAsync();
         int index = path.Count == 2 ? visible.FindLastIndex(i => i.Radio && Same(i.Label, target.Label)) : visible.FindIndex(i => i.Radio && Same(i.Label, target.Label));
+        _previous = previous?.ToArray();
+        _target = path.ToArray();
         await ClickAsync(ItemExpr(index));
         await Task.Delay(700, ct);
         // Modo pago: o site abre uma oferta de assinatura em vez de trocar. Fecha com "Agora não" (nunca assina).

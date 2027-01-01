@@ -573,7 +573,10 @@ public class CodexIAsClaudeCommandsJobTests
         Assert.True(register >= 0 && register < write, $"register={register} write={write}");
         int last = cp.IndexOf("finally", write, StringComparison.Ordinal);
         Assert.True(last > write);
-        Assert.Contains("Kill(entireProcessTree: true)", cp[last..(last + 400)]);
+        Assert.Contains("CliExchange.FinishAsync(proc)", cp[last..(last + 400)]);
+        var exchange = RepoSource.Read("src", "WinStatusBar.Core", "Ai", "CliExchange.cs");
+        Assert.Contains("Kill(entireProcessTree: true)", exchange);
+        Assert.Contains("await process.WaitForExitAsync()", exchange);
     }
 }
 

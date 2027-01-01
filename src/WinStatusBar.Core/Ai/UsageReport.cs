@@ -108,6 +108,16 @@ public sealed class UsageReportCache
 
 public static class UsageChartGeometry
 {
+    /// <summary>Índice zero segue o dia mais recente. Os demais representam datas UTC escolhidas.</summary>
+    public static (int Index, bool Expired) Selection(IReadOnlyList<ApiUsageDay> days, DateOnly? chosen)
+    {
+        if (days.Count == 0) return (-1, false);
+        if (chosen is null) return (0, false);
+        for (int i = 0; i < days.Count; i++)
+            if (DateOnly.FromDateTime(days[i].Date.UtcDateTime) == chosen) return (i + 1, false);
+        return (0, true);
+    }
+
     public static int Index(double x, double width, int count, bool bars)
     {
         if (count <= 1 || width <= 0) return 0;

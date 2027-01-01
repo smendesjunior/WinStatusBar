@@ -48,7 +48,7 @@ internal sealed class QiraProvider : IProvider
         Cdp? cdp = null;
         try
         {
-            QiraLifecycle.MarkUse(); // a contagem para encerrar o Qira recomeça a cada pedido
+            ct.ThrowIfCancellationRequested();
             // A barra pode estar usando o Qira agora: espera a vez (as respostas dele levam até 4 min).
             turn = await QiraSharedTurn.AcquireAsync(TimeSpan.FromSeconds(1), ct);
             if (turn is null)
@@ -64,6 +64,8 @@ internal sealed class QiraProvider : IProvider
                 }
                 Log.Write("Qira: vez liberada");
             }
+            ct.ThrowIfCancellationRequested();
+            QiraLifecycle.MarkUse();
             bool launched = false;
             string? mode = null;
             // Fechado (o normal entre um pedido e outro): abre agora, só para este pedido.
@@ -77,14 +79,15 @@ internal sealed class QiraProvider : IProvider
                 if (!await cdp.EvalAsync<bool>(SetupJs, ct)) return new("", "A interface do Qira ainda não está pronta. Tente de novo em alguns segundos.");
                 mode = await ReadModeAsync(cdp, TimeSpan.FromSeconds(launched ? 45 : round > 0 ? 60 : 8), ct);
                 if (mode is not null || launched || round > 0) break;
-                if (EnsureModelService())
+                if (EnsureModelService(ct))
                 {
                     Log.Write("Qira: núcleo sem resposta e serviço de modelos ausente; serviço reiniciado");
                     await Task.Delay(5000, ct);
                     if ((mode = await ReadModeAsync(cdp, TimeSpan.FromSeconds(20), ct)) is not null) break;
                 }
-                if (DateTime.UtcNow - QiraSharedTurn.LastRestartUtc() < QiraSharedTurn.RestartInterval) break;
-                QiraSharedTurn.MarkRestart();
+                if (!QiraSharedTurn.Elapsed(QiraSharedTurn.LastRestartUtc(), DateTime.UtcNow, QiraSharedTurn.RestartInterval)) break;
+                ct.ThrowIfCancellationRequested();
+                if (!QiraLifecycle.Owned || !QiraSharedTurn.MarkRestart()) break;
                 onText("*O Qira parou de responder; reiniciando o Qira (cerca de 1 min)…*");
                 // O reinício vai até o fim mesmo se o pedido for interrompido: parar no meio deixaria o Qira pela metade.
                 await RestartQiraAsync(CancellationToken.None);
@@ -92,8 +95,7 @@ internal sealed class QiraProvider : IProvider
             }
             if (mode is null && launched)
             {
-                Log.Write("Qira: núcleo sem resposta após abrir; interface encerrada pelo comando do próprio Qira");
-                try { await cdp.EvalAsync<bool>("window.__cdxQ.post('/win/ExitApplication', {}).then(() => true, () => true)", CancellationToken.None); } catch { }
+                Log.Write("Qira: abertura sem resposta. Encerramento sujeito à verificação do grupo.");
                 return new("", "O Qira não respondeu ao abrir. Envie de novo em alguns segundos.");
             }
             const string wanted = QiraProtocol.HybridMode;
@@ -119,7 +121,7 @@ internal sealed class QiraProvider : IProvider
                 _sessions[k] = (session, ConversationIdentity.After(model.Slug, conversation, answer.Text));
             // O Hub já recebeu o pedido e pode ter executado ferramentas. Recupera o serviço sem repetir o envio.
             if (acc.Failure?.StartsWith("O Qira escolheu o modelo local dele", StringComparison.Ordinal) == true)
-                EnsureModelService();
+                EnsureModelService(ct);
             return answer;
         }
         catch (OperationCanceledException) { throw; }
@@ -128,10 +130,10 @@ internal sealed class QiraProvider : IProvider
         finally
         {
             cdp?.Dispose();
-            QiraLifecycle.MarkUse();
+            if (turn is not null) QiraLifecycle.MarkUse();
             turn?.Dispose();
             _gate.Release();
-            ScheduleStop();
+            if (turn is not null) ScheduleStop();
         }
     }
 
@@ -177,12 +179,11 @@ internal sealed class QiraProvider : IProvider
     {
         if (!File.Exists(Launcher)) throw new QiraException("O Qira parou de responder e o iniciador dele não foi encontrado para reabri-lo.");
         Log.Write("Qira: núcleo sem resposta; reiniciando o Qira inteiro (como Sair e abrir de novo)");
-        bool owned = QiraLifecycle.Owned; // aberto sob demanda: continua assim depois do reinício (e fecha depois do uso)
-        // Lista comum (QiraSharedTurn) e só o que roda da pasta do Qira: outro programa com o mesmo nome de processo fica de fora.
-        foreach (var name in QiraSharedTurn.ProcessNames)
-            foreach (var p in Process.GetProcessesByName(name)) using (p) { try { if (QiraSharedTurn.IsQiraProcess(p)) p.Kill(); } catch { } }
+        if (!await QiraLifecycle.StopOwnedAsync(Log.Write))
+            throw new QiraException("Sem confirmação de vínculo e encerramento de todas as partes. Feche o Qira e abra de novo.");
         await Task.Delay(4000, ct);
-        using (Process.Start(new ProcessStartInfo(Launcher, "Qira") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(Launcher)! })) { }
+        using var launcher = QiraLifecycle.StartPart(new ProcessStartInfo(Launcher, "Qira")
+            { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(Launcher)! }, Log.Write, ct, newGroup: true);
         var until = DateTime.UtcNow.AddSeconds(60);
         bool watching = false;
         while (DateTime.UtcNow < until)
@@ -190,14 +191,13 @@ internal sealed class QiraProvider : IProvider
             if (!watching)
             {
                 var hubs = HubProcesses();
-                try { if (hubs.Count > 0) { QiraWindowGuard.Watch(hubs[0].Id, TimeSpan.FromSeconds(30)); watching = true; } }
+                try { if (hubs.Count == 1 && QiraLifecycle.IsOwnedPart(hubs[0])) { QiraWindowGuard.Watch(hubs[0].Id, TimeSpan.FromSeconds(30)); watching = true; } }
                 finally { foreach (var h in hubs) h.Dispose(); }
             }
-            if (watching && await PageUrlAsync(BridgePort, ct) is not null) break;
+            if (watching && await PageUrlAsync(BridgePort, ct) is not null) { Log.Write("Qira: reaberto pelo iniciador oficial"); return; }
             await Task.Delay(300, ct);
         }
-        if (owned) await QiraLifecycle.MarkOwnedAsync(CancellationToken.None);
-        Log.Write("Qira: reaberto pelo iniciador oficial");
+        throw new QiraException("A reabertura do Qira não foi confirmada.");
     }
 
     private static async Task<QiraProtocol.Accumulator> StreamAsync(Cdp cdp, JsonObject data, Action<string> onText, Action submitted, CancellationToken ct)
@@ -311,7 +311,7 @@ internal sealed class QiraProvider : IProvider
                 var pageDeadline = DateTime.UtcNow.AddSeconds(45);
                 do
                 {
-                    if (await PageUrlAsync(BridgePort, ct) is { } url) { QiraWindowGuard.Watch(hubs[0].Id); return (url, false); }
+                    if (await PageUrlAsync(BridgePort, ct) is { } url) { if (QiraLifecycle.IsOwnedPart(hubs[0])) QiraWindowGuard.Watch(hubs[0].Id); return (url, false); }
                     await Task.Delay(500, ct);
                 } while (DateTime.UtcNow < pageDeadline && HubRunning());
                 if (BridgePolicyOn())
@@ -326,7 +326,7 @@ internal sealed class QiraProvider : IProvider
         var psi = new ProcessStartInfo(HubExe) { UseShellExecute = false, WorkingDirectory = AppDir };
         // Depuração só em 127.0.0.1 e sem --remote-allow-origins (páginas da web não conseguem se conectar).
         psi.Environment["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = $"--remote-debugging-port={BridgePort}";
-        using var hub = Process.Start(psi) ?? throw new QiraException("Não foi possível abrir o Qira.");
+        using var hub = QiraLifecycle.StartPart(psi, Log.Write, ct);
         Log.Write($"Qira: interface aberta em segundo plano (pid {hub.Id})");
         QiraWindowGuard.Watch(hub.Id, TimeSpan.FromSeconds(20));
         string? found = null;
@@ -359,7 +359,7 @@ internal sealed class QiraProvider : IProvider
     }
 
     /// <summary>Serviço de modelos do Qira: se caiu, inicia como o Qira faz (nunca o encerra). True quando iniciou.</summary>
-    private static bool EnsureModelService()
+    private static bool EnsureModelService(CancellationToken ct)
     {
         string exe = Path.Combine(ModelRuntime, "lenovo.pfm.pipe.exe");
         if (!File.Exists(exe)) return false;
@@ -372,7 +372,8 @@ internal sealed class QiraProvider : IProvider
         var psi = new ProcessStartInfo(exe, "--modelflag 0 --logflag 0") { WorkingDirectory = ModelRuntime, UseShellExecute = false, CreateNoWindow = true };
         psi.Environment["PATH"] = string.Join(';', dirs) + ";" + Environment.GetEnvironmentVariable("PATH");
         uint previous = SetErrorMode(0x8003);
-        try { using var started = Process.Start(psi); Log.Write($"Qira: serviço de modelos iniciado (pid {started?.Id})"); return started is not null; }
+        try { using var started = QiraLifecycle.StartPart(psi, Log.Write, ct); Log.Write($"Qira: serviço de modelos iniciado (pid {started?.Id})"); return started is not null; }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex) { Log.Write("Qira: serviço de modelos não iniciou: " + ex.Message); return false; }
         finally { SetErrorMode(previous); }
     }

@@ -100,7 +100,7 @@ public static class WifiNetworks
         && wanted.Auth == actual.Auth && wanted.Cipher == actual.Cipher && wanted.Secure == actual.Secure
         && (wanted.Profile.Length != 0 ? actual.Profile == wanted.Profile : actual.Profile.Length == 0 || actual.Profile == wanted.Name);
 
-    public static async Task ConnectAsync(WifiNetwork network, string password, CancellationToken ct)
+    public static async Task ConnectAsync(WifiNetwork network, string password, CancellationToken ct, Action? verifying = null)
     {
         ct.ThrowIfCancellationRequested();
         Check(WlanOpenHandle(2, IntPtr.Zero, out _, out var handle));
@@ -122,22 +122,48 @@ public static class WifiNetworks
                     if (e.Mode != parameters.Mode || !MatchesSsid(network.Ssid, e.Ssid)
                         || network.Profile.Length > 0 && e.Profile != network.Profile) return;
                     if (data.Code == ConnectionStart) Volatile.Write(ref started, 1);
-                    else if (Volatile.Read(ref started) != 0)
-                        result.TrySetResult(data.Code == ConnectionComplete && e.Reason == 0);
+                    // Uma tentativa de associação pode falhar e o Windows tentar outra.
+                    else if (data.Code == ConnectionComplete && Volatile.Read(ref started) != 0)
+                        result.TrySetResult(e.Reason == 0);
                 }
                 catch (Exception) { result.TrySetResult(false); } // Never unwind through a native callback.
             };
             Check(WlanRegisterNotification(handle, Acm, false, callback, IntPtr.Zero, IntPtr.Zero, out _));
             ct.ThrowIfCancellationRequested();
+            // Mesmo após o nosso prazo o Windows pode estar associando ou autenticando.
+            // Uma nova tentativa só começa com o adaptador em estado estável.
+            if (!CanStartConnection(handle, id)) throw new TimeoutException();
             Volatile.Write(ref issued, 1);
             Check(WlanConnect(handle, ref id, ref parameters, IntPtr.Zero));
             bool complete;
             try { complete = await result.Task.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false); }
-            catch (TimeoutException) { complete = false; }
+            catch (TimeoutException)
+            {
+                verifying?.Invoke();
+                // O pedido continua no Windows. Não liberar outra tentativa durante a confirmação tardia.
+                complete = await result.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+            }
             if (complete && ConfirmActive(handle, network, parameters.Mode)) return;
             throw new InvalidOperationException("O Windows não confirmou a conexão ao perfil e à rede solicitados. Confira a segurança, a senha e o sinal.");
         }
         finally { WlanCloseHandle(handle, IntPtr.Zero); GC.KeepAlive(callback); }
+    }
+
+    private static bool CanStartConnection(IntPtr handle, Guid adapter)
+    {
+        Check(WlanEnumInterfaces(handle, IntPtr.Zero, out var interfaces));
+        try
+        {
+            for (int i = 0; i < Marshal.ReadInt32(interfaces); i++)
+            {
+                // WLAN_INTERFACE_INFO: GUID, descrição WCHAR[256], WLAN_INTERFACE_STATE.
+                var info = interfaces + 8 + i * 532;
+                if (Marshal.PtrToStructure<Guid>(info) == adapter)
+                    return Marshal.ReadInt32(info, 528) is 1 or 4; // connected / disconnected
+            }
+            return false;
+        }
+        finally { WlanFreeMemory(interfaces); }
     }
 
     private static bool MatchesSsid(byte[] expected, Ssid ssid) =>

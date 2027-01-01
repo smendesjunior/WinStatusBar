@@ -39,7 +39,7 @@ public static class FolderOrganization
         var result = await execute(new("file", Op: "organize_by_extension", Path: path, TimeoutSeconds: 300,
             Paths: selected.Count == 0 ? null : selected.ToArray()), ct);
         DesktopAgentLoop.Trace?.Invoke("Executor: file/organize_by_extension · " + result.Outcome());
-        return new(result.Text, null, null);
+        return new(result.Text, null, null) { DesktopOutcome = result.Outcome() };
     }
 
     // O auxiliar recebe o caminho literal do Explorer ou do seletor, sem expandir variáveis ou redirecionar pastas.
@@ -55,14 +55,19 @@ public static class FolderOrganization
             return new("Escolha uma pasta de arquivos dentro desse local. Nada foi alterado.", Success: false, Status: DesktopStatus.Blocked);
 
         var files = root.GetFiles("*", SearchOption.TopDirectoryOnly);
+        var missing = new List<string>();
         if (selection is not null)
         {
             var names = selection.ToHashSet(StringComparer.OrdinalIgnoreCase);
             files = files.Where(f => names.Contains(f.Name)).ToArray();
+            names.ExceptWith(files.Select(f => f.Name));
+            missing.AddRange(names);
         }
         var groups = new SortedDictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var reasons = new List<string>();
-        int moved = 0, skipped = 0, protectedFiles = 0;
+        int moved = 0, skipped = missing.Count, protectedFiles = 0, attempted = 0;
+        bool uncertain = false, cancelled = false;
+        foreach (string name in missing.Take(5)) reasons.Add($"• {name} — seleção ausente na pasta");
         void Skip(FileInfo file, string reason)
         {
             skipped++;
@@ -70,10 +75,10 @@ public static class FolderOrganization
         }
         foreach (var file in files)
         {
-            ct.ThrowIfCancellationRequested();
+            if (ct.IsCancellationRequested) { cancelled = true; break; }
             if ((file.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0 ||
                 file.Name.StartsWith("~$", StringComparison.Ordinal) || file.Name.Equals("desktop.ini", StringComparison.OrdinalIgnoreCase))
-            { protectedFiles++; continue; }
+            { if (selection is not null) Skip(file, "item protegido"); else protectedFiles++; continue; }
 
             string group = file.Extension.Length > 1 ? file.Extension[1..].ToUpperInvariant() : "Sem extensão";
             try
@@ -90,9 +95,13 @@ public static class FolderOrganization
                 if ((file.Attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint)) == 0 && inUse(file.FullName))
                 { Skip(file, "arquivo em uso"); continue; }
                 long length = file.Length;
-                ct.ThrowIfCancellationRequested();
+                if (ct.IsCancellationRequested) { cancelled = true; break; }
+                bool create = !sub.Exists;
                 sub.Create();
+                if (create) uncertain = true;
                 if (sub.LinkTarget is not null) { Skip(file, "pasta redirecionada"); continue; }
+                if (ct.IsCancellationRequested) { cancelled = true; break; }
+                attempted++;
                 File.Move(file.FullName, destination, overwrite: false);
                 if (File.Exists(file.FullName) || new FileInfo(destination).Length != length)
                 { Skip(file, "movimentação não confirmada"); continue; }
@@ -102,13 +111,19 @@ public static class FolderOrganization
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             { Skip(file, "sem acesso, em uso ou destino indisponível"); }
         }
-        string summary = moved == 0 ? "Nenhum arquivo movido." :
+        int pending = files.Length - protectedFiles - moved - (skipped - missing.Count);
+        uncertain |= attempted > moved;
+        string summary = moved == 0 ? (uncertain ? "Nenhuma movimentação confirmada." : "Nenhum arquivo movido.") :
             $"Movi e conferi {moved} arquivo(s) em {groups.Count} subpasta(s) por extensão.";
+        if (selection is not null) summary += $"\nSeleção original: {files.Length + missing.Count} item(ns).";
+        if (cancelled) summary += $"\nInterrompido. Ainda não processados: {pending}.";
         summary += "\nPasta: " + root.FullName;
         if (groups.Count > 0) summary += "\n" + string.Join(" · ", groups.Select(g => $"{g.Key} ({g.Value})"));
         if (protectedFiles > 0) summary += $"\nPreservados {protectedFiles} arquivo(s) ocultos, de sistema ou temporários.";
         if (skipped > 0) summary += $"\nPendências ({skipped}):\n" + string.Join("\n", reasons);
-        return new(summary, Success: skipped == 0, Status: skipped == 0 ? DesktopStatus.Done :
-            moved == 0 ? DesktopStatus.Blocked : DesktopStatus.Partial);
+        bool complete = !cancelled && skipped == 0;
+        if (!complete && (uncertain || moved > 0)) summary += "\nConfira a pasta e os destinos antes de repetir.";
+        return new(summary, Success: complete, Status: complete ? DesktopStatus.Done :
+            moved > 0 || uncertain ? DesktopStatus.Partial : cancelled ? DesktopStatus.Cancelled : DesktopStatus.Blocked);
     }
 }

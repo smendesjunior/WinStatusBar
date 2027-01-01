@@ -14,6 +14,8 @@ public static class ClipHost
     public static DispatcherQueue UI { get; private set; }
     public static string IconPath => Path.Combine(AppContext.BaseDirectory, "Assets", "Clipboard.ico");
     public static bool Started { get; private set; }
+    public static event Action UsageChanged;
+    internal static void NotifyUsageChanged() => UsageChanged?.Invoke();
     static Store store;
     static ClipboardService clip;
     static ClipWindow window;
@@ -50,6 +52,7 @@ public static class ClipHost
         if (Started) return;
         try { StartCore(); StartFailed = false; }
         catch { StartFailed = true; throw; }
+        finally { NotifyUsageChanged(); }
     }
 
     /// <summary>A última tentativa de ligar falhou (histórico, emojis, janela ou gancho): o botão da barra some.</summary>
@@ -91,6 +94,7 @@ public static class ClipHost
                 ReadHistory(t.Result);
             }
             catch (Exception ex) { StartFailed = true; onFail(ex); }
+            finally { NotifyUsageChanged(); }
         }), TaskScheduler.Default);
     }
 
@@ -119,6 +123,7 @@ public static class ClipHost
                 Log.Write("Histórico: " + ex.Message);
                 if (RetryingHistory) window.Invalidate();
             }
+            finally { NotifyUsageChanged(); }
         }), TaskScheduler.Default);
     }
 
@@ -129,6 +134,7 @@ public static class ClipHost
         Log.Init(store.Dir);
         if (preloaded is null) EmojiCatalog.Load(Path.Combine(AppContext.BaseDirectory, "Clip", "dados"), store.Dir);
         clip = new ClipboardService(store);
+        clip.Changed += NotifyUsageChanged;
         Core.Ai.ClipNameAgent.ActiveApiKey = Services.AdditionalAiAccounts.ActiveKey;
         ClipVM.Store = store;
         window = new ClipWindow(store, clip);
@@ -217,6 +223,7 @@ public static class ClipHost
         if (!s.ClipboardEnabled || s.ClipboardPaused) window?.StopNaming();
         if (!s.ClipboardEnabled) window?.HidePanel();
         Prune();
+        NotifyUsageChanged();
     }
 
     /// <summary>
@@ -254,25 +261,7 @@ public static class ClipHost
         return scheduled;
     }
 
-    /// <summary>Espaço em disco do histórico (imagens + cópias de arquivos + itens), sem contar <paramref name="except"/>.</summary>
-    public static long StorageBytes(ICollection<ClipItem> except = null)
-        => store is null ? 0 : store.Items.Where(i => except is null || !except.Contains(i)).Sum(ItemBytes);
-
-    static long ItemBytes(ClipItem i)
-    {
-        long n = 0;
-        try
-        {
-            if (store.ImagePath(i) is { } img && File.Exists(img)) n += new FileInfo(img).Length;
-            if (i.Backups != null) n += i.Backups.Where(b => b != null && File.Exists(b)).Sum(b => new FileInfo(b).Length);
-            n += i.PayloadBytes;
-        }
-        catch { }
-        return n;
-    }
-
-    public static (int Items, int Pinned, long Bytes) Stats()
-        => store is null ? (0, 0, 0) : (store.Items.Count, store.Items.Count(i => i.Pinned), StorageBytes());
+    public static Store.Usage? Stats() => store?.MeasureUsage();
 
     internal static ClipClearEntry[] PlanClear() => store?.PlanClear() ?? [];
 
@@ -281,6 +270,7 @@ public static class ClipHost
         if (store is null) return default;
         var result = await store.ClearUnpinnedAsync(plan);
         window?.Invalidate();
+        NotifyUsageChanged();
         return result;
     }
 
